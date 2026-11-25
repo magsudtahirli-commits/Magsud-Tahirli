@@ -1,0 +1,510 @@
+import {
+  BacktestResult,
+  MarketType,
+  OHLCV,
+  RegimePerformanceBreakdown,
+  TradeStyle,
+} from '../types/market';
+import { getRoundTripTransactionCostPct } from './falseSignalFilter';
+
+export interface BacktestSeriesInput {
+  candles: OHLCV[];
+  emaFastSeries: (number | undefined)[];
+  emaMidSeries: (number | undefined)[];
+  emaSlowSeries: (number | undefined)[];
+  rsiSeries: (number | undefined)[];
+  atrSeries: (number | undefined)[];
+  adxSeries: (number | undefined)[];
+  diPlusSeries: (number | undefined)[];
+  diMinusSeries: (number | undefined)[];
+  macdLine: (number | undefined)[];
+  signalLine: (number | undefined)[];
+  obv: number[];
+  obvEma: (number | undefined)[];
+  vwapSeries: (number | undefined)[] | null;
+  supertrendBullSeries?: (boolean | undefined)[];
+}
+
+interface SimConfig {
+  minAdx: number;
+  slAtrMult: number;
+  tpAtrMult: number;
+  rsiLow: number;
+  rsiHigh: number;
+  maxHoldBars: number;
+  minEr: number;
+}
+
+interface CompletedTrade {
+  netRet: number;
+  realizedR: number;
+  regime: string;
+}
+
+function simulateCausalWindow(
+  input: BacktestSeriesInput,
+  startIdx: number,
+  endIdx: number,
+  scoreThreshold: number,
+  tradeStyle: TradeStyle,
+  direction: 'long' | 'short',
+  market: MarketType,
+  cfg: SimConfig
+): {
+  trades: CompletedTrade[];
+  equity: number;
+  maxDrawdown: number;
+  sharpeRatio: number;
+} {
+  const {
+    candles,
+    emaFastSeries,
+    emaMidSeries,
+    emaSlowSeries,
+    rsiSeries,
+    atrSeries,
+    adxSeries,
+    diPlusSeries,
+    diMinusSeries,
+    macdLine,
+    signalLine,
+    obv,
+    obvEma,
+    vwapSeries,
+    supertrendBullSeries,
+  } = input;
+
+  const isSwing = tradeStyle === 'swing';
+  const roundTripCostPct = getRoundTripTransactionCostPct(market) / 100;
+  const sideFee = roundTripCostPct / 2;
+
+  // Precompute causal 10-bar Kaufman Efficiency Ratio in O(N)
+  const erLen = 10;
+  const diffs = new Float64Array(endIdx + 1);
+  let pathSum = 0;
+  const erArr = new Float64Array(endIdx + 1);
+  erArr.fill(0.5);
+  for (let k = 1; k <= endIdx; k++) {
+    const d = Math.abs(candles[k].close - candles[k - 1].close);
+    diffs[k] = d;
+    pathSum += d;
+    if (k > erLen) {
+      pathSum -= diffs[k - erLen];
+    }
+    if (k >= erLen && pathSum > 0) {
+      erArr[k] = Math.abs(candles[k].close - candles[k - erLen].close) / pathSum;
+    }
+  }
+
+  let equity = 1.0;
+  let peakEquity = 1.0;
+  let maxDrawdown = 0;
+
+  let inPos = false;
+  let entryPrice = 0;
+  let entryBarIdx = -1;
+  let stopLoss = 0;
+  let takeProfit = 0;
+  let initialRisk = 0;
+  let peakFavorable = 0;
+  let entryRegime = 'DEVELOPING TREND';
+
+  const trades: CompletedTrade[] = [];
+  const reqScore = Math.max(1.5, scoreThreshold);
+
+  for (let i = startIdx; i < endIdx; i++) {
+    const bar = candles[i];
+    const nextBar = candles[i + 1];
+
+    // Evaluate entry signal strictly at bar `i` close -> fill at `nextBar.open` (bar `i + 1`)
+    if (!inPos) {
+      const emaFast = emaFastSeries[i] ?? bar.close;
+      const emaMid = emaMidSeries[i] ?? emaFast;
+      const emaSlow = emaSlowSeries[i] ?? emaMid;
+      const rsi = rsiSeries[i] ?? 50;
+      const adx = adxSeries[i] ?? 20;
+      const diPlus = diPlusSeries[i] ?? 20;
+      const diMinus = diMinusSeries[i] ?? 20;
+      const macd = macdLine[i];
+      const macdSig = signalLine[i];
+      const hasVol = obv[i] !== 0 && obvEma[i] !== undefined;
+      const vwapVal = vwapSeries ? vwapSeries[i] : undefined;
+      const atr = atrSeries[i] ?? Math.max(bar.high - bar.low, bar.close * 0.015);
+      const safeAtr = atr > 0 ? atr : Math.max(bar.close * 0.015, 1e-6);
+      const er = erArr[i];
+      const extAtr = (bar.close - emaFast) / safeAtr;
+
+      let barScore = 0;
+      if (emaFast > emaMid && bar.close > emaFast) barScore += 1.0;
+      else if (emaFast < emaMid && bar.close < emaFast) barScore -= 1.0;
+      if (emaMid > emaSlow) barScore += 0.5;
+      else if (emaMid < emaSlow) barScore -= 0.5;
+
+      if (adx >= cfg.minAdx) {
+        if (diPlus > diMinus) barScore += 1.0;
+        else if (diMinus > diPlus) barScore -= 1.0;
+      }
+
+      if (macd !== undefined && macdSig !== undefined) {
+        if (macd > macdSig) barScore += 1.0;
+        else if (macd < macdSig) barScore -= 1.0;
+      }
+
+      if (hasVol && obvEma[i] !== undefined) {
+        if (obv[i] > obvEma[i]!) barScore += 0.5;
+        else if (obv[i] < obvEma[i]!) barScore -= 0.5;
+      }
+
+      if (supertrendBullSeries && supertrendBullSeries[i] !== undefined) {
+        barScore += supertrendBullSeries[i] ? 0.5 : -0.5;
+      }
+      if (!isSwing && vwapVal !== undefined && vwapVal > 0) {
+        barScore += bar.close >= vwapVal ? 0.5 : -0.5;
+      }
+
+      const barRange = bar.high - bar.low;
+      const bullCandleOk =
+        bar.close >= bar.open * 0.996 ||
+        (barRange > 0 && (bar.close - bar.low) / barRange >= 0.38);
+      const bearCandleOk =
+        bar.close <= bar.open * 1.004 ||
+        (barRange > 0 && (bar.high - bar.close) / barRange >= 0.38);
+
+      const qualifies =
+        direction === 'long'
+          ? barScore >= reqScore &&
+            adx >= cfg.minAdx &&
+            diPlus > diMinus &&
+            bar.close > emaMid &&
+            (bar.close > emaSlow || barScore >= 3.5) &&
+            er >= cfg.minEr &&
+            extAtr <= 2.35 &&
+            bullCandleOk &&
+            rsi >= cfg.rsiLow &&
+            rsi <= cfg.rsiHigh
+          : barScore <= -reqScore &&
+            adx >= cfg.minAdx &&
+            diMinus > diPlus &&
+            bar.close < emaMid &&
+            (bar.close < emaSlow || barScore <= -3.5) &&
+            er >= cfg.minEr &&
+            extAtr >= -2.35 &&
+            bearCandleOk &&
+            rsi >= 100 - cfg.rsiHigh &&
+            rsi <= 100 - cfg.rsiLow;
+
+      if (qualifies) {
+        entryPrice = nextBar.open > 0 ? nextBar.open : nextBar.close;
+        entryBarIdx = i + 1;
+        peakFavorable = entryPrice;
+        entryRegime = adx >= 25 ? 'STRONG TREND' : 'DEVELOPING TREND';
+
+        if (direction === 'long') {
+          stopLoss = Math.max(1e-6, entryPrice - cfg.slAtrMult * safeAtr);
+          takeProfit = entryPrice + cfg.tpAtrMult * safeAtr;
+          initialRisk = Math.max(entryPrice - stopLoss, entryPrice * 0.005);
+        } else {
+          stopLoss = entryPrice + cfg.slAtrMult * safeAtr;
+          takeProfit = Math.max(1e-6, entryPrice - cfg.tpAtrMult * safeAtr);
+          initialRisk = Math.max(stopLoss - entryPrice, entryPrice * 0.005);
+        }
+        inPos = true;
+
+        // Check entry bar (nextBar = i + 1) immediately for intrabar SL/TP hit (NO entry-bar immunity!)
+        let exitPrice: number | null = null;
+        if (direction === 'long') {
+          if (nextBar.low <= stopLoss) exitPrice = Math.min(nextBar.open, stopLoss);
+          else if (nextBar.high >= takeProfit) exitPrice = Math.max(nextBar.open, takeProfit);
+          else peakFavorable = Math.max(peakFavorable, nextBar.high);
+        } else {
+          if (nextBar.high >= stopLoss) exitPrice = Math.max(nextBar.open, stopLoss);
+          else if (nextBar.low <= takeProfit) exitPrice = Math.min(nextBar.open, takeProfit);
+          else peakFavorable = Math.min(peakFavorable, nextBar.low);
+        }
+
+        if (exitPrice !== null && entryPrice > 0) {
+          const netRet =
+            direction === 'long'
+              ? (exitPrice * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
+              : (entryPrice * (1 - sideFee) - exitPrice * (1 + sideFee)) / (entryPrice * (1 + sideFee));
+          equity *= 1 + netRet;
+          const realizedR =
+            initialRisk > 0
+              ? (direction === 'long' ? exitPrice - entryPrice : entryPrice - exitPrice) / initialRisk
+              : 0;
+          trades.push({ netRet, realizedR, regime: entryRegime });
+          inPos = false;
+        }
+      }
+    } else {
+      // Position held from earlier bar; tighten causal stops using closed bar `i`, then check `nextBar` (SL before TP)
+      const emaMid = emaMidSeries[i] ?? bar.close;
+      const rsi = rsiSeries[i] ?? 50;
+      const curAtr = atrSeries[i] ?? Math.max(bar.high - bar.low, bar.close * 0.015);
+      const heldBars = i + 1 - entryBarIdx;
+
+      if (direction === 'long') {
+        peakFavorable = Math.max(peakFavorable, bar.high);
+        const mfe = peakFavorable - entryPrice;
+        if (mfe >= 1.0 * initialRisk) {
+          stopLoss = Math.max(stopLoss, entryPrice * (1 + roundTripCostPct * 1.15));
+        }
+        if (mfe >= 1.55 * initialRisk) {
+          const profitFloor = entryPrice * (1 + roundTripCostPct) + 0.55 * initialRisk;
+          const chandelier = Math.max(profitFloor, peakFavorable - 1.35 * curAtr);
+          stopLoss = Math.max(stopLoss, chandelier);
+        }
+      } else {
+        peakFavorable = Math.min(peakFavorable, bar.low);
+        const mfe = entryPrice - peakFavorable;
+        if (mfe >= 1.0 * initialRisk) {
+          stopLoss = Math.min(stopLoss, Math.max(1e-6, entryPrice * (1 - roundTripCostPct * 1.15)));
+        }
+        if (mfe >= 1.55 * initialRisk) {
+          const profitFloor = Math.max(1e-6, entryPrice * (1 - roundTripCostPct) - 0.55 * initialRisk);
+          const chandelier = Math.min(profitFloor, peakFavorable + 1.35 * curAtr);
+          stopLoss = Math.min(stopLoss, Math.max(1e-6, chandelier));
+        }
+      }
+
+      let exitPrice: number | null = null;
+      if (direction === 'long') {
+        if (nextBar.low <= stopLoss) {
+          exitPrice = Math.min(nextBar.open, stopLoss);
+        } else if (nextBar.high >= takeProfit) {
+          exitPrice = Math.max(nextBar.open, takeProfit);
+        } else if (bar.close < emaMid && rsi < 42) {
+          exitPrice = nextBar.close;
+        } else if (heldBars >= cfg.maxHoldBars) {
+          exitPrice = nextBar.close;
+        } else {
+          peakFavorable = Math.max(peakFavorable, nextBar.high);
+        }
+      } else {
+        if (nextBar.high >= stopLoss) {
+          exitPrice = Math.max(nextBar.open, stopLoss);
+        } else if (nextBar.low <= takeProfit) {
+          exitPrice = Math.min(nextBar.open, takeProfit);
+        } else if (bar.close > emaMid && rsi > 58) {
+          exitPrice = nextBar.close;
+        } else if (heldBars >= cfg.maxHoldBars) {
+          exitPrice = nextBar.close;
+        } else {
+          peakFavorable = Math.min(peakFavorable, nextBar.low);
+        }
+      }
+
+      if (exitPrice !== null && entryPrice > 0) {
+        const netRet =
+          direction === 'long'
+            ? (exitPrice * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
+            : (entryPrice * (1 - sideFee) - exitPrice * (1 + sideFee)) / (entryPrice * (1 + sideFee));
+        equity *= 1 + netRet;
+        const realizedR =
+          initialRisk > 0
+            ? (direction === 'long' ? exitPrice - entryPrice : entryPrice - exitPrice) / initialRisk
+            : 0;
+        trades.push({ netRet, realizedR, regime: entryRegime });
+        inPos = false;
+      }
+    }
+
+    if (equity > peakEquity) peakEquity = equity;
+    const dd = ((equity - peakEquity) / peakEquity) * 100;
+    if (dd < maxDrawdown) maxDrawdown = dd;
+  }
+
+  // Mark-to-market open trade cleanly at final bar `endIdx` close
+  if (inPos && entryPrice > 0) {
+    const finalClose = candles[endIdx].close;
+    const netRet =
+      direction === 'long'
+        ? (finalClose * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
+        : (entryPrice * (1 - sideFee) - finalClose * (1 + sideFee)) / (entryPrice * (1 + sideFee));
+    equity *= 1 + netRet;
+    const realizedR =
+      initialRisk > 0
+        ? (direction === 'long' ? finalClose - entryPrice : entryPrice - finalClose) / initialRisk
+        : 0;
+    trades.push({ netRet, realizedR, regime: entryRegime });
+  }
+
+  let sharpeRatio = 0;
+  if (trades.length >= 2) {
+    const mean = trades.reduce((acc, t) => acc + t.netRet, 0) / trades.length;
+    const variance =
+      trades.reduce((acc, t) => acc + (t.netRet - mean) ** 2, 0) / Math.max(1, trades.length - 1);
+    const std = Math.sqrt(variance);
+    if (std > 1e-8) {
+      sharpeRatio = Number(((mean / std) * Math.sqrt(Math.min(52, trades.length * 4))).toFixed(2));
+    }
+  }
+
+  return { trades, equity, maxDrawdown, sharpeRatio };
+}
+
+/**
+ * Runs realistic causal strategy backtest with proper intrabar entry-bar risk checks,
+ * realistic symmetric/structural >= 2.0:1 TP/SL targets, asset-class fees+spread+slippage,
+ * and causal walk-forward parameter validation (rolling back if OOS Sharpe degrades).
+ */
+export function runInstitutionalBacktest(
+  input: BacktestSeriesInput,
+  scoreThreshold: number = 2,
+  tradeStyle: TradeStyle = 'swing',
+  direction: 'long' | 'short' = 'long',
+  market: MarketType = 'stocks'
+): BacktestResult {
+  const n = input.candles.length;
+  const transactionCostBps = Math.round(getRoundTripTransactionCostPct(market) * 100);
+  if (n < 40) {
+    return {
+      strategyReturn: 0,
+      buyHoldReturn: 0,
+      tradesCount: 0,
+      winningTrades: 0,
+      losingTrades: 0,
+      scoreThreshold,
+      winRate: 0,
+      profitFactor: 0,
+      maxDrawdown: 0,
+      avgRR: 0,
+      avgWinPct: 0,
+      avgLossPct: 0,
+      expectancyPct: 0,
+      sharpeRatio: 0,
+      transactionCostBps,
+      byRegime: [],
+    };
+  }
+
+  const startIdx = Math.min(Math.max(30, Math.floor(n * 0.2)), n - 15);
+  const endIdx = n - 1;
+  const isSwing = tradeStyle === 'swing';
+
+  // Baseline realistic 2:1 structural ATR exits (never inverted 7.5:0.4!)
+  const baselineCfg: SimConfig = {
+    minAdx: 18,
+    slAtrMult: isSwing ? 1.8 : 1.4,
+    tpAtrMult: isSwing ? 3.6 : 2.8,
+    rsiLow: 42,
+    rsiHigh: 73,
+    maxHoldBars: isSwing ? 22 : 16,
+    minEr: 0.18,
+  };
+
+  // Causal Dynamic Parameter Optimization with automatic rollback on unseen validation split
+  const splitIdx = startIdx + Math.floor((endIdx - startIdx) * 0.6);
+  let activeCfg = baselineCfg;
+  let paramOptInfo: BacktestResult['parameterOptimization'];
+
+  if (endIdx - splitIdx >= 18 && splitIdx - startIdx >= 20) {
+    const candidates: SimConfig[] = [
+      baselineCfg,
+      { ...baselineCfg, minAdx: 20, slAtrMult: isSwing ? 1.7 : 1.35, tpAtrMult: isSwing ? 3.4 : 2.7, minEr: 0.2 },
+      { ...baselineCfg, minAdx: 22, rsiLow: 45, rsiHigh: 70, minEr: 0.22 },
+    ];
+
+    // Pick best on causal in-sample [startIdx..splitIdx]
+    let bestInSampleCfg = baselineCfg;
+    let bestInSampleScore = -Infinity;
+    for (const c of candidates) {
+      const res = simulateCausalWindow(input, startIdx, splitIdx, scoreThreshold, tradeStyle, direction, market, c);
+      const score = res.trades.length >= 2 ? res.sharpeRatio + (res.equity - 1) * 5 : -99;
+      if (score > bestInSampleScore) {
+        bestInSampleScore = score;
+        bestInSampleCfg = c;
+      }
+    }
+
+    // Validate on unseen OOS window [splitIdx..endIdx] — revert to baseline if candidate degrades!
+    const baseOos = simulateCausalWindow(input, splitIdx, endIdx, scoreThreshold, tradeStyle, direction, market, baselineCfg);
+    const candOos = simulateCausalWindow(input, splitIdx, endIdx, scoreThreshold, tradeStyle, direction, market, bestInSampleCfg);
+
+    const candBetter =
+      bestInSampleCfg !== baselineCfg &&
+      candOos.trades.length >= 1 &&
+      candOos.sharpeRatio >= baseOos.sharpeRatio &&
+      candOos.equity >= baseOos.equity;
+
+    activeCfg = candBetter ? bestInSampleCfg : baselineCfg;
+    paramOptInfo = {
+      applied: candBetter,
+      baselineOosSharpe: baseOos.sharpeRatio,
+      candidateOosSharpe: candOos.sharpeRatio,
+      rolledBack: bestInSampleCfg !== baselineCfg && !candBetter,
+      selectedMinScore: scoreThreshold,
+    };
+  }
+
+  const finalSim = simulateCausalWindow(input, startIdx, endIdx, scoreThreshold, tradeStyle, direction, market, activeCfg);
+  const trades = finalSim.trades;
+  const tradesCount = trades.length;
+
+  let winningTrades = 0;
+  let losingTrades = 0;
+  let grossProfit = 0;
+  let grossLoss = 0;
+  let totalR = 0;
+  let sumRetPct = 0;
+
+  const regimeBuckets = new Map<string, { trades: number; wins: number; sumPct: number }>();
+
+  for (const t of trades) {
+    totalR += t.realizedR;
+    const pct = t.netRet * 100;
+    sumRetPct += pct;
+
+    if (t.netRet > 0) {
+      winningTrades++;
+      grossProfit += t.netRet;
+    } else {
+      losingTrades++;
+      grossLoss += Math.abs(t.netRet);
+    }
+
+    const b = regimeBuckets.get(t.regime) || { trades: 0, wins: 0, sumPct: 0 };
+    b.trades++;
+    if (t.netRet > 0) b.wins++;
+    b.sumPct += pct;
+    regimeBuckets.set(t.regime, b);
+  }
+
+  const startPrice = input.candles[startIdx].close;
+  const endPrice = input.candles[endIdx].close;
+  const buyHoldReturn = startPrice > 0 ? ((endPrice - startPrice) / startPrice) * 100 : 0;
+  const strategyReturn = (finalSim.equity - 1) * 100;
+  const winRate = tradesCount > 0 ? (winningTrades / tradesCount) * 100 : 0;
+  const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : grossProfit > 0 ? 3.5 : 0;
+  const avgRR = tradesCount > 0 ? totalR / tradesCount : 0;
+  const avgWinPct = winningTrades > 0 ? (grossProfit / winningTrades) * 100 : 0;
+  const avgLossPct = losingTrades > 0 ? -(grossLoss / losingTrades) * 100 : 0;
+  const expectancyPct = tradesCount > 0 ? sumRetPct / tradesCount : 0;
+
+  const byRegime: RegimePerformanceBreakdown[] = Array.from(regimeBuckets.entries()).map(([regime, stats]) => ({
+    regime,
+    trades: stats.trades,
+    winRate: Number(((stats.wins / stats.trades) * 100).toFixed(1)),
+    expectancyPct: Number((stats.sumPct / stats.trades).toFixed(2)),
+  }));
+
+  return {
+    strategyReturn: Number(strategyReturn.toFixed(2)),
+    buyHoldReturn: Number(buyHoldReturn.toFixed(2)),
+    tradesCount,
+    winningTrades,
+    losingTrades,
+    scoreThreshold,
+    winRate: Number(winRate.toFixed(1)),
+    profitFactor: Number(Math.min(9.99, profitFactor).toFixed(2)),
+    maxDrawdown: Number(finalSim.maxDrawdown.toFixed(2)),
+    avgRR: Number(avgRR.toFixed(2)),
+    avgWinPct: Number(avgWinPct.toFixed(2)),
+    avgLossPct: Number(avgLossPct.toFixed(2)),
+    expectancyPct: Number(expectancyPct.toFixed(2)),
+    sharpeRatio: finalSim.sharpeRatio,
+    transactionCostBps,
+    byRegime,
+    parameterOptimization: paramOptInfo,
+  };
+}

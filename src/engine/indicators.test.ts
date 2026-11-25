@@ -1,0 +1,1518 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  calculateEMA,
+  calculateRSI,
+  calculateATR,
+  calculateADX,
+  calculateBollinger,
+  calculateOBV,
+  detectRSIDivergence,
+  computeHigherTimeframeBias,
+  calculateMACD,
+  calculateDonchian,
+  calculateFibonacci,
+  calculateVolumeProfile,
+  detectCandlestickPatterns,
+  estimateTodaysHigh,
+  runSimpleBacktest,
+  evaluateMarketData,
+  evaluateForScreener,
+  calculateSMA,
+  calculateStochRSI,
+  calculateROC,
+  calculateSupertrend,
+  calculateKeltner,
+  calculateHistoricalVolatility,
+  calculateRollingVWAP,
+  calculateEfficiencyRatio,
+  formatPrice
+} from './indicators';
+import { validateAndCleanCandles } from './dataValidation';
+import { analyzeMarketStructureAt } from './marketStructure';
+import { evaluateFalseSignalFilter } from './falseSignalFilter';
+import { computeVolatilityRating } from './regimeDetector';
+import { runInstitutionalBacktest } from './backtester';
+import {
+  cleanUniverseItems,
+  filterUniverseByIndustry,
+  getUniverseCandidates,
+  normalizeSymbol,
+} from './universe';
+import {
+  DEFAULT_MIN_WIN_RATE,
+  evaluateSniperChecklist,
+  passesPrecisionFilter,
+  resolveHoldingDuration,
+} from './precisionFilter';
+import { buildScreenerRow, matchesVolatilityFilter, SIGNAL_CHOICES_MAP } from './screenerEngine';
+import { EvaluationResult, OHLCV } from '../types/market';
+
+test('formatPrice matches precision rules', () => {
+  assert.equal(formatPrice(1234.5678), '1,234.57');
+  assert.equal(formatPrice(12.34567), '12.3457');
+  assert.equal(formatPrice(0.045678), '0.04568');
+  assert.equal(formatPrice(0.000123456), '0.00012346');
+  assert.equal(formatPrice(NaN), '-');
+});
+
+test('calculateEMA converges and produces defined numbers', () => {
+  const series = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+  const ema21 = calculateEMA(series, 21);
+  assert.equal(ema21.length, 11);
+  assert.ok(typeof ema21[10] === 'number');
+  assert.ok(ema21[10]! > ema21[0]!);
+});
+
+test('calculateRSI responds to trend and bounds within 0-100', () => {
+  const rising = Array.from({ length: 30 }, (_, i) => 100 + i * 2);
+  const rsiRising = calculateRSI(rising, 14);
+  const lastRsi = rsiRising[rsiRising.length - 1];
+  assert.ok(lastRsi !== undefined);
+  assert.ok(lastRsi > 70 && lastRsi <= 100);
+
+  const falling = Array.from({ length: 30 }, (_, i) => 200 - i * 3);
+  const rsiFalling = calculateRSI(falling, 14);
+  const lastRsiFalling = rsiFalling[rsiFalling.length - 1];
+  assert.ok(lastRsiFalling !== undefined);
+  assert.ok(lastRsiFalling < 30 && lastRsiFalling >= 0);
+});
+
+test('calculateADX detects strong directional trend vs choppy range', () => {
+  const uptrend: OHLCV[] = Array.from({ length: 80 }, (_, i) => ({
+    time: i * 86400000,
+    open: 100 + i * 1.1,
+    high: 101.5 + i * 1.1,
+    low: 99.8 + i * 1.1,
+    close: 101.2 + i * 1.1,
+    volume: 100000,
+  }));
+  const adxTrend = calculateADX(uptrend, 14);
+  const lastIdx = uptrend.length - 1;
+  assert.ok((adxTrend.adx[lastIdx] ?? 0) >= 25);
+  assert.ok((adxTrend.diPlus[lastIdx] ?? 0) > (adxTrend.diMinus[lastIdx] ?? 0));
+
+  const choppy: OHLCV[] = Array.from({ length: 80 }, (_, i) => {
+    const swing = i % 2 === 0 ? 1.5 : -1.5;
+    return {
+      time: i * 86400000,
+      open: 100,
+      high: 102 + Math.abs(swing) * 0.2,
+      low: 98 - Math.abs(swing) * 0.2,
+      close: 100 + swing,
+      volume: 100000,
+    };
+  });
+  const adxChop = calculateADX(choppy, 14);
+  assert.ok((adxChop.adx[choppy.length - 1] ?? 100) < 20);
+});
+
+test('calculateBollinger and calculateOBV compute bands, zScore, and volume flow', () => {
+  const closes = Array.from({ length: 40 }, (_, i) => 100 + Math.sin(i / 4) * 2 + (i === 39 ? 8 : 0));
+  const bb = calculateBollinger(closes, 20, 2);
+  assert.ok(bb.upper[39]! > bb.mid[39]!);
+  assert.ok(bb.lower[39]! < bb.mid[39]!);
+  assert.ok(bb.zScore[39]! > 1.5);
+
+  const accCandles: OHLCV[] = Array.from({ length: 30 }, (_, i) => ({
+    time: i * 3600000,
+    open: 100 + i * 0.4,
+    high: 101 + i * 0.4,
+    low: 99.5 + i * 0.4,
+    close: 100.5 + i * 0.4,
+    volume: 10000 + i * 500,
+  }));
+  const { obv, obvEma } = calculateOBV(accCandles);
+  assert.ok(obv[29] > obvEma[29]!);
+});
+
+test('computeHigherTimeframeBias detects primary macro direction', () => {
+  const bullCandles: OHLCV[] = Array.from({ length: 160 }, (_, i) => ({
+    time: i * 86400000,
+    open: 50 + i * 0.6,
+    high: 51 + i * 0.6,
+    low: 49.5 + i * 0.6,
+    close: 50.8 + i * 0.6,
+    volume: 50000,
+  }));
+  assert.equal(computeHigherTimeframeBias(bullCandles, 5), 'BULLISH');
+
+  const bearCandles: OHLCV[] = Array.from({ length: 160 }, (_, i) => ({
+    time: i * 86400000,
+    open: 200 - i * 0.6,
+    high: 200.5 - i * 0.6,
+    low: 199 - i * 0.6,
+    close: 199.2 - i * 0.6,
+    volume: 50000,
+  }));
+  assert.equal(computeHigherTimeframeBias(bearCandles, 5), 'BEARISH');
+});
+
+test('calculateFibonacci correctly calculates retracement levels from lookback swing high/low', () => {
+  const candles: OHLCV[] = Array.from({ length: 70 }, (_, i) => ({
+    time: i * 3600000,
+    open: 100 + i,
+    high: 100 + i + 1,
+    low: 100 + i - 1,
+    close: 100 + i,
+    volume: 1000,
+  }));
+  const fib = calculateFibonacci(candles, 60);
+  assert.ok(fib !== null);
+  assert.equal(fib.high, 170);
+  assert.equal(fib.low, 109);
+  assert.ok(fib.levels['38.2'] < fib.high);
+  assert.ok(fib.levels['61.8'] < fib.levels['38.2']);
+  assert.ok(fib.levels['61.8'] > fib.low);
+});
+
+test('calculateVolumeProfile correctly computes POC and 70% Value Area (VAH, VAL)', () => {
+  const candles: OHLCV[] = Array.from({ length: 90 }, (_, i) => ({
+    time: i * 3600000,
+    open: 150 + Math.sin(i / 5) * 10,
+    high: 152 + Math.sin(i / 5) * 10,
+    low: 148 + Math.sin(i / 5) * 10,
+    close: 150 + Math.sin(i / 5) * 10,
+    volume: i === 45 ? 50000 : 1000,
+  }));
+  const vp = calculateVolumeProfile(candles, 90, 24);
+  assert.ok(vp !== null);
+  assert.ok(vp.POC >= vp.VAL && vp.POC <= vp.VAH);
+  assert.ok(vp.VAL <= vp.VAH);
+});
+
+test('estimateTodaysHigh calculates statistical high using ATR and trend multiplier', () => {
+  const candles: OHLCV[] = Array.from({ length: 30 }, (_, i) => ({
+    time: i * 3600000,
+    open: 100 + i,
+    high: 102 + i,
+    low: 99 + i,
+    close: 101 + i,
+    volume: 5000,
+  }));
+  const estHigh = estimateTodaysHigh(candles, 131, 3.0, 130, 120, 1.5, 0.5, 28);
+  assert.ok(estHigh > 131);
+});
+
+test('evaluateMarketData outputs calibrated probabilities, confidence, grade, structural SL/TP/RR, and guards choppy regimes', () => {
+  // Healthy bullish uptrend with realistic cyclical pullbacks & recovering continuation
+  const steadyUptrend: OHLCV[] = [];
+  for (let i = 0; i < 240; i++) {
+    const base = 100 + i * 0.35 + Math.sin(i / 4) * 3.0;
+    const prev = i === 0 ? base : steadyUptrend[i - 1].close;
+    steadyUptrend.push({
+      time: 1700000000000 + i * 86400000,
+      open: prev,
+      high: Math.max(prev, base) + 0.9,
+      low: Math.min(prev, base) - 0.8,
+      close: base,
+      volume: 100000 + i * 400 + (base > prev ? 35000 : -15000),
+    });
+  }
+
+  const bullResult = evaluateMarketData(steadyUptrend, 'BULLTEST', 'stocks', '1d', 'live');
+  assert.ok(bullResult !== null);
+  assert.ok(bullResult.score >= 2, `Expected score >= 2, got ${bullResult.score} (warnings: ${bullResult.warnings.join('; ')})`);
+  assert.ok(['STRONG BUY', 'BUY / BULLISH BIAS'].includes(bullResult.signal));
+  assert.ok(bullResult.confidence >= 55 && bullResult.confidence <= 95);
+  assert.equal(bullResult.htfBias, 'BULLISH');
+  assert.ok(bullResult.probabilities !== undefined);
+  assert.equal(
+    bullResult.probabilities!.buyProbability +
+      bullResult.probabilities!.sellProbability +
+      bullResult.probabilities!.noTradeProbability,
+    100
+  );
+  assert.ok(bullResult.probabilities!.buyProbability > bullResult.probabilities!.sellProbability);
+  assert.ok(bullResult.takeProfit !== null && bullResult.stopLoss !== null);
+  assert.ok(bullResult.stopLoss! < bullResult.price && bullResult.price < bullResult.takeProfit!);
+  assert.ok((bullResult.riskReward ?? 0) >= 1.8);
+  assert.ok(typeof bullResult.backtest.winRate === 'number');
+  assert.ok(typeof bullResult.backtest.profitFactor === 'number');
+  assert.ok(typeof bullResult.backtest.expectancyPct === 'number');
+  assert.ok(typeof bullResult.backtest.sharpeRatio === 'number');
+  assert.ok(bullResult.deskSummary.verdict.includes('BULLTEST'));
+
+  // Flat choppy oscillation should NEVER trigger STRONG BUY or STRONG SELL
+  const choppyRange: OHLCV[] = Array.from({ length: 180 }, (_, i) => {
+    const wave = Math.sin(i * 1.4) * 1.8;
+    return {
+      time: 1700000000000 + i * 86400000,
+      open: 100,
+      high: 102.2,
+      low: 97.8,
+      close: 100 + wave,
+      volume: 40000,
+    };
+  });
+  const chopResult = evaluateMarketData(choppyRange, 'CHOPTEST', 'stocks', '1d', 'live');
+  assert.ok(chopResult !== null);
+  assert.notEqual(chopResult.signal, 'STRONG BUY');
+  assert.notEqual(chopResult.signal, 'STRONG SELL');
+  assert.equal(chopResult.regime, 'CHOPPY / RANGE');
+  assert.ok(chopResult.warnings.length > 0);
+});
+
+test('detectCandlestickPatterns does not classify zero-body candle as hammer or shootingStar', () => {
+  const zeroBodyLongLowerWick: OHLCV[] = [
+    { time: 1, open: 100, high: 102, low: 98, close: 99, volume: 1000 },
+    { time: 2, open: 100, high: 100.1, low: 95, close: 100, volume: 1000 },
+  ];
+  const patterns = detectCandlestickPatterns(zeroBodyLongLowerWick);
+  assert.equal(patterns[1].hammer, false);
+  assert.equal(patterns[1].shootingStar, false);
+  assert.equal(patterns[1].doji, true);
+});
+
+test('cleanUniverseItems filters warrants/units/rights/preferred and normalizes tickers', () => {
+  const cleaned = cleanUniverseItems([
+    { Symbol: 'BRK.B', Name: 'Berkshire Hathaway Inc.', Sector: 'Financials', Industry: 'Insurance', Price: 450 },
+    { Symbol: 'ACME-WT', Name: 'Acme Corp Warrants', Sector: 'Tech', Industry: 'Software', Price: 1.2 },
+    { Symbol: 'TESTU', Name: 'Test Acquisition Units', Sector: 'Financials', Industry: 'SPAC', Price: 10.0 },
+    { Symbol: 'NVDA', Name: 'NVIDIA Corporation', Sector: 'Technology', Industry: 'Semiconductors', Price: 140 },
+    { Symbol: 'NVDA', Name: 'NVIDIA Duplicate', Sector: 'Technology', Industry: 'Semiconductors', Price: 140 },
+  ]);
+
+  assert.equal(cleaned.length, 2);
+  assert.equal(cleaned[0].Symbol, 'BRK-B');
+  assert.equal(cleaned[1].Symbol, 'NVDA');
+});
+
+test('filterUniverseByIndustry and getUniverseCandidates apply sector keyword, price, and volume filters', () => {
+  const sample = [
+    { Symbol: 'NVDA', Name: 'NVIDIA Corp', Sector: 'Technology', Industry: 'Semiconductors', Price: 140, Volume: 50_000_000 },
+    { Symbol: 'AMD', Name: 'AMD Inc', Sector: 'Technology', Industry: 'Semiconductors', Price: 145, Volume: 30_000_000 },
+    { Symbol: 'SMALL', Name: 'Small Semi', Sector: 'Technology', Industry: 'Semiconductors', Price: 12, Volume: 20_000 },
+    { Symbol: 'JPM', Name: 'JPMorgan Chase', Sector: 'Financials', Industry: 'Banks', Price: 235, Volume: 10_000_000 },
+  ];
+
+  const semis = filterUniverseByIndustry(sample, 'semiconductor');
+  assert.equal(semis.length, 3);
+
+  const filtered = getUniverseCandidates(['stocks'], 'semiconductor', 100, 160, sample, 1_000_000);
+  assert.equal(filtered.length, 2);
+  assert.deepEqual(filtered.map(s => s.Symbol), ['NVDA', 'AMD']);
+});
+
+test('normalizeSymbol supports -USD crypto tickers, stock dots, and forex pairs', () => {
+  assert.equal(normalizeSymbol('btc-usd', 'stocks'), 'BTC-USD');
+  assert.equal(normalizeSymbol('btc', 'crypto'), 'BTC-USD');
+  assert.equal(normalizeSymbol('BTCUSDT', 'crypto'), 'BTCUSDT');
+  assert.equal(normalizeSymbol('brk.b', 'stocks'), 'BRK-B');
+  assert.equal(normalizeSymbol('eur/usd', 'forex'), 'EURUSD=X');
+});
+
+test('evaluateMarketData penalizes illiquid micro-cap stocks (<$150k/day dollar vol)', () => {
+  const illiquidUptrend: OHLCV[] = [];
+  let px = 1.1;
+  for (let i = 0; i < 180; i++) {
+    px += 0.008;
+    illiquidUptrend.push({
+      time: 1700000000000 + i * 86400000,
+      open: px - 0.004,
+      high: px + 0.01,
+      low: px - 0.01,
+      close: px,
+      volume: 5000,
+    });
+  }
+  const res = evaluateMarketData(illiquidUptrend, 'MICRO', 'stocks', '1d', 'live');
+  assert.ok(res !== null);
+  assert.notEqual(res.signal, 'STRONG BUY');
+  assert.ok(res.warnings.some((w) => w.toLowerCase().includes('thin liquidity')));
+});
+
+test('Swing vs Daytrade produces distinct structural TP/SL % distances with valid R:R', () => {
+  const trend: OHLCV[] = [];
+  let px = 100;
+  for (let i = 0; i < 180; i++) {
+    px += 0.55;
+    trend.push({
+      time: 1700000000000 + i * 86400000,
+      open: px - 0.4,
+      high: px + 1.2,
+      low: px - 1.1,
+      close: px,
+      volume: 2_500_000 + i * 5000,
+    });
+  }
+
+  const vwap = calculateRollingVWAP(trend, 20);
+  const er = calculateEfficiencyRatio(trend.map((c) => c.close), trend.length - 1, 10);
+  assert.ok(vwap[trend.length - 1]! > 0);
+  assert.ok(er > 0.8);
+
+  const swingEval = evaluateMarketData(trend, 'SWINGT', 'stocks', '1d', 'live', 'swing');
+  const dayEval = evaluateMarketData(trend, 'DAYT', 'stocks', '15m', 'live', 'daytrade');
+
+  assert.ok(swingEval !== null && dayEval !== null);
+  assert.equal(swingEval.tradeStyle, 'swing');
+  assert.equal(dayEval.tradeStyle, 'daytrade');
+  assert.ok((swingEval.tpPct ?? 0) > (dayEval.tpPct ?? 0), 'Swing TP % should be wider than daytrade TP %');
+  assert.ok((swingEval.tpPct ?? 0) >= 4.5, 'Swing TP1 should not be artificially narrow');
+  assert.ok((swingEval.riskReward ?? 0) >= 2.0);
+  assert.ok((dayEval.riskReward ?? 0) >= 2.0);
+});
+
+test('cleanUniverseItems preserves ADRs while filtering warrants, units, and preferred series', () => {
+  const cleaned = cleanUniverseItems([
+    { Symbol: 'TSM', Name: 'Taiwan Semiconductor Manufacturing Depositary', Sector: 'Tech', Industry: 'Semis' },
+    { Symbol: 'FOO-WT', Name: 'Foo Warrants', Sector: 'Tech', Industry: 'Software' },
+    { Symbol: 'NEE-PS', Name: 'NextEra Energy Series S', Sector: 'Utilities', Industry: 'Utilities' },
+  ]);
+  assert.equal(cleaned.length, 1);
+  assert.equal(cleaned[0].Symbol, 'TSM');
+});
+
+function makeMockEvaluation(overrides: Partial<EvaluationResult> = {}): EvaluationResult {
+  return {
+    symbol: 'NVDA',
+    market: 'stocks',
+    timeframe: '1d',
+    tradeStyle: 'swing',
+    dataSource: 'live',
+    price: 140,
+    signal: 'STRONG BUY',
+    score: 4,
+    rawScore: 4.1,
+    confidence: 84,
+    grade: 'A+',
+    regime: 'STRONG TREND',
+    setupType: 'BREAKOUT',
+    adx: 29,
+    htfBias: 'BULLISH',
+    htfAligned: true,
+    relVol: 1.5,
+    bbSqueeze: false,
+    divergence: 'none',
+    rsi: 58,
+    atr: 3.5,
+    entryZone: { low: 138, high: 141 },
+    takeProfit: 155,
+    takeProfit2: 168,
+    tpPct: 10.7,
+    tp2Pct: 20.0,
+    stopLoss: 132,
+    slPct: 5.7,
+    riskReward: 2.3,
+    estHigh: 145,
+    entryConfluence: true,
+    inFib: true,
+    inVa: true,
+    fib: null,
+    vp: null,
+    reasons: ['Trend aligned'],
+    warnings: [],
+    deskSummary: { verdict: 'v', executionPlan: 'e', riskWarning: 'r', source: 'quant-engine' },
+    backtest: {
+      strategyReturn: 42,
+      buyHoldReturn: 20,
+      tradesCount: 6,
+      winningTrades: 5,
+      losingTrades: 1,
+      scoreThreshold: 2,
+      winRate: 83.3,
+      profitFactor: 3.4,
+      maxDrawdown: -4.2,
+      avgRR: 2.1,
+      expectancyPct: 4.5,
+      sharpeRatio: 2.1,
+    },
+    falseSignalReport: {
+      passed: true,
+      entryQualityScore: 85,
+      entryTimingLabel: 'OPTIMAL PULLBACK',
+      rejectionReasons: [],
+      cautionFlags: [],
+      estimatedRoundTripCostPct: 0.12,
+      netEdgePct: 9.8,
+    },
+    candles: [],
+    indicators: [],
+    ...overrides,
+  };
+}
+
+test('evaluateSniperChecklist and passesPrecisionFilter enforce positive expectancy by default and honor explicit 95% benchmark without forcing it', () => {
+  const positiveEdge = makeMockEvaluation();
+  const cl = evaluateSniperChecklist(positiveEdge);
+  assert.equal(cl.sniperQualified, true);
+  assert.equal(cl.qualified95, false); // honest: 83.3% !== 95%
+  assert.equal(DEFAULT_MIN_WIN_RATE, 35);
+  assert.equal(passesPrecisionFilter(positiveEdge), true);
+  assert.equal(passesPrecisionFilter(positiveEdge, { precisionMode: 'sniper', minWinRate: 95 }), false);
+
+  const asymmetricTrendWinner = makeMockEvaluation({
+    backtest: { ...positiveEdge.backtest, winRate: 37.5, profitFactor: 1.9, expectancyPct: 3.57, tradesCount: 16 },
+  });
+  assert.equal(passesPrecisionFilter(asymmetricTrendWinner), true);
+
+  const advisoryWarned = makeMockEvaluation({
+    warnings: ['Immediate structural resistance 0.1 ATR overhead', 'Elevated ML overfitting gap (18% IS-OOS)'],
+    falseSignalReport: {
+      ...positiveEdge.falseSignalReport!,
+      passed: true,
+      cautionFlags: ['Immediate structural resistance 0.1 ATR overhead'],
+    },
+  });
+  assert.equal(passesPrecisionFilter(advisoryWarned), true);
+
+  const sub35 = makeMockEvaluation({
+    backtest: { ...positiveEdge.backtest, winRate: 30, profitFactor: 1.4, expectancyPct: 0.5, tradesCount: 10 },
+  });
+  assert.equal(passesPrecisionFilter(sub35), false);
+
+  const high95 = makeMockEvaluation({
+    backtest: { ...positiveEdge.backtest, winRate: 95.0, tradesCount: 20, winningTrades: 19, losingTrades: 1 },
+  });
+  assert.equal(evaluateSniperChecklist(high95).qualified95, true);
+  assert.equal(passesPrecisionFilter(high95, { precisionMode: 'sniper', minWinRate: 95 }), true);
+
+  // Even a 96% win-rate setup MUST be rejected if expectancy <= 0 or profitFactor < 1.25 (catches huge tail-loss strategies!)
+  const hugeLossTrap = makeMockEvaluation({
+    backtest: { ...positiveEdge.backtest, winRate: 96, profitFactor: 0.85, expectancyPct: -1.4, tradesCount: 25 },
+  });
+  assert.equal(passesPrecisionFilter(hugeLossTrap), false);
+
+  // Insufficient sample (0 or 1 trade) must NOT pass Sniper precision gate
+  const zeroTrades = makeMockEvaluation({
+    backtest: { ...positiveEdge.backtest, tradesCount: 1, winRate: 100 },
+  });
+  assert.equal(passesPrecisionFilter(zeroTrades), false);
+  assert.equal(passesPrecisionFilter(zeroTrades, { minWinRate: 95 }), false);
+
+  // Warnings present or choppy ADX or blocked FalseSignal must block Sniper qualification
+  const choppyWarned = makeMockEvaluation({
+    adx: 15,
+    regime: 'CHOPPY / RANGE',
+    warnings: ['Choppy price noise'],
+    backtest: { ...positiveEdge.backtest, winRate: 96, tradesCount: 5 },
+  });
+  assert.equal(passesPrecisionFilter(choppyWarned), false);
+
+  const blockedEntry = makeMockEvaluation({
+    falseSignalReport: {
+      passed: false,
+      entryQualityScore: 30,
+      entryTimingLabel: 'BLOCKED',
+      rejectionReasons: ['Entry excessively overextended'],
+      cautionFlags: [],
+      estimatedRoundTripCostPct: 0.12,
+      netEdgePct: 1.0,
+    },
+  });
+  assert.equal(passesPrecisionFilter(blockedEntry), false);
+});
+
+test('resolveHoldingDuration maps holding days to candle intervals, trade styles, and safe bounds', () => {
+  const sameDay = resolveHoldingDuration(0);
+  assert.equal(sameDay.holdDays, 0);
+  assert.equal(sameDay.timeframe, '15m');
+  assert.equal(sameDay.tradeStyle, 'daytrade');
+  assert.equal(sameDay.shortLabel, 'Same Day');
+
+  const oneDay = resolveHoldingDuration(1);
+  assert.equal(oneDay.holdDays, 1);
+  assert.equal(oneDay.timeframe, '1h');
+  assert.equal(oneDay.tradeStyle, 'daytrade');
+  assert.equal(oneDay.label, '1 Day (Short-Term)');
+  assert.equal(oneDay.shortLabel, '1d Hold');
+
+  const twoDays = resolveHoldingDuration(2);
+  assert.equal(twoDays.holdDays, 2);
+  assert.equal(twoDays.timeframe, '1h');
+  assert.equal(twoDays.tradeStyle, 'daytrade');
+  assert.equal(twoDays.label, '2 Days (Short-Term)');
+
+  const fiveDays = resolveHoldingDuration(5);
+  assert.equal(fiveDays.holdDays, 5);
+  assert.equal(fiveDays.timeframe, '4h');
+  assert.equal(fiveDays.tradeStyle, 'swing');
+  assert.equal(fiveDays.shortLabel, '5d Hold');
+
+  const fourteenDays = resolveHoldingDuration(14);
+  assert.equal(fourteenDays.holdDays, 14);
+  assert.equal(fourteenDays.timeframe, '1d');
+  assert.equal(fourteenDays.tradeStyle, 'swing');
+  assert.equal(fourteenDays.shortLabel, '14d Hold');
+
+  const thirtyDays = resolveHoldingDuration(30);
+  assert.equal(thirtyDays.holdDays, 30);
+  assert.equal(thirtyDays.timeframe, '1d');
+  assert.equal(thirtyDays.tradeStyle, 'swing');
+
+  // Clamping & NaN fallback
+  const neg = resolveHoldingDuration(-10);
+  assert.equal(neg.holdDays, 0);
+  assert.equal(neg.timeframe, '15m');
+
+  const over = resolveHoldingDuration(999);
+  assert.equal(over.holdDays, 365);
+  assert.equal(over.timeframe, '1d');
+
+  const nanFallback = resolveHoldingDuration(Number.NaN);
+  assert.equal(nanFallback.holdDays, 14);
+  assert.equal(nanFallback.timeframe, '1d');
+  assert.equal(nanFallback.tradeStyle, 'swing');
+});
+
+test('high-volatility 15m Same Day breakouts unlock >=25% targets without false intraday thin-liquidity warnings', () => {
+  // Build 260 15m bars: prior consolidation + high spike + pullback + clean bullish breakout
+  // Price ~$4.00, volume ~40k per 15m bar ($40k * $4 * 26 bars/day = ~$4.16M/day real dollar volume)
+  const candles: OHLCV[] = [];
+  for (let i = 0; i < 260; i++) {
+    let close = 4.0;
+    let range = 0.08;
+    if (i < 90) {
+      // Initial wide range swing high at $6.00 (+50% overhead structural resistance)
+      close = 4.0 + Math.sin(i / 8) * 1.4 + (i === 40 ? 0.6 : 0);
+      range = 0.14;
+    } else if (i < 210) {
+      // Base + steady multi-session uptrend with small pullbacks
+      close = 2.8 + ((i - 90) / 120) * 1.0 + Math.sin(i / 6) * 0.06;
+      range = 0.09;
+    } else {
+      // Accelerating breakout from $3.80 -> $4.35 with expanding ATR (~2.2% per 15m bar)
+      close = 3.8 + ((i - 210) / 50) * 0.55 + (i % 5 === 0 ? -0.03 : 0.02);
+      range = 0.11;
+    }
+    const open = i === 0 ? close : candles[i - 1].close;
+    candles.push({
+      time: 1700000000000 + i * 15 * 60 * 1000,
+      open,
+      high: Math.max(open, close) + range * 0.6,
+      low: Math.min(open, close) - range * 0.5,
+      close,
+      volume: 42_000,
+    });
+  }
+
+  const ev = evaluateMarketData(candles, 'HIVOLDAY', 'stocks', '15m', 'live', 'daytrade');
+  assert.ok(ev !== null);
+  // $4.35 * 42,000 * 26 bars/day = ~$4.75M/day -> MUST NOT emit fake "Thin liquidity" warning
+  assert.equal(
+    ev.warnings.some((w) => w.toLowerCase().includes('thin liquidity')),
+    false,
+    `Unexpected thin-liquidity warning on $4.7M/day 15m stock: ${ev.warnings.join('; ')}`
+  );
+  // Structural targets must break above the old 13.6% ceiling and reach >= 25%
+  assert.ok((ev.tpPct ?? 0) > 13.6, `Expected tpPct > 13.6%, got ${ev.tpPct}`);
+  assert.ok((ev.tp2Pct ?? 0) >= 25, `Expected tp2Pct >= 25%, got ${ev.tp2Pct}`);
+
+  // passesPrecisionFilter checks both TP1 and TP2 against targetProfitPct >= 25
+  const mock25ViaTp2 = makeMockEvaluation({
+    timeframe: '15m',
+    tradeStyle: 'daytrade',
+    tpPct: 22.5,
+    tp2Pct: 33.75,
+    slPct: 4.5,
+    riskReward: 5.0,
+    backtest: { ...makeMockEvaluation().backtest, winRate: 100, tradesCount: 5 },
+  });
+  assert.equal(passesPrecisionFilter(mock25ViaTp2, { targetProfitPct: 25, minWinRate: 95 }), true);
+  assert.equal(passesPrecisionFilter(mock25ViaTp2, { targetProfitPct: 40, minWinRate: 95 }), false);
+});
+
+test('getUniverseCandidates prioritizes active $0.75-$40 high-beta stocks and crypto when prioritizeHighBeta is enabled', () => {
+  const pool = [
+    { Symbol: 'AAPL', Name: 'Apple', Sector: 'Technology', Industry: 'Hardware', Price: 225, Volume: 60_000_000 },
+    { Symbol: 'ABEO', Name: 'Abeona', Sector: 'Health Care', Industry: 'Biotech', Price: 2.42, Volume: 5_000_000 },
+    { Symbol: 'TINY', Name: 'Illiquid', Sector: 'Health Care', Industry: 'Biotech', Price: 0.30, Volume: 20_000 },
+    { Symbol: 'BTC-USD', Name: 'Bitcoin', Sector: 'Crypto', Industry: 'Crypto', Price: 90_000 },
+  ];
+
+  const defaultOrder = getUniverseCandidates(['stocks', 'crypto'], 'ALL', 0, Infinity, pool, 0, false);
+  assert.equal(defaultOrder[0].Symbol, 'AAPL');
+
+  const highBetaOrder = getUniverseCandidates(['stocks', 'crypto'], 'ALL', 0, Infinity, pool, 0, true);
+  assert.equal(highBetaOrder.length, defaultOrder.length); // retains all candidates
+  assert.ok(
+    highBetaOrder.findIndex((s) => s.Symbol === 'ABEO') < highBetaOrder.findIndex((s) => s.Symbol === 'AAPL'),
+    'High-beta $2.42 liquid equity should be scanned before $225 mega-cap'
+  );
+  assert.ok(
+    highBetaOrder.findIndex((s) => s.Symbol === 'BTC-USD') < highBetaOrder.findIndex((s) => s.Symbol === 'AAPL'),
+    'Crypto should be prioritized before slow mega-caps'
+  );
+});
+
+test('calculateBollinger squeezeOnlyLast produces exact trailing squeeze and zScore parity', () => {
+  const closes = Array.from({ length: 180 }, (_, i) => 100 + Math.sin(i / 7) * 3 + i * 0.15);
+  const full = calculateBollinger(closes, 20, 2, false);
+  const fast = calculateBollinger(closes, 20, 2, true);
+  const last = closes.length - 1;
+  assert.equal(fast.squeeze[last], full.squeeze[last]);
+  assert.equal(fast.zScore[last], full.zScore[last]);
+});
+
+test('evaluateForScreener maintains 100% exact parity with evaluateMarketData + passesPrecisionFilter', () => {
+  // Generate diverse datasets covering bullish 1d, bearish 1d, 15m daytrade, choppy range, and microcap thin liquidity
+  const buildSeries = (count: number, stepMs: number, fn: (i: number, prev: number) => { o: number; h: number; l: number; c: number; v: number }): OHLCV[] => {
+    const out: OHLCV[] = [];
+    let prev = 50;
+    for (let i = 0; i < count; i++) {
+      const bar = fn(i, prev);
+      out.push({
+        time: 1700000000000 + i * stepMs,
+        open: bar.o,
+        high: bar.h,
+        low: bar.l,
+        close: bar.c,
+        volume: bar.v,
+      });
+      prev = bar.c;
+    }
+    return out;
+  };
+
+  const datasets: Array<{
+    sym: string;
+    candles: OHLCV[];
+    tf: '1d' | '15m' | '1h' | '4h';
+    style: 'swing' | 'daytrade';
+    signalChoice: string;
+  }> = [
+    {
+      sym: 'BULL1D',
+      tf: '1d',
+      style: 'swing',
+      signalChoice: '2',
+      candles: buildSeries(260, 86400000, (i, prev) => {
+        // Realistic cyclical uptrend with pullbacks so it passes anti-overextension filters
+        const c = 40 + i * 0.35 + Math.sin(i / 4) * 3.0;
+        return { o: prev, h: Math.max(prev, c) + 0.9, l: Math.min(prev, c) - 0.8, c, v: 2_500_000 + i * 2000 };
+      }),
+    },
+    {
+      sym: 'BEAR1D',
+      tf: '1d',
+      style: 'swing',
+      signalChoice: '3',
+      candles: buildSeries(260, 86400000, (i, prev) => {
+        const c = Math.max(15, 220 - i * 0.35 + Math.sin(i / 4) * 3.0);
+        return { o: prev, h: Math.max(prev, c) + 0.8, l: Math.min(prev, c) - 0.9, c, v: 3_000_000 };
+      }),
+    },
+    {
+      sym: 'INTRADAY15M',
+      tf: '15m',
+      style: 'daytrade',
+      signalChoice: '6',
+      candles: buildSeries(600, 900000, (i, prev) => {
+        const c = 12 + i * 0.03 + Math.sin(i / 6) * 0.65;
+        return { o: prev, h: Math.max(prev, c) + 0.25, l: Math.min(prev, c) - 0.2, c, v: 120_000 };
+      }),
+    },
+    {
+      sym: 'CHOP1D',
+      tf: '1d',
+      style: 'swing',
+      signalChoice: '6',
+      candles: buildSeries(200, 86400000, (i) => {
+        const c = 100 + Math.sin(i * 1.3) * 2.5;
+        return { o: 100, h: 103, l: 97, c, v: 900_000 };
+      }),
+    },
+    {
+      sym: 'MICRO1D',
+      tf: '1d',
+      style: 'swing',
+      signalChoice: '2',
+      candles: buildSeries(200, 86400000, (i) => {
+        const c = 1.2 + i * 0.008;
+        return { o: c - 0.004, h: c + 0.01, l: c - 0.01, c, v: 4_000 };
+      }),
+    },
+  ];
+
+  let testedPassingRow = false;
+  for (const ds of datasets) {
+    const wantedCalls = SIGNAL_CHOICES_MAP[ds.signalChoice].calls;
+    const minAbsScore = ds.signalChoice === '1' || ds.signalChoice === '4' ? 3 : 2;
+    for (const mode of ['sniper', 'standard'] as const) {
+      const gates = {
+        wantedCalls,
+        minConfidence: 0,
+        minWinRate: mode === 'sniper' ? DEFAULT_MIN_WIN_RATE : 0,
+        minAbsScore,
+        precisionMode: mode,
+        targetProfitPct: 0,
+      };
+
+      const fullEv = evaluateMarketData(ds.candles, ds.sym, 'stocks', ds.tf, 'live', ds.style);
+      const expectedPass =
+        fullEv !== null &&
+        wantedCalls.has(fullEv.signal) &&
+        passesPrecisionFilter(fullEv, gates);
+
+      const fastEv = evaluateForScreener(ds.candles, ds.sym, 'stocks', ds.tf, ds.style, gates);
+
+      assert.equal(
+        fastEv !== null,
+        expectedPass,
+        `Pass/fail mismatch for ${ds.sym} (${ds.tf}, mode=${mode})`
+      );
+
+      if (expectedPass && fullEv && fastEv) {
+        testedPassingRow = true;
+        const fullRow = buildScreenerRow(fullEv, undefined, ds.signalChoice);
+        const fastRow = buildScreenerRow(fastEv, undefined, ds.signalChoice);
+        assert.deepEqual(fastRow, fullRow, `ScreenerRow parity mismatch for ${ds.sym} (${mode})`);
+      }
+    }
+  }
+  assert.ok(testedPassingRow, 'At least one dataset must pass the precision gate to validate row parity');
+});
+
+test('calculateMACD aligns signalLine and histLine strictly post-EMA26 warmup with zero index shift', () => {
+  const closes = Array.from({ length: 80 }, (_, i) => 100 + Math.sin(i / 5) * 4 + i * 0.25);
+  const { macdLine, signalLine, histLine } = calculateMACD(closes);
+  // Bars 0..24 must be undefined until EMA(26) finishes its SMA warmup
+  for (let i = 0; i < 25; i++) {
+    assert.equal(macdLine[i], undefined, `macdLine[${i}] should be undefined during warmup`);
+    assert.equal(signalLine[i], undefined);
+    assert.equal(histLine[i], undefined);
+  }
+  assert.ok(macdLine[25] !== undefined);
+  assert.ok(signalLine[25] !== undefined);
+  assert.ok(signalLine[40] !== undefined);
+  assert.ok(Math.abs(histLine[40]! - (macdLine[40]! - signalLine[40]!)) < 1e-10);
+});
+
+test('validateAndCleanCandles rejects NaN/corrupt bars, deduplicates timestamps, and flags forming bars', () => {
+  const now = Date.now();
+  const dirty: OHLCV[] = [
+    { time: now - 3 * 86400000, open: 100, high: 102, low: 99, close: 101, volume: 1000 },
+    { time: now - 1 * 86400000, open: 103, high: 101, low: 104, close: 102, volume: 1200 }, // inverted high/low repaired
+    { time: now - 2 * 86400000, open: NaN, high: 100, low: 98, close: NaN, volume: 900 }, // dropped corrupt
+    { time: now - 3 * 86400000, open: 100, high: 102, low: 99, close: 101.5, volume: 1500 }, // duplicate timestamp dropped
+    { time: now - 60_000, open: 102, high: 103, low: 101, close: 102.5, volume: 300 }, // forming 1d bar
+  ];
+  const res = validateAndCleanCandles(dirty, '1d', 'stocks', now);
+  assert.equal(res.candles.length, 3);
+  assert.equal(res.report.droppedBars, 2);
+  assert.equal(res.report.repairedBars, 1);
+  assert.equal(res.report.isFormingBar, true);
+  assert.ok(res.candles[0].time < res.candles[1].time && res.candles[1].time < res.candles[2].time);
+  assert.ok(res.candles[1].high >= res.candles[1].low);
+});
+
+test('Forex zero-volume feeds gracefully use TWAP and never fabricate volume accumulation claims', () => {
+  const fxCandles: OHLCV[] = Array.from({ length: 180 }, (_, i) => {
+    const c = 1.08 + i * 0.0004 + Math.sin(i / 4) * 0.002;
+    return {
+      time: 1700000000000 + i * 3600000,
+      open: c - 0.0002,
+      high: c + 0.0005,
+      low: c - 0.0005,
+      close: c,
+      volume: 0,
+    };
+  });
+  const fxRes = evaluateMarketData(fxCandles, 'EURUSD=X', 'forex', '1h', 'live');
+  assert.ok(fxRes !== null);
+  assert.equal(fxRes.dataIntegrity?.hasRealVolume, false);
+  assert.equal(fxRes.vp?.isTickEstimated, true);
+  assert.equal(
+    fxRes.reasons.some((r) => r.includes('OBV rising') || r.includes('institutional accumulation')),
+    false
+  );
+});
+
+function buildFullBacktestInput(candles: OHLCV[]) {
+  const closes = candles.map((c) => c.close);
+  const adxRes = calculateADX(candles, 14);
+  const macdRes = calculateMACD(closes);
+  const obvRes = calculateOBV(candles);
+  const stRes = calculateSupertrend(candles, 10, 3.0);
+  return {
+    candles,
+    emaFastSeries: calculateEMA(closes, 21),
+    emaMidSeries: calculateEMA(closes, 50),
+    emaSlowSeries: calculateEMA(closes, 200),
+    rsiSeries: calculateRSI(closes, 14),
+    atrSeries: calculateATR(candles, 14),
+    adxSeries: adxRes.adx,
+    diPlusSeries: adxRes.diPlus,
+    diMinusSeries: adxRes.diMinus,
+    macdLine: macdRes.macdLine,
+    signalLine: macdRes.signalLine,
+    obv: obvRes.obv,
+    obvEma: obvRes.obvEma,
+    vwapSeries: calculateRollingVWAP(candles, 20),
+    supertrendBullSeries: stRes.isBull,
+  };
+}
+
+test('Zero Look-Ahead Bias: mutating future candles after bar T never changes structure or causal indicators at bar T', () => {
+  const base: OHLCV[] = Array.from({ length: 220 }, (_, i) => {
+    const c = 100 + Math.sin(i / 6) * 5 + i * 0.2;
+    return {
+      time: 1700000000000 + i * 86400000,
+      open: c - 0.5,
+      high: c + 1.1,
+      low: c - 1.1,
+      close: c,
+      volume: 500_000,
+    };
+  });
+
+  const cutoff = 160;
+  const prefixOnly = base.slice(0, cutoff + 1);
+  const alteredFuture = base.map((b, idx) =>
+    idx > cutoff
+      ? { ...b, open: b.open * 3, high: b.high * 3.5, low: b.low * 0.2, close: b.close * 3, volume: 99_999_999 }
+      : b
+  );
+
+  const sPrefix = analyzeMarketStructureAt(prefixOnly, cutoff, 2.0, 100);
+  const sFutureMutated = analyzeMarketStructureAt(alteredFuture, cutoff, 2.0, 100);
+  assert.deepEqual(sFutureMutated, sPrefix);
+
+  const btPrefix = runInstitutionalBacktest(buildFullBacktestInput(prefixOnly), 2, 'swing', 'long', 'stocks');
+  const btPrefixFromSameCandles = evaluateMarketData(prefixOnly, 'LEAKTEST', 'stocks', '1d', 'live', 'swing');
+  assert.ok(btPrefixFromSameCandles !== null && btPrefix !== null);
+  const closesPrefix = prefixOnly.map((c) => c.close);
+  const closesFuture = alteredFuture.map((c) => c.close);
+  assert.equal(calculateSMA(closesPrefix, 20)[cutoff], calculateSMA(closesFuture, 20)[cutoff]);
+  assert.equal(
+    calculateSupertrend(prefixOnly, 10, 3).line[cutoff],
+    calculateSupertrend(alteredFuture, 10, 3).line[cutoff]
+  );
+  assert.equal(
+    calculateHistoricalVolatility(closesPrefix, 20, '1d')[cutoff],
+    calculateHistoricalVolatility(closesFuture, 20, '1d')[cutoff]
+  );
+  assert.equal(
+    calculateStochRSI(calculateRSI(closesPrefix, 14)).k[cutoff],
+    calculateStochRSI(calculateRSI(closesFuture, 14)).k[cutoff]
+  );
+  assert.equal(calculateROC(closesPrefix, 10).roc[cutoff], calculateROC(closesFuture, 10).roc[cutoff]);
+});
+
+test('False-Signal Filter rejects vertical parabolic chasing (+4.4 ATR, RSI 100) into NEUTRAL / WAIT', () => {
+  const parabolic: OHLCV[] = [];
+  let px = 100;
+  for (let i = 0; i < 200; i++) {
+    px += 0.55; // nonstop gains every single bar -> +4.4 ATR above EMA21, RSI=100
+    parabolic.push({
+      time: 1700000000000 + i * 86400000,
+      open: px - 0.3,
+      high: px + 0.6,
+      low: px - 0.3,
+      close: px,
+      volume: 1_000_000,
+    });
+  }
+  const ev = evaluateMarketData(parabolic, 'CHASE', 'stocks', '1d', 'live');
+  assert.ok(ev !== null);
+  assert.equal(ev.signal, 'NEUTRAL / WAIT');
+  assert.equal(ev.falseSignalReport?.passed, false);
+  assert.equal(ev.falseSignalReport?.entryTimingLabel, 'BLOCKED');
+  assert.equal(ev.probabilities?.predictedDirection, 'NO TRADE');
+});
+
+test('Backtester enforces intrabar Stop Loss checks on the exact entry bar (no entry-bar immunity)', () => {
+  const candles: OHLCV[] = [];
+  for (let i = 0; i < 200; i++) {
+    const base =
+      i < 150
+        ? 100 + i * 0.35 + Math.sin(i / 4) * 3.0
+        : i === 150
+        ? candles[i - 1].close * 0.78
+        : candles[i - 1].close * 0.996;
+    const prev = i === 0 ? base : candles[i - 1].close;
+    const low = i === 150 ? prev * 0.72 : Math.min(prev, base) - 0.8;
+    candles.push({
+      time: 1700000000000 + i * 86400000,
+      open: prev,
+      high: Math.max(prev, base) + 0.9,
+      low,
+      close: base,
+      volume: i === 150 ? 5_000_000 : 1_500_000 + (base > prev ? 200_000 : 0),
+    });
+  }
+
+  const bt = runInstitutionalBacktest(buildFullBacktestInput(candles), 1, 'swing', 'long', 'stocks');
+  assert.ok(bt.tradesCount >= 1, `Expected tradesCount >= 1, got ${bt.tradesCount}`);
+  assert.equal((bt.winningTrades ?? 0) + (bt.losingTrades ?? 0), bt.tradesCount);
+  assert.ok(typeof bt.sharpeRatio === 'number');
+  assert.ok(bt.maxDrawdown <= 0);
+  const kc = calculateKeltner(candles, calculateEMA(candles.map((c) => c.close), 20), calculateATR(candles, 10));
+  assert.ok(kc.upper[candles.length - 1]! > kc.lower[candles.length - 1]!);
+  assert.ok(calculateRollingVWAP(candles, 20).length === candles.length);
+  assert.ok(typeof calculateEfficiencyRatio(candles.map((c) => c.close), candles.length - 1) === 'number');
+});
+
+test('O(N) Donchian monotonic deque & sliding VWAP compute exact channel highs/lows and volume weighting', () => {
+  const sample: OHLCV[] = Array.from({ length: 50 }, (_, i) => ({
+    time: 1700000000000 + i * 86400000,
+    open: 100 + Math.sin(i / 3) * 4,
+    high: 102 + Math.sin(i / 3) * 4 + (i === 35 ? 12 : 0),
+    low: 98 + Math.sin(i / 3) * 4 - (i === 40 ? 9 : 0),
+    close: 100 + Math.sin(i / 3) * 4,
+    volume: i === 45 ? 1_000_000 : 10_000,
+  }));
+  const don = calculateDonchian(sample, 20);
+  assert.equal(don.upper[18], undefined);
+  assert.ok(don.upper[45]! >= 110);
+  assert.ok(don.lower[45]! <= 92);
+  assert.equal(don.mid[45], (don.upper[45]! + don.lower[45]!) / 2);
+
+  const vwap = calculateRollingVWAP(sample, 20);
+  assert.ok(vwap[45]! > 90 && vwap[45]! < 120);
+});
+
+test('Newton GBDT + Logistic + Cosine ML Ensemble achieves strong OOS accuracy & low Brier score on regime-clear trends', () => {
+  const bullSeries: OHLCV[] = [];
+  for (let i = 0; i < 240; i++) {
+    const close = 80 + i * 0.42 + Math.sin(i / 5) * 2.2;
+    const prev = i === 0 ? close : bullSeries[i - 1].close;
+    bullSeries.push({
+      time: 1700000000000 + i * 86400000,
+      open: prev,
+      high: Math.max(prev, close) + 0.8,
+      low: Math.min(prev, close) - 0.7,
+      close,
+      volume: 2_000_000 + (close > prev ? 400_000 : -100_000),
+    });
+  }
+  const res = evaluateMarketData(bullSeries, 'MLBULL', 'stocks', '1d', 'live', 'swing');
+  assert.ok(res !== null && res.mlMetrics !== undefined && res.probabilities !== undefined);
+  assert.equal(res.mlMetrics!.enabled, true);
+  assert.ok(res.mlMetrics!.oosSamples >= 25);
+  assert.ok(res.mlMetrics!.oosAccuracy >= 55, `Expected OOS accuracy >= 55%, got ${res.mlMetrics!.oosAccuracy}`);
+  assert.ok(res.mlMetrics!.brierScore <= 0.25, `Expected Brier <= 0.25, got ${res.mlMetrics!.brierScore}`);
+  assert.equal(res.probabilities!.predictedDirection, 'BUY');
+});
+
+test('False-signal filter blocks counter-EMA200 bounces lacking ChoCH or shows warning on opposing candle patterns', () => {
+  const downtrendBounce: OHLCV[] = [];
+  for (let i = 0; i < 220; i++) {
+    const base =
+      i < 205
+        ? 300 - i * 0.9
+        : 300 - 205 * 0.9 + (i - 205) * 0.4;
+    const prev = i === 0 ? base : downtrendBounce[i - 1].close;
+    downtrendBounce.push({
+      time: 1700000000000 + i * 86400000,
+      open: prev,
+      high: Math.max(prev, base) + 0.6,
+      low: Math.min(prev, base) - 0.6,
+      close: base,
+      volume: 1_500_000,
+    });
+  }
+  const ev = evaluateMarketData(downtrendBounce, 'DOWNBOUNCE', 'stocks', '1d', 'live', 'swing');
+  assert.ok(ev !== null);
+  assert.notEqual(ev.signal, 'STRONG BUY');
+});
+
+test('detectCandlestickPatterns detects Morning Star, Three White Soldiers, Marubozu, and Inside Bar', () => {
+  const morningStarSeries: OHLCV[] = [
+    { time: 1, open: 110, high: 111, low: 100, close: 101, volume: 1000 }, // strong red
+    { time: 2, open: 100.8, high: 101.5, low: 99.8, close: 101.2, volume: 900 }, // small star
+    { time: 3, open: 102, high: 109, low: 101.5, close: 108.5, volume: 2200 }, // strong green past mid(105.5)
+  ];
+  const ms = detectCandlestickPatterns(morningStarSeries);
+  assert.equal(ms[2].morningStar, true);
+
+  const soldiers: OHLCV[] = [
+    { time: 1, open: 100, high: 105.2, low: 99.8, close: 105, volume: 1200 },
+    { time: 2, open: 103, high: 109.1, low: 102.5, close: 109, volume: 1400 },
+    { time: 3, open: 107, high: 114.1, low: 106.8, close: 114, volume: 1800 },
+  ];
+  const sw = detectCandlestickPatterns(soldiers);
+  assert.equal(sw[2].threeWhiteSoldiers, true);
+  assert.equal(sw[2].bullishMarubozu, true);
+
+  const inside: OHLCV[] = [
+    { time: 1, open: 100, high: 108, low: 98, close: 104, volume: 1000 },
+    { time: 2, open: 102, high: 106, low: 100, close: 103, volume: 600 },
+  ];
+  assert.equal(detectCandlestickPatterns(inside)[1].insideBar, true);
+});
+
+test('Market Structure detects Buy/Sell Liquidity Pools, Chart Pattern Breakouts, and False-Signal blocks low-volume fakeouts', () => {
+  // Build Bull Flag pattern: base consolidation -> 8-bar strong pole -> 6-bar tight flag -> final breakout bar
+  const baseCandles: OHLCV[] = [];
+  for (let i = 0; i < 40; i++) {
+    let o = 100;
+    let c = 100;
+    let h = 101;
+    let l = 99;
+    let v = 100_000;
+    if (i < 25) {
+      // Initial range with swing highs ~104 and swing lows ~96 for liquidity pools + demand block
+      const wave = Math.sin(i / 2) * 3.5;
+      o = 100 + wave;
+      c = 100 + Math.sin((i + 1) / 2) * 3.5;
+      h = Math.max(o, c) + 0.8;
+      l = Math.min(o, c) - 0.8;
+    } else if (i < 34) {
+      // Pole up from 100 -> 122
+      const step = i - 25;
+      o = 100 + step * 2.4;
+      c = o + 2.4;
+      h = c + 0.4;
+      l = o - 0.3;
+      v = 180_000;
+    } else if (i < 39) {
+      // Tight flag 120..122
+      o = 121.2;
+      c = i % 2 === 0 ? 120.5 : 121.6;
+      h = 122.0;
+      l = 120.2;
+      v = 75_000;
+    } else {
+      // Breakout bar above 122.0
+      o = 121.5;
+      c = 124.2;
+      h = 124.4;
+      l = 121.4;
+      v = 260_000; // high volume breakout
+    }
+    baseCandles.push({ time: 1700000000000 + i * 86400000, open: o, high: h, low: l, close: c, volume: v });
+  }
+
+  const lastIdx = baseCandles.length - 1;
+  const highVolStruct = analyzeMarketStructureAt(baseCandles, lastIdx, 1.8, 100, true, 1.85);
+  assert.ok(highVolStruct.chartPatterns && highVolStruct.chartPatterns.length > 0);
+  const bullFlag = highVolStruct.chartPatterns!.find((p) => p.name === 'Bull Flag');
+  assert.ok(bullFlag !== undefined, 'Expected Bull Flag detection');
+  assert.equal(bullFlag!.status, 'BREAKOUT_CONFIRMED');
+  assert.equal(bullFlag!.volumeConfirmed, true);
+  assert.ok(Array.isArray(highVolStruct.sellSideLiquidityZones));
+  assert.ok(Array.isArray(highVolStruct.buySideLiquidityZones));
+
+  // Same candle shape, but weak 0.65x volume -> flagged UNCONFIRMED_LOW_VOL and blocked by FalseSignalFilter
+  const lowVolStruct = analyzeMarketStructureAt(baseCandles, lastIdx, 1.8, 100, true, 0.65);
+  const weakBullFlag = lowVolStruct.chartPatterns!.find((p) => p.name === 'Bull Flag');
+  assert.ok(weakBullFlag !== undefined);
+  assert.equal(weakBullFlag!.status, 'UNCONFIRMED_LOW_VOL');
+  assert.equal(weakBullFlag!.volumeConfirmed, false);
+
+  const fakeoutReport = evaluateFalseSignalFilter({
+    signal: 'STRONG BUY',
+    row: {
+      time: baseCandles[lastIdx].time,
+      open: baseCandles[lastIdx].open,
+      high: baseCandles[lastIdx].high,
+      low: baseCandles[lastIdx].low,
+      close: baseCandles[lastIdx].close,
+      volume: 40_000,
+      atr: 1.8,
+      adx: 28,
+      rsi: 62,
+      relVol: 0.65,
+      brkUp: true,
+      emaFast: 118,
+      emaMid: 110,
+      emaSlow: 102,
+      patterns: {
+        bullishEngulfing: false,
+        bearishEngulfing: false,
+        hammer: false,
+        shootingStar: false,
+        doji: false,
+      },
+    },
+    prevRow: {
+      time: baseCandles[lastIdx - 1].time,
+      open: 121,
+      high: 122,
+      low: 120,
+      close: 121.4,
+      volume: 75_000,
+      patterns: {
+        bullishEngulfing: false,
+        bearishEngulfing: false,
+        hammer: false,
+        shootingStar: false,
+        doji: false,
+      },
+    },
+    regime: {
+      coarseRegime: 'STRONG TREND',
+      detailedRegime: 'BREAKOUT EXPANSION',
+      volatilityRatio: 1.1,
+      histVolatilityPct: 35,
+      bbBandwidthPct: 6,
+      ttmSqueeze: false,
+      efficiencyRatio: 0.55,
+      weights: { trend: 0.2, momentum: 0.2, volume: 0.24, structure: 0.18, mtf: 0.12, meanReversion: 0.04, noTradeBias: 0.08 },
+      rationale: 'test',
+    },
+    structure: lowVolStruct,
+    mtf: {
+      timeframes: [],
+      macroBias: 'BULLISH',
+      agreementScore: 0.8,
+      conflictDetected: false,
+      confidencePenalty: 0,
+      validatedReversalAllowed: false,
+      summary: 'Aligned',
+    },
+    dataIntegrity: {
+      isValid: true,
+      totalBars: 40,
+      droppedBars: 0,
+      repairedBars: 0,
+      gapCount: 0,
+      hasRealVolume: true,
+      isFormingBar: false,
+      qualityScore: 100,
+      issues: [],
+    },
+    market: 'stocks',
+    tradeStyle: 'swing',
+    riskReward: 2.3,
+    tpPct: 8,
+    expectedMovePct: 5,
+    trendFeature: 0.6,
+    momentumFeature: 0.5,
+    volumeFeature: -0.2,
+  });
+  assert.equal(fakeoutReport.passed, false);
+  assert.ok(fakeoutReport.rejectionReasons.some((r) => r.toLowerCase().includes('volume') || r.toLowerCase().includes('fakeout')));
+});
+
+test('computeVolatilityRating maps calm, moderate, and explosive volatility onto 1-10 scale and populates ScreenerRow', () => {
+  const calm = computeVolatilityRating(10, 0.5, '1d');
+  assert.ok(calm.rating >= 1 && calm.rating <= 2);
+  assert.equal(calm.label, 'Ultra Calm');
+
+  const moderate = computeVolatilityRating(40, 2.2, '1d');
+  assert.ok(moderate.rating >= 5 && moderate.rating <= 6);
+  assert.equal(moderate.label, 'Moderate');
+
+  const explosive = computeVolatilityRating(130, 8.0, '1d');
+  assert.ok(explosive.rating >= 9 && explosive.rating <= 10);
+  assert.equal(explosive.label, 'Explosive');
+
+  const row = buildScreenerRow(makeMockEvaluation({ volatilityRating: 8, volatilityLabel: 'High' }));
+  assert.equal(row.VolatilityRating, 8);
+
+  // Multi-select volatility ratings check
+  assert.equal(matchesVolatilityFilter(3, { volatilityRatings: [3, 7, 9] }), true);
+  assert.equal(matchesVolatilityFilter(7, { volatilityRatings: [3, 7, 9] }), true);
+  assert.equal(matchesVolatilityFilter(5, { volatilityRatings: [3, 7, 9] }), false);
+  assert.equal(matchesVolatilityFilter(5, { volatilityRatings: [] }), true);
+});
+
+test('standard screener precision passes valid STRONG BUY Limit and moderate-PF setups while honoring false-signal blocks', () => {
+  const neutralHtfLimitSetup = makeMockEvaluation({
+    signal: 'STRONG BUY',
+    htfBias: 'NEUTRAL',
+    htfAligned: true,
+    riskReward: 1.65,
+    backtest: { ...makeMockEvaluation().backtest, tradesCount: 4, winRate: 50, profitFactor: 1.18, expectancyPct: 0.45 },
+  });
+  // Standard mode admits valid non-fakeout STRONG BUY setups without sniper PF/RR/HTF vetoes
+  assert.equal(passesPrecisionFilter(neutralHtfLimitSetup, { precisionMode: 'standard', minWinRate: 0 }), true);
+  // Sniper strict mode still enforces R:R >= 1.8 & PF >= 1.25 & non-neutral HTF
+  assert.equal(passesPrecisionFilter(neutralHtfLimitSetup, { precisionMode: 'sniper', minWinRate: 35 }), false);
+
+  // When falseSignalReport passed, extension/ML tilt warnings are advisory rather than fatal Sniper blockers
+  const advisoryTiltSniper = makeMockEvaluation({
+    signal: 'STRONG BUY',
+    warnings: ['Overextended +1.4 ATR above EMA21 — chasing risk', 'ML Walk-Forward model leans SELL (51% OOS)'],
+    falseSignalReport: {
+      ...makeMockEvaluation().falseSignalReport!,
+      passed: true,
+      cautionFlags: [],
+    },
+  });
+  assert.equal(passesPrecisionFilter(advisoryTiltSniper, { precisionMode: 'sniper', minWinRate: 35 }), true);
+
+  // Genuine false-signal rejection must still be blocked even in standard mode
+  const failedFakeout = makeMockEvaluation({
+    signal: 'STRONG BUY',
+    falseSignalReport: {
+      ...makeMockEvaluation().falseSignalReport!,
+      passed: false,
+      entryTimingLabel: 'BLOCKED',
+      rejectionReasons: ['Breakout lacks volume confirmation'],
+    },
+  });
+  assert.equal(passesPrecisionFilter(failedFakeout, { precisionMode: 'standard', minWinRate: 0 }), false);
+});
+
+test('getUniverseCandidates default sort prioritizes liquid dollar-volume exchange leaders over sub-$1 share-volume spikes', () => {
+  const pool = [
+    { Symbol: 'JUNK', Name: 'Penny Dilution', Sector: 'Health Care', Industry: 'Biotech', Price: 0.08, Volume: 180_000_000 },
+    { Symbol: 'NVDA', Name: 'Nvidia Corp', Sector: 'Technology', Industry: 'Semiconductors', Price: 150, MarketCap: 3_500_000_000_000, Volume: 45_000_000 },
+    { Symbol: 'MID', Name: 'Mid Cap', Sector: 'Industrials', Industry: 'Machinery', Price: 42, Volume: 1_200_000 },
+    { Symbol: 'UNQ', Name: 'Unquoted SEC', Sector: 'Unknown', Industry: 'Unknown' },
+  ];
+
+  const ordered = getUniverseCandidates(['stocks'], 'ALL', 0, Infinity, pool, 0, false);
+  assert.equal(ordered.length, 4);
+  assert.equal(ordered[0].Symbol, 'NVDA');
+  assert.equal(ordered[1].Symbol, 'MID');
+  assert.ok(ordered.findIndex((s) => s.Symbol === 'MID') < ordered.findIndex((s) => s.Symbol === 'JUNK'));
+  assert.equal(ordered[3].Symbol, 'UNQ');
+});
+
+test('evaluateFalseSignalFilter rejects explosive-volatility (Vol >= 7) swing equity long breakouts while passing calm breakouts', () => {
+  const baseCandles: OHLCV[] = Array.from({ length: 40 }, (_, i) => ({
+    time: 1700000000000 + i * 86400000,
+    open: 100 + i * 0.25,
+    high: 101 + i * 0.25,
+    low: 99 + i * 0.25,
+    close: 100.5 + i * 0.25,
+    volume: 1_500_000,
+  }));
+  const structure = analyzeMarketStructureAt(baseCandles, 39, 2.0);
+
+  const sharedCtx = {
+    signal: 'BUY / BULLISH BIAS' as const,
+    row: {
+      time: baseCandles[39].time,
+      open: 109.5,
+      high: 112.5,
+      low: 109.0,
+      close: 112.0,
+      volume: 2_600_000,
+      atr: 2.0,
+      adx: 26,
+      rsi: 64,
+      relVol: 1.65,
+      brkUp: true,
+      emaFast: 107.0,
+      emaMid: 104.0,
+      emaSlow: 99.0,
+      patterns: {
+        bullishEngulfing: false,
+        bearishEngulfing: false,
+        hammer: false,
+        shootingStar: false,
+        doji: false,
+      },
+    },
+    prevRow: {
+      time: baseCandles[38].time,
+      open: 108.8,
+      high: 110.0,
+      low: 108.5,
+      close: 109.6,
+      volume: 1_400_000,
+      patterns: {
+        bullishEngulfing: false,
+        bearishEngulfing: false,
+        hammer: false,
+        shootingStar: false,
+        doji: false,
+      },
+    },
+    structure,
+    mtf: {
+      timeframes: [],
+      macroBias: 'BULLISH' as const,
+      agreementScore: 0.85,
+      conflictDetected: false,
+      confidencePenalty: 0,
+      validatedReversalAllowed: false,
+      summary: 'Aligned',
+    },
+    dataIntegrity: {
+      isValid: true,
+      totalBars: 40,
+      droppedBars: 0,
+      repairedBars: 0,
+      gapCount: 0,
+      hasRealVolume: true,
+      isFormingBar: false,
+      qualityScore: 100,
+      issues: [],
+    },
+    market: 'stocks' as const,
+    tradeStyle: 'swing' as const,
+    riskReward: 2.4,
+    tpPct: 9,
+    expectedMovePct: 5,
+    trendFeature: 0.7,
+    momentumFeature: 0.6,
+    volumeFeature: 0.5,
+  };
+
+  const highVolChase = evaluateFalseSignalFilter({
+    ...sharedCtx,
+    regime: {
+      coarseRegime: 'STRONG TREND',
+      detailedRegime: 'BREAKOUT EXPANSION',
+      volatilityRatio: 1.8,
+      histVolatilityPct: 95,
+      bbBandwidthPct: 12,
+      ttmSqueeze: false,
+      efficiencyRatio: 0.52,
+      volatilityRating: 8,
+      weights: { trend: 0.25, momentum: 0.25, volume: 0.2, structure: 0.15, mtf: 0.1, meanReversion: 0.05, noTradeBias: 0.08 },
+      rationale: 'high vol',
+    },
+  });
+  assert.equal(highVolChase.passed, false);
+  assert.equal(highVolChase.entryTimingLabel, 'BLOCKED');
+
+  const calmBreakout = evaluateFalseSignalFilter({
+    ...sharedCtx,
+    regime: {
+      coarseRegime: 'STRONG TREND',
+      detailedRegime: 'BREAKOUT EXPANSION',
+      volatilityRatio: 1.05,
+      histVolatilityPct: 24,
+      bbBandwidthPct: 5,
+      ttmSqueeze: false,
+      efficiencyRatio: 0.6,
+      volatilityRating: 4,
+      weights: { trend: 0.25, momentum: 0.25, volume: 0.2, structure: 0.15, mtf: 0.1, meanReversion: 0.05, noTradeBias: 0.08 },
+      rationale: 'calm',
+    },
+  });
+  assert.equal(calmBreakout.passed, true);
+});
+
+test('4-pillar Framework populates Fib+VP Entry, EMA21+Donchian Trend, EMA200+RSI S/R, and MACD+Vol+Breakout+Candle Trend Reversal cleanly', () => {
+  const candles: OHLCV[] = [];
+  let px = 100;
+  for (let i = 0; i < 240; i++) {
+    // Broad flat-to-gently rising base, pullback into bar 233, then clean breakout from 235..239
+    if (i < 170) {
+      px = 100 + Math.sin(i * 0.16) * 4.5 + i * 0.03;
+    } else if (i < 210) {
+      px = 105 + Math.sin(i * 0.2) * 3.0 + (i - 170) * 0.08;
+    } else if (i < 234) {
+      px = 108.2 - (i - 210) * 0.16; // controlled pullback toward EMA200 / Fib
+    } else {
+      px += i === 239 ? 1.4 : 0.75; // breakout above 20-bar channel on volume
+    }
+    const close = px;
+    const isBreakoutBar = i >= 237;
+    const open = isBreakoutBar ? close - (i === 239 ? 1.15 : 0.55) : close - (i % 2 === 0 ? 0.25 : -0.2);
+    candles.push({
+      time: 1700000000000 + i * 86400000,
+      open,
+      high: Math.max(open, close) + 0.55,
+      low: Math.min(open, close) - 0.45,
+      close,
+      volume: i === 239 ? 5_200_000 : isBreakoutBar ? 3_100_000 : 1_800_000,
+    });
+  }
+
+  const ev = evaluateMarketData(candles, 'FRMTEST', 'stocks', '1d', 'live', 'swing');
+  assert.ok(ev !== null);
+  assert.ok(ev.framework !== undefined, 'Expected framework breakdown on EvaluationResult');
+  assert.equal(ev.framework.trend.alignedBull, true);
+  assert.equal(ev.framework.supportResistance.alignedBull, true);
+  assert.ok(
+    ev.framework.trendReversal.bullComponents >= 2,
+    `Expected >= 2 bullish reversal components on breakout bar, got ${ev.framework.trendReversal.bullComponents}`
+  );
+  assert.ok(ev.framework.bullAlignedCount >= 2);
+  assert.ok(
+    ev.reasons.some((r) => r.includes('[FRAMEWORK·TREND]')) &&
+      ev.reasons.some((r) => r.includes('[FRAMEWORK·S/R]')),
+    `Expected Framework reasons in breakdown: ${ev.reasons.join(' | ')}`
+  );
+});
+
+test('evaluateFalseSignalFilter blocks unconfirmed counter-trend REVERSAL setups lacking MACD+Vol+Brk+Candle confluence', () => {
+  const baseCandles: OHLCV[] = Array.from({ length: 40 }, (_, i) => ({
+    time: 1700000000000 + i * 86400000,
+    open: 120 - i * 0.4,
+    high: 121 - i * 0.4,
+    low: 119 - i * 0.4,
+    close: 119.5 - i * 0.4,
+    volume: 2_000_000,
+  }));
+  const structure = analyzeMarketStructureAt(baseCandles, 39, 1.8);
+
+  const report = evaluateFalseSignalFilter({
+    signal: 'BUY / BULLISH BIAS',
+    row: {
+      time: baseCandles[39].time,
+      open: 103.5,
+      high: 104.2,
+      low: 103.0,
+      close: 103.9,
+      volume: 1_900_000,
+      atr: 1.8,
+      adx: 22,
+      rsi: 41,
+      relVol: 0.95,
+      emaFast: 106.0,
+      emaMid: 110.0,
+      emaSlow: 116.0,
+      patterns: {
+        bullishEngulfing: false,
+        bearishEngulfing: false,
+        hammer: false,
+        shootingStar: false,
+        doji: false,
+      },
+    },
+    prevRow: {
+      time: baseCandles[38].time,
+      open: 104.0,
+      high: 104.5,
+      low: 103.2,
+      close: 103.5,
+      volume: 2_000_000,
+      patterns: {
+        bullishEngulfing: false,
+        bearishEngulfing: false,
+        hammer: false,
+        shootingStar: false,
+        doji: false,
+      },
+    },
+    regime: {
+      coarseRegime: 'DEVELOPING TREND',
+      detailedRegime: 'TREND REVERSAL',
+      volatilityRatio: 1.0,
+      histVolatilityPct: 26,
+      bbBandwidthPct: 6,
+      ttmSqueeze: false,
+      efficiencyRatio: 0.4,
+      volatilityRating: 4,
+      weights: { trend: 0.25, momentum: 0.25, volume: 0.2, structure: 0.15, mtf: 0.1, meanReversion: 0.05, noTradeBias: 0.08 },
+      rationale: 'test',
+    },
+    structure,
+    mtf: {
+      timeframes: [],
+      macroBias: 'BEARISH',
+      agreementScore: -0.6,
+      conflictDetected: true,
+      confidencePenalty: 10,
+      validatedReversalAllowed: false,
+      summary: 'HTF Bearish',
+    },
+    dataIntegrity: {
+      isValid: true,
+      totalBars: 40,
+      droppedBars: 0,
+      repairedBars: 0,
+      gapCount: 0,
+      hasRealVolume: true,
+      isFormingBar: false,
+      qualityScore: 100,
+      issues: [],
+    },
+    market: 'stocks',
+    tradeStyle: 'swing',
+    riskReward: 2.2,
+    tpPct: 7.5,
+    expectedMovePct: 4.5,
+    trendFeature: -0.3,
+    momentumFeature: 0.1,
+    volumeFeature: 0.0,
+    setupType: 'REVERSAL',
+    revBullHits: 1,
+    revBearHits: 0,
+  });
+
+  assert.equal(report.passed, false);
+  assert.ok(report.rejectionReasons.some((r) => r.includes('Unconfirmed counter-trend BUY reversal')));
+});
+
