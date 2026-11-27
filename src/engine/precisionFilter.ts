@@ -1,4 +1,11 @@
-import { EvaluationResult, PrecisionMode, SniperChecklist, Timeframe, TradeStyle } from '../types/market';
+import {
+  BacktestResult,
+  EvaluationResult,
+  PrecisionMode,
+  SniperChecklist,
+  Timeframe,
+  TradeStyle,
+} from '../types/market';
 
 // Raised from 2: a win rate or expectancy measured on 2-4 trades is noise. Tunable; calibrate with
 // forward-outcome replays (timeTravel.ts) before raising further.
@@ -10,6 +17,34 @@ export const RESEARCH_TARGET_WIN_RATE = 95;
 export const SNIPER_MIN_CONFIDENCE = 76;
 export const SNIPER_MIN_ADX = 20;
 export const SNIPER_MIN_RR = 1.8;
+/**
+ * When true, a symbol's historical win rate only counts if its Wilson lower bound clears the win
+ * rate that its own average win / average loss needs to break even. A raw 40% over 5 trades is
+ * indistinguishable from luck once thousands of tickers are screened; the lower bound is not.
+ */
+export const REQUIRE_CREDIBLE_WIN_RATE = true;
+
+/** Win rate (0-100) at which this backtest's average win and average loss net to zero. */
+export function breakevenWinRatePct(bt: Pick<BacktestResult, 'avgWinPct' | 'avgLossPct'>): number | null {
+  const win = bt.avgWinPct ?? 0;
+  const loss = Math.abs(bt.avgLossPct ?? 0);
+  if (!(win > 0) || !(loss > 0)) return null;
+  return (loss / (win + loss)) * 100;
+}
+
+/**
+ * True when the backtest's win rate is statistically above its own break-even point. Legacy results
+ * without the lower bound / payoff stats are not penalised (nothing to test against).
+ */
+export function isWinRateCredible(
+  bt: Pick<BacktestResult, 'avgWinPct' | 'avgLossPct' | 'winRateLowerBound'>
+): boolean {
+  if (!REQUIRE_CREDIBLE_WIN_RATE) return true;
+  if (typeof bt.winRateLowerBound !== 'number' || !Number.isFinite(bt.winRateLowerBound)) return true;
+  const breakeven = breakevenWinRatePct(bt);
+  if (breakeven === null) return true;
+  return bt.winRateLowerBound >= breakeven;
+}
 
 export interface ResolvedHoldHorizon {
   holdDays: number;
@@ -171,14 +206,22 @@ export function evaluateSniperChecklist(
     (ev.backtest.expectancyPct ?? 0) > 0;
   const positiveExpectancy = strictExpectancyOk || emergingFrameworkBreakoutOk;
 
-  const historicalWinRateDefensible = sufficientTrades && ev.backtest.winRate >= requiredWinRate;
+  const historicalWinRateDefensible =
+    sufficientTrades && ev.backtest.winRate >= requiredWinRate && isWinRateCredible(ev.backtest);
   const historicalWinRate85 = sufficientTrades && ev.backtest.winRate >= 85;
   const historicalWinRate95 = sufficientTrades && ev.backtest.winRate >= RESEARCH_TARGET_WIN_RATE;
 
   // Enforced only when broad market context is available for stocks
   const hasMarketContextGate = ev.market === 'stocks' && ev.marketContext !== undefined;
+  // Longs are blocked in RISK_OFF and shorts in RISK_ON: fighting the broad tape is the costliest
+  // kind of false signal (the scoring layer already penalises counter-regime shorts heavily).
   const marketRegimeOk =
-    !hasMarketContextGate || !isBuy || ev.marketContext!.regime !== 'RISK_OFF';
+    !hasMarketContextGate ||
+    (isBuy
+      ? ev.marketContext!.regime !== 'RISK_OFF'
+      : isSell
+      ? ev.marketContext!.regime !== 'RISK_ON'
+      : true);
 
   const coreChecks = [
     strongDirectional,
@@ -258,6 +301,9 @@ export function passesPrecisionFilter(
       return false;
     }
     if (ev.backtest.winRate < minWinRate) {
+      return false;
+    }
+    if (!isWinRateCredible(ev.backtest)) {
       return false;
     }
   }

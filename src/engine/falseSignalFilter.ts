@@ -56,10 +56,28 @@ const round = (value: number, decimals = 3): number => {
   return Math.round(value * factor) / factor;
 };
 
+/**
+ * Round-trip cost in percentage points. For equities the flat 0.12% only holds for liquid names;
+ * pass the average DAILY dollar volume (price x shares) to widen the estimate for thin stocks,
+ * where spread + slippage dominate. Omitting it (or passing 0 / NaN) keeps the flat estimate.
+ */
 export function getRoundTripTransactionCostPct(
-  market: MarketType
+  market: MarketType,
+  avgDailyDollarVolume?: number
 ): number {
-  return COSTS[market] ?? COSTS.stocks;
+  const base = COSTS[market] ?? COSTS.stocks;
+  if (
+    market !== 'stocks' ||
+    typeof avgDailyDollarVolume !== 'number' ||
+    !Number.isFinite(avgDailyDollarVolume) ||
+    avgDailyDollarVolume <= 0
+  ) {
+    return base;
+  }
+  if (avgDailyDollarVolume >= 10_000_000) return base;
+  if (avgDailyDollarVolume >= 2_000_000) return Math.max(base, 0.2);
+  if (avgDailyDollarVolume >= 500_000) return Math.max(base, 0.4);
+  return Math.max(base, 0.8);
 }
 
 export interface FalseSignalContext {

@@ -9,25 +9,42 @@ import {
   Timeframe,
 } from '../types/market';
 
+/** Bars per year for annualising volatility measured on `timeframe` bars. */
+function periodsPerYearFor(timeframe: Timeframe): number {
+  return timeframe === '1d'
+    ? 252
+    : timeframe === '4h'
+    ? 252 * 2
+    : timeframe === '1h'
+    ? 252 * 6.5
+    : timeframe === '30m'
+    ? 252 * 13
+    : timeframe === '15m'
+    ? 252 * 26
+    : timeframe === '5m'
+    ? 252 * 78
+    : 252 * 390;
+}
+
+function blendWeights(a: RegimeWeights, b: RegimeWeights, t: number): RegimeWeights {
+  const mix = (x: number, y: number) => Number((x * (1 - t) + y * t).toFixed(3));
+  return {
+    trend: mix(a.trend, b.trend),
+    momentum: mix(a.momentum, b.momentum),
+    volume: mix(a.volume, b.volume),
+    structure: mix(a.structure, b.structure),
+    mtf: mix(a.mtf, b.mtf),
+    meanReversion: mix(a.meanReversion, b.meanReversion),
+    noTradeBias: mix(a.noTradeBias, b.noTradeBias),
+  };
+}
+
 export function computeVolatilityRating(
   histVolatilityPct: number,
   atrPct: number,
   timeframe: Timeframe = '1d'
 ): { rating: number; label: string } {
-  const periodsPerYear =
-    timeframe === '1d'
-      ? 252
-      : timeframe === '4h'
-      ? 252 * 2
-      : timeframe === '1h'
-      ? 252 * 6.5
-      : timeframe === '30m'
-      ? 252 * 13
-      : timeframe === '15m'
-      ? 252 * 26
-      : timeframe === '5m'
-      ? 252 * 78
-      : 252 * 390;
+  const periodsPerYear = periodsPerYearFor(timeframe);
 
   const annualizedAtrEquiv = Math.max(0, atrPct) * Math.sqrt(periodsPerYear) * 0.72;
   const safeHv = Number.isFinite(histVolatilityPct) && histVolatilityPct > 0 ? histVolatilityPct : annualizedAtrEquiv;
@@ -160,7 +177,8 @@ export function detectMarketRegime(
   const diMinus = row.diMinus ?? 20;
   const relVol = row.relVol ?? 1;
   const ttmSqueeze = row.ttmSqueeze ?? bbSqueeze;
-  const histVolPct = row.histVol ?? (atr / Math.max(price, 1e-8)) * Math.sqrt(252) * 100;
+  // Annualise with the bars-per-year of the ACTUAL timeframe (a flat sqrt(252) understates 15m vol ~5x).
+  const histVolPct = row.histVol ?? (atr / Math.max(price, 1e-8)) * Math.sqrt(periodsPerYearFor(timeframe)) * 100;
 
   // Compute short vs medium volatility expansion ratio causally
   let atrSumPrev = 0;
@@ -212,6 +230,7 @@ export function detectMarketRegime(
   let detailedRegime: DetailedMarketRegime;
   let coarseRegime: MarketRegime;
   let rationale: string;
+  let weightsOverride: RegimeWeights | undefined;
 
   // 1. Unusual / Dislocated extreme shock (flash spike / extreme gap / > 3.2x normal range or extreme Z-score)
   if (rangeSpikeRatio >= 3.2 || Math.abs(row.bbZ ?? 0) >= 3.1 || volatilityRatio >= 2.2) {
@@ -276,6 +295,17 @@ export function detectMarketRegime(
     detailedRegime = diPlus >= diMinus ? 'STRONG BULLISH TREND' : 'STRONG BEARISH TREND';
     coarseRegime = adx >= 24 ? 'STRONG TREND' : 'DEVELOPING TREND';
     rationale = `Developing directional trend (ADX ${adx.toFixed(1)}, ${diPlus >= diMinus ? 'DI+ leads' : 'DI- leads'}).`;
+    // This fallback also catches weak trends (ADX 17-24) that failed the strong-trend test. Keep the
+    // directional label but do not score them with the full strong-trend profile (tiny no-trade
+    // bias, heavy trend weight): blend toward the range profile in proportion to how weak ADX is.
+    if (adx < 24) {
+      const weakness = Math.max(0, Math.min(1, (24 - adx) / 7)) * 0.5;
+      weightsOverride = blendWeights(
+        REGIME_WEIGHT_PROFILES[detailedRegime],
+        REGIME_WEIGHT_PROFILES['SIDEWAYS / RANGE'],
+        weakness
+      );
+    }
   }
 
   const atrPct = price > 0 ? (atr / price) * 100 : 0;
@@ -291,7 +321,7 @@ export function detectMarketRegime(
     efficiencyRatio: Number(efficiencyRatio.toFixed(2)),
     volatilityRating: volMeta.rating,
     volatilityLabel: volMeta.label,
-    weights: REGIME_WEIGHT_PROFILES[detailedRegime],
+    weights: weightsOverride ?? REGIME_WEIGHT_PROFILES[detailedRegime],
     rationale,
   };
 }
