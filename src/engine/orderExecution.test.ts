@@ -359,7 +359,7 @@ test('computeOrderExecution anchors Limit Order entry prices using Fibonacci ret
     fib: {
       high: 112.0,
       low: 96.0,
-      isUpSwing: true,
+      upswing: true,
       levels: {
         '0.0': 112.0,
         '23.6': 108.224,
@@ -374,7 +374,7 @@ test('computeOrderExecution anchors Limit Order entry prices using Fibonacci ret
       POC: 104.5,
       VAH: 107.2,
       VAL: 102.0,
-      bins: [],
+      profile: [],
       isTickEstimated: false,
     },
   });
@@ -401,7 +401,7 @@ test('computeOrderExecution anchors Limit Order entry prices using Fibonacci ret
     fib: {
       high: 104.0,
       low: 88.0,
-      isUpSwing: false,
+      upswing: false,
       levels: {
         '0.0': 88.0,
         '23.6': 91.776,
@@ -416,7 +416,7 @@ test('computeOrderExecution anchors Limit Order entry prices using Fibonacci ret
       POC: 95.5,
       VAH: 98.0,
       VAL: 92.8,
-      bins: [],
+      profile: [],
       isTickEstimated: false,
     },
   });

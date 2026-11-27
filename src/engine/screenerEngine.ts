@@ -21,6 +21,7 @@ import {
 } from './precisionFilter';
 import { evaluateScreenerOrderMatch, ScreenerOrderMatchResult } from './orderExecution';
 import { assertNoFuture, computeForwardOutcome, sliceCandlesAsOf } from './timeTravel';
+import { fetchMarketBenchmarkData, MarketBenchmarkData } from './marketContext';
 
 export const SIGNAL_CHOICES_MAP: Record<string, { label: string; calls: Set<SignalType> }> = {
   '1': {
@@ -288,7 +289,12 @@ export async function runMarketScreener(
     maxVolatility,
     maxAnalyze,
     startOffset = 0,
+    chunkMs,
   } = options;
+  const chunkDeadline =
+    typeof chunkMs === 'number' && Number.isFinite(chunkMs) && chunkMs > 0
+      ? Date.now() + chunkMs
+      : Infinity;
 
   if (asOfMs != null && asOfMs > Date.now()) {
     throw new Error('Backtest as-of time cannot be in the future');
@@ -353,6 +359,15 @@ export async function runMarketScreener(
     if (onProgress) onProgress(total, total, 0, [], universeSource);
     return results;
   }
+
+  // Fetch SPY & ^VIX benchmarks ONCE per screener run when scanning stocks (cached & reused for all symbols)
+  const benchmarkContext: MarketBenchmarkData = markets.includes('stocks')
+    ? await fetchWithHardCap(
+        fetchMarketBenchmarkData({ asOfMs, abortSignal, timeoutMs: 3200 }),
+        3500,
+        {}
+      )
+    : {};
 
   // Optimal sliding worker pool: 64 concurrent TLS sockets avoids Yahoo 429 burst timeouts and delivers ~99% hit rate
   const CONCURRENCY = Math.min(64, Math.max(1, remainingCount));
@@ -429,7 +444,8 @@ export async function runMarketScreener(
           precisionMode,
           targetProfitPct,
         },
-        asOfMs ?? undefined
+        asOfMs ?? undefined,
+        market === 'stocks' ? { benchmarkContext } : undefined
       );
       if (!ev) return { row: null, wasSync };
 
@@ -483,6 +499,7 @@ export async function runMarketScreener(
   const workers = Array.from({ length: CONCURRENCY }, async () => {
     let cpuBurstStart = Date.now();
     while (!abortSignal?.aborted) {
+      if (completed > initialOffset && Date.now() >= chunkDeadline) break;
       const idx = nextIndex++;
       if (idx >= selectedCandidates.length) break;
 

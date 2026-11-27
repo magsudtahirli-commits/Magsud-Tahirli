@@ -6,6 +6,7 @@ import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, Type } from '@google/genai';
 import { getMarketCandlesWithMeta, fetchMultiTimeframeBundle } from './src/engine/dataFetcher.ts';
 import { evaluateMarketData } from './src/engine/indicators.ts';
+import { fetchMarketBenchmarkData } from './src/engine/marketContext.ts';
 import { runMarketScreener } from './src/engine/screenerEngine.ts';
 import { DEFAULT_MIN_WIN_RATE, resolveHoldingDuration } from './src/engine/precisionFilter.ts';
 import { MarketType, Timeframe, TradeStyle, ScreenerFilterOptions, DeskSummary, WatchlistItem, WatchlistNotification, EvaluationResult } from './src/types/market.ts';
@@ -148,6 +149,12 @@ function parseScreenerBody(body: any): ScreenerFilterOptions {
 
   const precisionMode = body?.precisionMode === 'sniper' ? 'sniper' : 'standard';
 
+  const rawChunkMs = body?.chunkMs;
+  const chunkMs =
+    rawChunkMs !== undefined && rawChunkMs !== null && isFinite(Number(rawChunkMs)) && Number(rawChunkMs) > 0
+      ? Math.max(4000, Math.min(45000, Math.round(Number(rawChunkMs))))
+      : undefined;
+
   return {
     universeScope: body?.universeScope === 'active_market' ? 'active_market' : 'whole_market',
     markets: Array.isArray(body?.markets) && body.markets.length > 0 ? body.markets : ['stocks'],
@@ -178,6 +185,7 @@ function parseScreenerBody(body: any): ScreenerFilterOptions {
     maxVolatility,
     maxAnalyze: body?.maxAnalyze ? Number(body.maxAnalyze) : undefined,
     startOffset: body?.startOffset ? Math.max(0, Math.floor(Number(body.startOffset) || 0)) : undefined,
+    chunkMs,
   };
 }
 
@@ -279,9 +287,12 @@ async function startServer() {
       return cached.evaluation as EvaluationResult;
     }
 
-    const [{ candles: fullCandles, dataSource }, rawMtfBundle] = await Promise.all([
+    const [{ candles: fullCandles, dataSource }, rawMtfBundle, benchmarkContext] = await Promise.all([
       getMarketCandlesWithMeta(symbol, market, timeframe, { asOfMs }),
       fetchMultiTimeframeBundle(symbol, market, timeframe, { asOfMs }),
+      market === 'stocks'
+        ? fetchMarketBenchmarkData({ asOfMs, timeoutMs: 2500 })
+        : Promise.resolve(undefined),
     ]);
 
     if (!fullCandles || fullCandles.length < 30) {
@@ -316,7 +327,8 @@ async function startServer() {
       dataSource,
       tradeStyle,
       evalMtfBundle,
-      asOfMs ?? undefined
+      asOfMs ?? undefined,
+      market === 'stocks' && benchmarkContext ? { benchmarkContext } : undefined
     );
     if (!evaluation) {
       return null;
@@ -604,7 +616,16 @@ async function startServer() {
 
     try {
       const options = parseScreenerBody(req.body);
+      const omitDoneRows = Boolean(req.body?.omitDoneRows);
       let initSent = false;
+
+      // Flush an immediate heartbeat frame so Cloud Run / Safari never idle-timeout during cold universe load
+      writeEvent({
+        type: 'heartbeat',
+        analyzed: options.startOffset ?? 0,
+        total: 0,
+        matches: 0,
+      });
 
       const results = await runMarketScreener(
         options,
@@ -634,10 +655,19 @@ async function startServer() {
         abortController.signal
       );
 
+      const hasMore =
+        !abortController.signal.aborted &&
+        latestTotal > 0 &&
+        latestAnalyzed < latestTotal;
+
       writeEvent({
         type: 'done',
-        results,
+        results: omitDoneRows ? [] : results,
         count: results.length,
+        analyzed: latestAnalyzed,
+        total: latestTotal,
+        nextOffset: latestAnalyzed,
+        hasMore,
         aborted: abortController.signal.aborted,
       });
     } catch (err: any) {
@@ -793,11 +823,14 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Carbon Trading AI server listening on http://0.0.0.0:${PORT}`);
     // Pre-warm the whole US stock market directory immediately in the background
     void loadWholeUSStockUniverse().catch(() => {});
   });
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
+  httpServer.requestTimeout = 0;
 }
 
 startServer();

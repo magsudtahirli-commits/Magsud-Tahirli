@@ -432,22 +432,63 @@ export function computeForwardOutcome(
     return null;
   }
 
-  const effectiveDays = Math.max(1, Math.min(365, Math.round(holdDays || 1)));
-  const windowEndMs = asOfMs + effectiveDays * 24 * 60 * 60 * 1000;
+  const normalizedHoldDays = Number.isFinite(holdDays) ? Math.max(0, Math.min(365, Math.round(holdDays))) : 1;
+  const isSameDayStocks = normalizedHoldDays === 0 && market === 'stocks';
 
-  const afterBars: OHLCV[] = [];
-  for (const bar of fullCandles) {
-    const barCloseMs = getCandleCloseMs(bar.time, timeframe, market);
-    if (barCloseMs <= asOfMs) continue;
-    if (bar.time <= windowEndMs || afterBars.length === 0) {
+  let afterBars: OHLCV[] = [];
+  let effectiveEntryPrice = entryPrice;
+
+  if (isSameDayStocks) {
+    // Always ignore pre-market (< 09:30 ET) and after-hours (>= 16:00 ET) for same-day trading;
+    // measure strictly the regular session % change from market open to market close.
+    let targetDateKey: string | null = null;
+    for (const bar of fullCandles) {
+      const ny = getNyParts(bar.time);
+      const rthOpen = nyWallClockToUtcMs(ny.year, ny.month, ny.day, 9, 30);
+      const rthClose = nyWallClockToUtcMs(ny.year, ny.month, ny.day, 16, 0);
+      if (rthClose <= asOfMs) continue;
+
+      const isDailyUtcBar =
+        timeframe === '1d' &&
+        new Date(bar.time).getUTCHours() === 0 &&
+        new Date(bar.time).getUTCMinutes() === 0;
+      const inRth =
+        isDailyUtcBar ||
+        (bar.time >= rthOpen &&
+          bar.time < rthClose &&
+          (timeframe === '1d' || getCandleCloseMs(bar.time, timeframe, 'stocks') <= rthClose));
+      if (!inRth) continue;
+
+      const dateKey = `${ny.year}-${String(ny.month).padStart(2, '0')}-${String(ny.day).padStart(2, '0')}`;
+      if (targetDateKey === null) {
+        targetDateKey = dateKey;
+      } else if (dateKey !== targetDateKey) {
+        break;
+      }
       afterBars.push(bar);
     }
-    if (bar.time > windowEndMs && afterBars.length >= 1) {
-      break;
+
+    if (afterBars.length === 0 || !(afterBars[0].open > 0)) {
+      return null;
+    }
+    effectiveEntryPrice = afterBars[0].open;
+  } else {
+    const effectiveDays = Math.max(1, normalizedHoldDays);
+    const windowEndMs = asOfMs + effectiveDays * 24 * 60 * 60 * 1000;
+
+    for (const bar of fullCandles) {
+      const barCloseMs = getCandleCloseMs(bar.time, timeframe, market);
+      if (barCloseMs <= asOfMs) continue;
+      if (bar.time <= windowEndMs || afterBars.length === 0) {
+        afterBars.push(bar);
+      }
+      if (bar.time > windowEndMs && afterBars.length >= 1) {
+        break;
+      }
     }
   }
 
-  if (afterBars.length === 0) return null;
+  if (afterBars.length === 0 || !(effectiveEntryPrice > 0)) return null;
 
   let maxHigh = -Infinity;
   let minLow = Infinity;
@@ -458,9 +499,9 @@ export function computeForwardOutcome(
 
   const lastAfter = afterBars[afterBars.length - 1];
   const endPrice = lastAfter.close;
-  const returnPct = Number((((endPrice - entryPrice) / entryPrice) * 100).toFixed(2));
-  const rawUpPct = Number((((maxHigh - entryPrice) / entryPrice) * 100).toFixed(2));
-  const rawDownPct = Number((((minLow - entryPrice) / entryPrice) * 100).toFixed(2));
+  const returnPct = Number((((endPrice - effectiveEntryPrice) / effectiveEntryPrice) * 100).toFixed(2));
+  const rawUpPct = Number((((maxHigh - effectiveEntryPrice) / effectiveEntryPrice) * 100).toFixed(2));
+  const rawDownPct = Number((((minLow - effectiveEntryPrice) / effectiveEntryPrice) * 100).toFixed(2));
 
   const isBuy = signal === 'STRONG BUY' || signal === 'BUY / BULLISH BIAS';
   const isSell = signal === 'STRONG SELL' || signal === 'SELL / BEARISH BIAS';
@@ -472,8 +513,8 @@ export function computeForwardOutcome(
 
   return {
     asOfTime: asOfMs,
-    entryPrice: Number(entryPrice.toFixed(4)),
-    holdDays: Math.max(0, Math.round(holdDays || 0)),
+    entryPrice: Number(effectiveEntryPrice.toFixed(4)),
+    holdDays: normalizedHoldDays,
     windowEndTime: getCandleCloseMs(lastAfter.time, timeframe, market),
     barsTracked: afterBars.length,
     endPrice: Number(endPrice.toFixed(4)),

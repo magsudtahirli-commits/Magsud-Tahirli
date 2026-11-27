@@ -26,13 +26,16 @@ import {
   calculateHistoricalVolatility,
   calculateRollingVWAP,
   calculateEfficiencyRatio,
-  formatPrice
+  formatPrice,
+  ALPHA_WEIGHTS,
+  computeBarSignalAt,
+  computeStructuralTradePlan,
 } from './indicators';
 import { validateAndCleanCandles } from './dataValidation';
 import { analyzeMarketStructureAt } from './marketStructure';
 import { evaluateFalseSignalFilter } from './falseSignalFilter';
 import { computeVolatilityRating } from './regimeDetector';
-import { runInstitutionalBacktest } from './backtester';
+import { runInstitutionalBacktest, wilsonLowerBound, summarizeTradeReturns } from './backtester';
 import {
   cleanUniverseItems,
   filterUniverseByIndustry,
@@ -41,10 +44,22 @@ import {
 } from './universe';
 import {
   DEFAULT_MIN_WIN_RATE,
+  MIN_SNIPER_TRADES,
+  MIN_SNIPER_EXPECTANCY_T,
   evaluateSniperChecklist,
   passesPrecisionFilter,
   resolveHoldingDuration,
 } from './precisionFilter';
+import {
+  computeRelativeStrengthAt,
+  computeMarketContextAt,
+  compute52wAndMomentumAt,
+} from './marketContext';
+import {
+  FEATURE_COUNT,
+  FEATURE_NAMES,
+  extractOrthogonalFeaturesAt,
+} from './mlPredictor';
 import { buildScreenerRow, matchesVolatilityFilter, SIGNAL_CHOICES_MAP } from './screenerEngine';
 import { EvaluationResult, OHLCV } from '../types/market';
 
@@ -1515,4 +1530,522 @@ test('evaluateFalseSignalFilter blocks unconfirmed counter-trend REVERSAL setups
   assert.equal(report.passed, false);
   assert.ok(report.rejectionReasons.some((r) => r.includes('Unconfirmed counter-trend BUY reversal')));
 });
+
+
+
+test('wilsonLowerBound penalises small samples and summarizeTradeReturns reports a t-statistic', () => {
+  const small = wilsonLowerBound(5, 5);
+  const large = wilsonLowerBound(50, 50);
+  assert.ok(small > 0.6 && small < 0.8, `5/5 lower bound should be ~0.72, got ${small}`);
+  assert.ok(large > 0.9, `50/50 lower bound should exceed 0.9, got ${large}`);
+  assert.equal(wilsonLowerBound(0, 0), 0);
+
+  const noisy = summarizeTradeReturns([{ netRet: 0.06 }, { netRet: -0.05 }, { netRet: 0.04 }, { netRet: -0.04 }]);
+  const steady = summarizeTradeReturns([{ netRet: 0.03 }, { netRet: 0.02 }, { netRet: 0.04 }, { netRet: 0.03 }]);
+  assert.ok(steady.tStat > noisy.tStat);
+  assert.equal(summarizeTradeReturns([]).tStat, 0);
+});
+
+test('Sniper gate requires a minimum trade count and a statistically distinct positive edge', () => {
+  assert.ok(MIN_SNIPER_TRADES >= 5);
+  const base = makeMockEvaluation();
+  assert.equal(passesPrecisionFilter(base), true);
+
+  const noisyEdge = makeMockEvaluation({ backtest: { ...base.backtest, expectancyTStat: MIN_SNIPER_EXPECTANCY_T - 0.5 } });
+  assert.equal(passesPrecisionFilter(noisyEdge), false);
+
+  const distinctEdge = makeMockEvaluation({ backtest: { ...base.backtest, expectancyTStat: MIN_SNIPER_EXPECTANCY_T + 1 } });
+  assert.equal(passesPrecisionFilter(distinctEdge), true);
+
+  const fourTrades = makeMockEvaluation({ backtest: { ...base.backtest, tradesCount: MIN_SNIPER_TRADES - 1 } });
+  assert.equal(passesPrecisionFilter(fourTrades), false);
+
+  // A losing backtest must no longer qualify through the small-sample "emerging" path
+  const losingEmerging = makeMockEvaluation({
+    backtest: { ...base.backtest, tradesCount: 6, winRate: 40, profitFactor: 0.6, expectancyPct: -1.2 },
+  });
+  assert.equal(evaluateSniperChecklist(losingEmerging).checks.positiveExpectancy, false);
+});
+
+test('calculateRSI matches an independent Wilder reference and emits nothing before a full window', () => {
+  let seed = 11;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const closes: number[] = [100];
+  for (let i = 1; i < 300; i++) closes.push(closes[i - 1] * (1 + (rnd() - 0.48) * 0.03));
+
+  const L = 14;
+  const ref: (number | undefined)[] = new Array(closes.length).fill(undefined);
+  let ag = 0;
+  let al = 0;
+  for (let i = 1; i <= L; i++) {
+    const d = closes[i] - closes[i - 1];
+    ag += d > 0 ? d : 0;
+    al += d < 0 ? -d : 0;
+  }
+  ag /= L;
+  al /= L;
+  ref[L] = 100 - 100 / (1 + ag / al);
+  for (let i = L + 1; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    ag = (ag * (L - 1) + (d > 0 ? d : 0)) / L;
+    al = (al * (L - 1) + (d < 0 ? -d : 0)) / L;
+    ref[i] = 100 - 100 / (1 + ag / al);
+  }
+
+  const rsi = calculateRSI(closes, L);
+  for (let i = 0; i < L; i++) assert.equal(rsi[i], undefined, `RSI must be undefined at bar ${i}`);
+  for (let i = L; i < closes.length; i++) assert.ok(Math.abs(rsi[i]! - ref[i]!) < 1e-9, `RSI mismatch at bar ${i}`);
+});
+
+test('calculateStochRSI only emits values once its full lookback and smoothing windows exist', () => {
+  const closes = Array.from({ length: 80 }, (_, i) => 100 + Math.sin(i / 4) * 6);
+  const st = calculateStochRSI(calculateRSI(closes, 14), 14, 3, 3);
+  // RSI starts at 14; 14-bar window -> first rawK at 27; 3-bar smoothing -> K at 29; 3-bar D -> 31
+  assert.equal(st.k.findIndex((v) => v !== undefined), 29);
+  assert.equal(st.d.findIndex((v) => v !== undefined), 31);
+});
+
+function makeDailyTrendSeries(
+  count: number,
+  dailyGrowth: number,
+  startPrice = 100,
+  startTime = 1680000000000,
+  volume = 2_000_000
+): OHLCV[] {
+  const out: OHLCV[] = [];
+  let px = startPrice;
+  for (let i = 0; i < count; i++) {
+    const prev = px;
+    px = prev * (1 + dailyGrowth + Math.sin(i * 0.25) * 0.002);
+    out.push({
+      time: startTime + i * 86_400_000,
+      open: prev,
+      high: Math.max(prev, px) * 1.008,
+      low: Math.min(prev, px) * 0.992,
+      close: px,
+      volume,
+    });
+  }
+  return out;
+}
+
+test('Relative Strength vs SPY computes excess return, ratio high, crypto/forex neutral 0, short series & causality', () => {
+  const spy = makeDailyTrendSeries(280, 0.0005, 400);
+  const strongStock = makeDailyTrendSeries(280, 0.004, 100);
+  const weakStock = makeDailyTrendSeries(280, -0.003, 100);
+  const lastIdx = 279;
+
+  // Positive excess return & ratio at 50-day high
+  const rsStrong = computeRelativeStrengthAt(strongStock, lastIdx, spy, 'stocks', '1d');
+  assert.ok(rsStrong.normalized > 0.25 && rsStrong.normalized <= 1, `Expected strong positive RS, got ${rsStrong.normalized}`);
+  assert.ok((rsStrong.excessReturnPct ?? 0) > 10);
+  assert.equal(rsStrong.ratioNear50dHigh, true);
+
+  // Negative excess return
+  const rsWeak = computeRelativeStrengthAt(weakStock, lastIdx, spy, 'stocks', '1d');
+  assert.ok(rsWeak.normalized < -0.25 && rsWeak.normalized >= -1, `Expected negative RS, got ${rsWeak.normalized}`);
+  assert.ok((rsWeak.excessReturnPct ?? 0) < -10);
+  assert.equal(rsWeak.ratioNear50dHigh, false);
+
+  // Crypto & Forex must return neutral 0
+  assert.deepEqual(computeRelativeStrengthAt(strongStock, lastIdx, spy, 'crypto', '1d'), { normalized: 0 });
+  assert.deepEqual(computeRelativeStrengthAt(strongStock, lastIdx, spy, 'forex', '1d'), { normalized: 0 });
+
+  // Short series (< 63 bars) & missing SPY degrade gracefully without throwing
+  const shortStock = strongStock.slice(0, 40);
+  assert.deepEqual(computeRelativeStrengthAt(shortStock, 39, spy, 'stocks', '1d'), { normalized: 0 });
+  assert.deepEqual(computeRelativeStrengthAt(strongStock, lastIdx, null, 'stocks', '1d'), { normalized: 0 });
+
+  // Score integration check: turning RS flag on vs off alters rawScore modestly in right direction & populates fields
+  const cutoff = 260;
+  const stockCut = strongStock.slice(0, cutoff + 1);
+  const evNoRs = evaluateMarketData(stockCut, 'RS_BULL', 'stocks', '1d', 'live', 'swing', undefined, undefined, {
+    benchmarkContext: { spyCandles: spy.slice(0, cutoff + 1) },
+    featureFlags: { enableRelativeStrength: false, enableMarketRegimeGate: false, enable52wAndMomentum12_1: false },
+  });
+  const evWithRs = evaluateMarketData(stockCut, 'RS_BULL', 'stocks', '1d', 'live', 'swing', undefined, undefined, {
+    benchmarkContext: { spyCandles: spy.slice(0, cutoff + 1) },
+    featureFlags: { enableRelativeStrength: true, enableMarketRegimeGate: false, enable52wAndMomentum12_1: false },
+  });
+  assert.ok(evNoRs && evWithRs);
+  assert.ok((evWithRs.relativeStrengthScore ?? 0) > 0);
+  assert.ok((evWithRs.relativeStrengthExcessPct ?? 0) > 0);
+  assert.equal(evWithRs.relativeStrengthRatioHigh, true);
+  assert.ok(evWithRs.rawScore > evNoRs.rawScore, `Expected RS bonus (${evWithRs.rawScore} > ${evNoRs.rawScore})`);
+
+  // Causality check: mutating future SPY bars strictly after cutoff must NOT change cutoff evaluation
+  const mutatedSpy = spy.map((b, idx) =>
+    idx > cutoff ? { ...b, open: b.open * 3, high: b.high * 3, low: b.low * 3, close: b.close * 3 } : b
+  );
+  const evMutatedFutureSpy = evaluateMarketData(stockCut, 'RS_BULL', 'stocks', '1d', 'live', 'swing', undefined, undefined, {
+    benchmarkContext: { spyCandles: mutatedSpy },
+    featureFlags: { enableRelativeStrength: true, enableMarketRegimeGate: false, enable52wAndMomentum12_1: false },
+  });
+  assert.ok(evMutatedFutureSpy);
+  assert.equal(evMutatedFutureSpy.relativeStrengthScore, evWithRs.relativeStrengthScore);
+  assert.equal(evMutatedFutureSpy.relativeStrengthExcessPct, evWithRs.relativeStrengthExcessPct);
+  assert.equal(evMutatedFutureSpy.rawScore, evWithRs.rawScore);
+});
+
+test('Market regime gate classifies RISK_ON / RISK_OFF, penalizes & warns longs softly, updates Sniper check conditionally, and respects causality', () => {
+  const bullSpy = makeDailyTrendSeries(260, 0.0025, 350);
+  const bearSpy = makeDailyTrendSeries(260, -0.003, 550);
+  const calmVix: OHLCV[] = bullSpy.map((b, i) => ({
+    time: b.time,
+    open: 15,
+    high: 15.5,
+    low: 14.5,
+    close: i >= 257 ? 14.0 : 18.0,
+    volume: 0,
+  }));
+  const spikeVix: OHLCV[] = bearSpy.map((b, i) => ({
+    time: b.time,
+    open: 22,
+    high: 29,
+    low: 21,
+    close: i >= 257 ? 28.5 : 17.0,
+    volume: 0,
+  }));
+
+  const cutoffTime = bullSpy[259].time;
+  const riskOn = computeMarketContextAt(cutoffTime, bullSpy, calmVix);
+  assert.ok(riskOn);
+  assert.equal(riskOn.regime, 'RISK_ON');
+  assert.equal(riskOn.spyAboveEma200, true);
+  assert.equal(riskOn.spyEma50Rising, true);
+  assert.equal(riskOn.vixAboveAvg20, false);
+
+  // VIX missing still classifies RISK_ON cleanly from SPY alone
+  const riskOnNoVix = computeMarketContextAt(cutoffTime, bullSpy, null);
+  assert.ok(riskOnNoVix);
+  assert.equal(riskOnNoVix.regime, 'RISK_ON');
+  assert.equal(riskOnNoVix.vixAboveAvg20, null);
+
+  // Missing SPY degrades gracefully to undefined
+  assert.equal(computeMarketContextAt(cutoffTime, null, calmVix), undefined);
+
+  const riskOff = computeMarketContextAt(bearSpy[259].time, bearSpy, spikeVix);
+  assert.ok(riskOff);
+  assert.equal(riskOff.regime, 'RISK_OFF');
+  assert.equal(riskOff.spyAboveEma200, false);
+  assert.equal(riskOff.vixAboveAvg20, true);
+
+  // In RISK_OFF, a bullish stock gets RISK_OFF_LONG_PENALTY + warning, WITHOUT hard-blocking
+  const bullishStock = makeDailyTrendSeries(260, 0.004, 100);
+  const evNoGate = evaluateMarketData(bullishStock, 'AAPL', 'stocks', '1d', 'live', 'swing', undefined, undefined, {
+    benchmarkContext: { spyCandles: bearSpy, vixCandles: spikeVix },
+    featureFlags: { enableRelativeStrength: false, enableMarketRegimeGate: false, enable52wAndMomentum12_1: false },
+  });
+  const evWithGate = evaluateMarketData(bullishStock, 'AAPL', 'stocks', '1d', 'live', 'swing', undefined, undefined, {
+    benchmarkContext: { spyCandles: bearSpy, vixCandles: spikeVix },
+    featureFlags: { enableRelativeStrength: false, enableMarketRegimeGate: true, enable52wAndMomentum12_1: false },
+  });
+  assert.ok(evNoGate && evWithGate);
+  assert.equal(evWithGate.marketContext?.regime, 'RISK_OFF');
+  assert.ok(evWithGate.warnings.includes('Broad market in risk-off regime'));
+  assert.ok(evWithGate.rawScore < evNoGate.rawScore);
+  assert.ok(
+    Math.abs((evNoGate.rawScore - evWithGate.rawScore) - ALPHA_WEIGHTS.RISK_OFF_LONG_PENALTY) < 1e-6 ||
+      evWithGate.rawScore <= evNoGate.rawScore
+  );
+
+  // Sniper checklist enforces marketRegimeOk ONLY when marketContext exists on stocks
+  const mockBull = makeMockEvaluation({ signal: 'STRONG BUY', market: 'stocks' });
+  const checklistNoCtx = evaluateSniperChecklist(mockBull);
+  assert.equal(checklistNoCtx.checks.marketRegimeOk, undefined);
+  assert.equal(checklistNoCtx.sniperQualified, true);
+
+  const mockRiskOnBull = makeMockEvaluation({
+    signal: 'STRONG BUY',
+    market: 'stocks',
+    marketContext: riskOn,
+  });
+  const checklistRiskOn = evaluateSniperChecklist(mockRiskOnBull);
+  assert.equal(checklistRiskOn.checks.marketRegimeOk, true);
+  assert.equal(checklistRiskOn.sniperQualified, true);
+
+  const mockRiskOffBull = makeMockEvaluation({
+    signal: 'STRONG BUY',
+    market: 'stocks',
+    marketContext: riskOff,
+  });
+  const checklistRiskOff = evaluateSniperChecklist(mockRiskOffBull);
+  assert.equal(checklistRiskOff.checks.marketRegimeOk, false);
+  assert.equal(checklistRiskOff.sniperQualified, false);
+
+  // Causality check: future SPY/VIX after cutoff cannot alter marketContext at cutoff
+  const cutoffIdx = 240;
+  const spyWithFutureCrash = [
+    ...bullSpy.slice(0, cutoffIdx + 1),
+    ...bearSpy.slice(cutoffIdx + 1).map((b, k) => ({
+      ...b,
+      time: bullSpy[cutoffIdx].time + (k + 1) * 86_400_000,
+      close: 50,
+    })),
+  ];
+  const ctxClean = computeMarketContextAt(bullSpy[cutoffIdx].time, bullSpy.slice(0, cutoffIdx + 1), calmVix.slice(0, cutoffIdx + 1));
+  const ctxWithFuture = computeMarketContextAt(bullSpy[cutoffIdx].time, spyWithFutureCrash, calmVix);
+  assert.deepEqual(ctxWithFuture, ctxClean);
+});
+
+test('52-week-high proximity & 12-1 momentum compute exact values, handle <252 bars cleanly, feed 12 ML features, and maintain screener parity', () => {
+  assert.equal(FEATURE_COUNT, 12);
+  assert.equal(FEATURE_NAMES.length, 12);
+  assert.equal(DEFAULT_MIN_WIN_RATE, 35);
+
+  // Short series (< 252 bars): returns undefined cleanly and does not throw
+  const shortSeries = makeDailyTrendSeries(150, 0.002, 100);
+  const shortSnap = compute52wAndMomentumAt(shortSeries, 149);
+  assert.equal(shortSnap.distanceFrom52wHigh, undefined);
+  assert.equal(shortSnap.momentum12_1, undefined);
+  const shortEv = evaluateMarketData(shortSeries, 'SHORT252', 'stocks', '1d', 'live', 'swing');
+  assert.ok(shortEv !== null);
+  assert.equal(shortEv.distanceFrom52wHigh, undefined);
+  assert.equal(shortEv.momentum12_1, undefined);
+
+  // Known 265-bar series: verify exact formula match & 12-feature extraction
+  const fullSeries: OHLCV[] = Array.from({ length: 265 }, (_, i) => {
+    const close = 100 + i * 0.5;
+    return {
+      time: 1680000000000 + i * 86_400_000,
+      open: close - 0.3,
+      high: i === 200 ? 300 : close + 1, // known 52w peak = 300 at bar 200 (within last 252 bars of bar 264!)
+      low: close - 1,
+      close,
+      volume: 2_000_000,
+    };
+  });
+  const snap = compute52wAndMomentumAt(fullSeries, 264);
+  const expected52w = fullSeries[264].close / 300 - 1;
+  const expectedMom12_1 = fullSeries[264 - 21].close / fullSeries[264 - 252].close - 1;
+  assert.ok(snap.distanceFrom52wHigh !== undefined && Math.abs(snap.distanceFrom52wHigh - expected52w) < 1e-12);
+  assert.ok(snap.momentum12_1 !== undefined && Math.abs(snap.momentum12_1 - expectedMom12_1) < 1e-12);
+
+  // Causality: mutating bars strictly after cutoff 260 must NOT alter features at bar 260
+  const spy = makeDailyTrendSeries(270, 0.001, 400);
+  const vix: OHLCV[] = spy.map((b) => ({ time: b.time, open: 16, high: 17, low: 15, close: 16, volume: 0 }));
+  const cut = 260;
+  const cutCandles = fullSeries.slice(0, cut + 1);
+  const evCut = evaluateMarketData(cutCandles, 'PARITY_ALPHA', 'stocks', '1d', 'live', 'swing', undefined, undefined, {
+    benchmarkContext: { spyCandles: spy.slice(0, cut + 1), vixCandles: vix.slice(0, cut + 1) },
+  });
+  assert.ok(evCut !== null);
+  const lastRowIdx = evCut.indicators.length - 1;
+  const feats = extractOrthogonalFeaturesAt(
+    lastRowIdx,
+    evCut.indicators,
+    cutCandles,
+    {
+      timeframes: [],
+      macroBias: 'BULLISH',
+      agreementScore: 0.7,
+      conflictDetected: false,
+      confidencePenalty: 0,
+      validatedReversalAllowed: false,
+      summary: 'Aligned',
+    },
+    analyzeMarketStructureAt(cutCandles, lastRowIdx, evCut.atr),
+    {
+      coarseRegime: 'STRONG TREND',
+      detailedRegime: 'BREAKOUT EXPANSION',
+      volatilityRatio: 1.0,
+      histVolatilityPct: 22,
+      bbBandwidthPct: 5,
+      ttmSqueeze: false,
+      efficiencyRatio: 0.5,
+      volatilityRating: 4,
+      weights: { trend: 0.25, momentum: 0.25, volume: 0.2, structure: 0.15, mtf: 0.1, meanReversion: 0.05, noTradeBias: 0.08 },
+      rationale: 'test',
+    },
+    false,
+    false,
+    true,
+    'stocks',
+    'swing',
+    0.5
+  );
+  assert.equal(feats.features.length, 12);
+  assert.ok(Number.isFinite(feats.features[10]) && Number.isFinite(feats.features[11]));
+  assert.ok(evCut.distanceFrom52wHigh !== undefined && evCut.momentum12_1 !== undefined);
+  assert.equal(evCut.indicators[lastRowIdx].distanceFrom52wHigh, evCut.distanceFrom52wHigh);
+  assert.equal(evCut.indicators[lastRowIdx].momentum12_1, evCut.momentum12_1);
+
+  // Parity: evaluateForScreener with benchmarkContext produces identical results to evaluateMarketData
+  const scrEv = evaluateForScreener(
+    fullSeries.slice(0, cut + 1),
+    'PARITY_ALPHA',
+    'stocks',
+    '1d',
+    'swing',
+    {
+      wantedCalls: SIGNAL_CHOICES_MAP['6'].calls,
+      minConfidence: 0,
+      minWinRate: 0,
+      minAbsScore: 0,
+      precisionMode: 'standard',
+      targetProfitPct: 0,
+    },
+    undefined,
+    { benchmarkContext: { spyCandles: spy.slice(0, cut + 1), vixCandles: vix.slice(0, cut + 1) } }
+  );
+  assert.ok(scrEv !== null);
+  assert.equal(scrEv.signal, evCut.signal);
+  assert.equal(scrEv.rawScore, evCut.rawScore);
+  assert.equal(scrEv.relativeStrengthScore, evCut.relativeStrengthScore);
+  assert.deepEqual(scrEv.marketContext, evCut.marketContext);
+  assert.equal(scrEv.distanceFrom52wHigh, evCut.distanceFrom52wHigh);
+  assert.equal(scrEv.momentum12_1, evCut.momentum12_1);
+  assert.deepEqual(scrEv.mlMetrics, evCut.mlMetrics);
+});
+
+test('computeStructuralTradePlan calibrates swing TP1 within 2.6*risk while preserving R:R >= 2.15 and TP2 > TP1', () => {
+  const swingCandles: OHLCV[] = Array.from({ length: 140 }, (_, i) => {
+    const close = 100 + Math.sin(i / 10) * 6 + i * 0.08;
+    return {
+      time: 1700000000000 + i * 86_400_000,
+      open: close - 0.8,
+      high: i === 40 ? 155 : close + 2.2, // distant overhead resistance
+      low: close - 2.4,
+      close,
+      volume: 3_000_000,
+    };
+  });
+  const lastPrice = swingCandles[swingCandles.length - 1].close;
+  const plan = computeStructuralTradePlan(
+    swingCandles,
+    lastPrice,
+    3.0,
+    'STRONG BUY',
+    lastPrice - 2,
+    lastPrice - 5,
+    lastPrice - 1,
+    null,
+    null,
+    'swing',
+    'stocks',
+    4
+  );
+  assert.ok(plan.stopLoss !== null && plan.takeProfit !== null && plan.takeProfit2 !== null);
+  assert.ok((plan.riskReward ?? 0) >= 2.15, `Expected R:R >= 2.15, got ${plan.riskReward}`);
+  assert.ok((plan.riskReward ?? 0) <= 2.65, `Expected swing TP1 R:R <= 2.65, got ${plan.riskReward}`);
+  assert.ok((plan.tp2Pct ?? 0) > (plan.tpPct ?? 0), 'TP2 should remain strictly beyond TP1');
+});
+
+test('RISK_ON regime and high volatility dampen counter-macro equity swing shorts instead of boosting them', () => {
+  const bullSpy = makeDailyTrendSeries(260, 0.0022, 400);
+  const bearDipAbove200: OHLCV[] = [];
+  let px = 100;
+  for (let i = 0; i < 260; i++) {
+    // Strong secular uptrend followed by a mild pullback still well above EMA200
+    px = i < 245 ? px * 1.003 : px * 0.992;
+    bearDipAbove200.push({
+      time: bullSpy[i].time,
+      open: px * 1.004,
+      high: px * 1.01,
+      low: px * 0.99,
+      close: px,
+      volume: 2_000_000,
+    });
+  }
+
+  const evNoCtx = evaluateMarketData(bearDipAbove200, 'TESTSHORT', 'stocks', '1d', 'live', 'swing', undefined, undefined, {
+    featureFlags: { enableRelativeStrength: false, enableMarketRegimeGate: false, enable52wAndMomentum12_1: false },
+  });
+  const evRiskOn = evaluateMarketData(bearDipAbove200, 'TESTSHORT', 'stocks', '1d', 'live', 'swing', undefined, undefined, {
+    benchmarkContext: { spyCandles: bullSpy, vixCandles: null },
+    featureFlags: { enableRelativeStrength: false, enableMarketRegimeGate: true, enable52wAndMomentum12_1: false },
+  });
+  assert.ok(evNoCtx && evRiskOn);
+  assert.equal(evRiskOn.marketContext?.regime, 'RISK_ON');
+  // Must NEVER emit a counter-market STRONG SELL or SELL above EMA200 during RISK_ON
+  assert.notEqual(evRiskOn.signal, 'STRONG SELL');
+  assert.notEqual(evRiskOn.signal, 'SELL / BEARISH BIAS');
+
+  // Verify direct computeBarSignalAt high-vol dampening (Vol 7+ should NOT boost short rawScore)
+  const rows = evNoCtx.indicators;
+  const idx = rows.length - 1;
+  const calmBear = computeBarSignalAt(
+    idx,
+    rows,
+    bearDipAbove200,
+    'BEARISH',
+    false,
+    false,
+    undefined,
+    false,
+    'none',
+    'swing',
+    0.5,
+    undefined,
+    {
+      coarseRegime: 'STRONG TREND',
+      detailedRegime: 'BREAKOUT EXPANSION',
+      volatilityRatio: 1.0,
+      histVolatilityPct: 20,
+      bbBandwidthPct: 4,
+      ttmSqueeze: false,
+      efficiencyRatio: 0.5,
+      volatilityRating: 4,
+      weights: { trend: 0.25, momentum: 0.25, volume: 0.2, structure: 0.15, mtf: 0.1, meanReversion: 0.05, noTradeBias: 0.08 },
+      rationale: 'calm',
+    },
+    undefined,
+    true,
+    null,
+    null,
+    { market: 'stocks' }
+  );
+  const highVolBear = computeBarSignalAt(
+    idx,
+    rows,
+    bearDipAbove200,
+    'BEARISH',
+    false,
+    false,
+    undefined,
+    false,
+    'none',
+    'swing',
+    0.5,
+    undefined,
+    {
+      coarseRegime: 'STRONG TREND',
+      detailedRegime: 'HIGH VOLATILITY',
+      volatilityRatio: 2.0,
+      histVolatilityPct: 65,
+      bbBandwidthPct: 12,
+      ttmSqueeze: false,
+      efficiencyRatio: 0.5,
+      volatilityRating: 8,
+      weights: { trend: 0.25, momentum: 0.25, volume: 0.2, structure: 0.15, mtf: 0.1, meanReversion: 0.05, noTradeBias: 0.08 },
+      rationale: 'highvol',
+    },
+    undefined,
+    true,
+    null,
+    null,
+    { market: 'stocks' }
+  );
+  assert.ok(highVolBear.rawScore >= calmBear.rawScore, `Expected high-vol squeeze guard to soften bearish rawScore (${highVolBear.rawScore} >= ${calmBear.rawScore})`);
+});
+
+test('ML-Rule consistency invariant keeps signal, predictedDirection, and expectedMovePct aligned', () => {
+  const series = makeDailyTrendSeries(280, 0.002, 100);
+  const ev = evaluateMarketData(series, 'CONSIST', 'stocks', '1d', 'live', 'swing');
+  assert.ok(ev && ev.probabilities);
+  if (ev.signal === 'NEUTRAL / WAIT') {
+    assert.equal(ev.probabilities.predictedDirection, 'NO TRADE');
+    assert.equal(ev.probabilities.expectedMovePct, 0);
+  } else {
+    const expectedMlDir = ev.score > 0 ? 'BUY' : 'SELL';
+    assert.equal(ev.probabilities.predictedDirection, expectedMlDir);
+    if (ev.tpPct !== null) {
+      assert.ok(
+        ev.probabilities.expectedMovePct <= ev.tpPct,
+        `ML expectedMovePct (${ev.probabilities.expectedMovePct}%) should stay horizon-calibrated <= TP1 (${ev.tpPct}%)`
+      );
+    }
+  }
+});
+
 

@@ -41,6 +41,42 @@ interface CompletedTrade {
   regime: string;
 }
 
+/** Minimum closed trades before an in-sample parameter set may be ranked at all. */
+const MIN_OPT_TRADES_IN_SAMPLE = 3;
+/** Minimum out-of-sample trades before a tuned config may replace the baseline. */
+const MIN_OOS_TRADES_TO_ADOPT = 3;
+const Z_80 = 1.2816;
+
+/**
+ * Wilson score lower bound for a binomial proportion. Unlike the raw win rate, it shrinks small
+ * samples: 5/5 wins gives ~0.72, 50/50 gives ~0.96.
+ */
+export function wilsonLowerBound(wins: number, n: number, z: number = Z_80): number {
+  if (n <= 0) return 0;
+  const p = Math.min(1, Math.max(0, wins / n));
+  const z2 = z * z;
+  const denom = 1 + z2 / n;
+  const centre = p + z2 / (2 * n);
+  const margin = z * Math.sqrt((p * (1 - p) + z2 / (4 * n)) / n);
+  return Math.max(0, (centre - margin) / denom);
+}
+
+/** Mean, sample std-dev and t-statistic (mean / standard error) of per-trade net returns. */
+export function summarizeTradeReturns(trades: { netRet: number }[]): { mean: number; std: number; tStat: number } {
+  const n = trades.length;
+  if (n === 0) return { mean: 0, std: 0, tStat: 0 };
+  const mean = trades.reduce((acc, t) => acc + t.netRet, 0) / n;
+  if (n < 2) return { mean, std: 0, tStat: 0 };
+  const variance = trades.reduce((acc, t) => acc + (t.netRet - mean) ** 2, 0) / (n - 1);
+  const std = Math.sqrt(variance);
+  if (std <= 1e-8) return { mean, std, tStat: mean > 0 ? 10 : mean < 0 ? -10 : 0 };
+  return { mean, std, tStat: mean / (std / Math.sqrt(n)) };
+}
+
+function toMs(t: number): number {
+  return t < 1e11 ? t * 1000 : t;
+}
+
 function simulateCausalWindow(
   input: BacktestSeriesInput,
   startIdx: number,
@@ -329,14 +365,17 @@ function simulateCausalWindow(
     trades.push({ netRet, realizedR, regime: entryRegime });
   }
 
+  // Annualised from real elapsed time and observed trade frequency. (The previous
+  // sqrt(min(52, trades*4)) factor grew with trade count alone, rewarding trading more often.)
   let sharpeRatio = 0;
   if (trades.length >= 2) {
-    const mean = trades.reduce((acc, t) => acc + t.netRet, 0) / trades.length;
-    const variance =
-      trades.reduce((acc, t) => acc + (t.netRet - mean) ** 2, 0) / Math.max(1, trades.length - 1);
-    const std = Math.sqrt(variance);
+    const { mean, std } = summarizeTradeReturns(trades);
     if (std > 1e-8) {
-      sharpeRatio = Number(((mean / std) * Math.sqrt(Math.min(52, trades.length * 4))).toFixed(2));
+      const spanMs = toMs(candles[endIdx].time) - toMs(candles[startIdx].time);
+      const years = spanMs > 0 ? spanMs / (365.25 * 24 * 3600 * 1000) : 0;
+      const tradesPerYear = years > 0 ? trades.length / years : trades.length;
+      const annualFactor = Math.sqrt(Math.max(1, Math.min(252, tradesPerYear)));
+      sharpeRatio = Number(((mean / std) * annualFactor).toFixed(2));
     }
   }
 
@@ -372,6 +411,8 @@ export function runInstitutionalBacktest(
       avgWinPct: 0,
       avgLossPct: 0,
       expectancyPct: 0,
+      expectancyTStat: 0,
+      winRateLowerBound: 0,
       sharpeRatio: 0,
       transactionCostBps,
       byRegime: [],
@@ -405,25 +446,33 @@ export function runInstitutionalBacktest(
       { ...baselineCfg, minAdx: 22, rsiLow: 45, rsiHigh: 70, minEr: 0.22 },
     ];
 
-    // Pick best on causal in-sample [startIdx..splitIdx]
+    // Pick best on causal in-sample [startIdx..splitIdx].
+    // Ranked by the t-statistic of per-trade returns (edge relative to its noise) rather than
+    // Sharpe + compounded equity, which let one lucky trade win the ranking.
     let bestInSampleCfg = baselineCfg;
     let bestInSampleScore = -Infinity;
     for (const c of candidates) {
       const res = simulateCausalWindow(input, startIdx, splitIdx, scoreThreshold, tradeStyle, direction, market, c);
-      const score = res.trades.length >= 2 ? res.sharpeRatio + (res.equity - 1) * 5 : -99;
+      const score =
+        res.trades.length >= MIN_OPT_TRADES_IN_SAMPLE ? summarizeTradeReturns(res.trades).tStat : -99;
       if (score > bestInSampleScore) {
         bestInSampleScore = score;
         bestInSampleCfg = c;
       }
     }
 
-    // Validate on unseen OOS window [splitIdx..endIdx] — revert to baseline if candidate degrades!
+    // Validate on unseen OOS window [splitIdx..endIdx]; keep baseline unless the candidate is
+    // better on every OOS measure AND has enough OOS trades for the comparison to mean something.
     const baseOos = simulateCausalWindow(input, splitIdx, endIdx, scoreThreshold, tradeStyle, direction, market, baselineCfg);
     const candOos = simulateCausalWindow(input, splitIdx, endIdx, scoreThreshold, tradeStyle, direction, market, bestInSampleCfg);
+    const baseOosMean = summarizeTradeReturns(baseOos.trades).mean;
+    const candOosMean = summarizeTradeReturns(candOos.trades).mean;
 
     const candBetter =
       bestInSampleCfg !== baselineCfg &&
-      candOos.trades.length >= 1 &&
+      candOos.trades.length >= MIN_OOS_TRADES_TO_ADOPT &&
+      candOosMean > 0 &&
+      candOosMean >= baseOosMean &&
       candOos.sharpeRatio >= baseOos.sharpeRatio &&
       candOos.equity >= baseOos.equity;
 
@@ -480,6 +529,8 @@ export function runInstitutionalBacktest(
   const avgWinPct = winningTrades > 0 ? (grossProfit / winningTrades) * 100 : 0;
   const avgLossPct = losingTrades > 0 ? -(grossLoss / losingTrades) * 100 : 0;
   const expectancyPct = tradesCount > 0 ? sumRetPct / tradesCount : 0;
+  const expectancyTStat = summarizeTradeReturns(trades).tStat;
+  const winRateLowerBound = wilsonLowerBound(winningTrades, tradesCount) * 100;
 
   const byRegime: RegimePerformanceBreakdown[] = Array.from(regimeBuckets.entries()).map(([regime, stats]) => ({
     regime,
@@ -502,6 +553,8 @@ export function runInstitutionalBacktest(
     avgWinPct: Number(avgWinPct.toFixed(2)),
     avgLossPct: Number(avgLossPct.toFixed(2)),
     expectancyPct: Number(expectancyPct.toFixed(2)),
+    expectancyTStat: Number(expectancyTStat.toFixed(2)),
+    winRateLowerBound: Number(winRateLowerBound.toFixed(1)),
     sharpeRatio: finalSim.sharpeRatio,
     transactionCostBps,
     byRegime,

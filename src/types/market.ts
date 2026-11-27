@@ -209,7 +209,12 @@ export interface MLPredictionMetrics {
 export interface FalseSignalReport {
   passed: boolean;
   entryQualityScore: number; // 0-100
-  entryTimingLabel: 'OPTIMAL PULLBACK' | 'BREAKOUT TRIGGER' | 'EXTENDED / LATE' | 'BLOCKED';
+  entryTimingLabel:
+    | 'OPTIMAL PULLBACK'
+    | 'BREAKOUT TRIGGER'
+    | 'EXTENDED / LATE'
+    | 'BLOCKED'
+    | 'TIMING UNVERIFIED';
   rejectionReasons: string[];
   cautionFlags: string[];
   estimatedRoundTripCostPct: number;
@@ -268,6 +273,8 @@ export interface IndicatorRow {
   volMa?: number;
   volSpike?: boolean;
   relVol?: number;
+  distanceFrom52wHigh?: number;
+  momentum12_1?: number;
   patterns: CandlestickPatterns;
 }
 
@@ -292,6 +299,10 @@ export interface BacktestResult {
   avgWinPct?: number;
   avgLossPct?: number;
   expectancyPct?: number;
+  /** Mean trade return / its standard error. ~1.0 means the edge is about one standard error above zero. */
+  expectancyTStat?: number;
+  /** Wilson lower bound (80% two-sided) on the true win rate, 0-100%. Small samples are penalised. */
+  winRateLowerBound?: number;
   sharpeRatio?: number;
   transactionCostBps?: number;
   byRegime?: RegimePerformanceBreakdown[];
@@ -370,6 +381,21 @@ export interface FrameworkBreakdown {
   bearAlignedCount: number;
 }
 
+export type MarketRegimeState = 'RISK_ON' | 'NEUTRAL' | 'RISK_OFF';
+
+export interface MarketContext {
+  regime: MarketRegimeState;
+  spyAboveEma200: boolean | null;
+  spyEma50Rising: boolean | null;
+  vixAboveAvg20: boolean | null;
+  spyClose?: number;
+  spyEma200?: number;
+  spyEma50?: number;
+  vixClose?: number;
+  vixAvg20?: number;
+  asOfTime?: number;
+}
+
 export interface EvaluationResult {
   symbol: string;
   name?: string;
@@ -391,6 +417,12 @@ export interface EvaluationResult {
   regime: MarketRegime;
   detailedRegime?: DetailedMarketRegime;
   regimeAnalysis?: RegimeAnalysis;
+  marketContext?: MarketContext;
+  relativeStrengthScore?: number;
+  relativeStrengthExcessPct?: number;
+  relativeStrengthRatioHigh?: boolean;
+  distanceFrom52wHigh?: number;
+  momentum12_1?: number;
   setupType: SetupType;
   adx: number;
   htfBias: HTFBias;
@@ -453,6 +485,7 @@ export interface SniperChecklist {
     sufficientTrades: boolean;
     positiveExpectancy?: boolean;
     falseSignalClear?: boolean;
+    marketRegimeOk?: boolean;
   };
 }
 
@@ -597,4 +630,5 @@ export interface ScreenerFilterOptions {
   maxVolatility?: number; // 1-10 volatility rating upper bound
   maxAnalyze?: number;
   startOffset?: number;
+  chunkMs?: number;
 }

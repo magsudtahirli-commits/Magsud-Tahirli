@@ -1,6 +1,10 @@
 import { EvaluationResult, PrecisionMode, SniperChecklist, Timeframe, TradeStyle } from '../types/market';
 
-export const MIN_SNIPER_TRADES = 2;
+// Raised from 2: a win rate or expectancy measured on 2-4 trades is noise. Tunable; calibrate with
+// forward-outcome replays (timeTravel.ts) before raising further.
+export const MIN_SNIPER_TRADES = 5;
+// Mean trade return must sit at least this many standard errors above zero (see BacktestResult.expectancyTStat).
+export const MIN_SNIPER_EXPECTANCY_T = 1.0;
 export const DEFAULT_MIN_WIN_RATE = 35; // Defensible on >= 1.8:1 R:R (breakeven is ~29-35.7%; PF >= 1.25 + Exp > 0 still mandatory)
 export const RESEARCH_TARGET_WIN_RATE = 95;
 export const SNIPER_MIN_CONFIDENCE = 76;
@@ -63,6 +67,7 @@ export function isAdvisoryWarning(
 ): boolean {
   if (warning.startsWith('Elevated ML overfitting gap')) return true;
   if (warning.startsWith('Live candle still forming')) return true;
+  if (warning === 'Broad market in risk-off regime') return true;
   if (falseSignalReport?.passed) {
     if (falseSignalReport.cautionFlags.includes(warning)) return true;
     if (warning.startsWith('Overextended +') || warning.startsWith('Stretched ')) return true;
@@ -142,25 +147,38 @@ export function evaluateSniperChecklist(
     cleanSwingQuality &&
     (ev.riskReward ?? 0) >= SNIPER_MIN_RR;
   const sufficientTrades = ev.backtest.tradesCount >= MIN_SNIPER_TRADES;
+  // Legacy/mock results without the statistic skip this check; real backtests always populate it.
+  const edgeStatisticallyDistinct =
+    ev.backtest.expectancyTStat === undefined || ev.backtest.expectancyTStat >= MIN_SNIPER_EXPECTANCY_T;
   const strictExpectancyOk =
     sufficientTrades &&
+    edgeStatisticallyDistinct &&
     (ev.backtest.expectancyPct !== undefined ? ev.backtest.expectancyPct > 0 : ev.backtest.profitFactor >= 1.25) &&
     ev.backtest.profitFactor >= 1.25;
+  // Small-sample path: allows a thinner PF when the other pillars strongly agree, but the backtest
+  // must still be profitable. (Previously PF >= 0.45 and expectancy down to -2.5% could qualify,
+  // i.e. a losing backtest could pass a gate described as "positive expectancy".)
   const emergingFrameworkBreakoutOk =
     sufficientTrades &&
+    edgeStatisticallyDistinct &&
     ev.backtest.tradesCount < 10 &&
     ev.backtest.winRate < 85 &&
     frameworkConfluence &&
     strongDirectional &&
     htfAligned &&
     highConfidence &&
-    ev.backtest.profitFactor >= 0.45 &&
-    (ev.backtest.expectancyPct ?? 0) > -2.5;
+    ev.backtest.profitFactor >= 1.0 &&
+    (ev.backtest.expectancyPct ?? 0) > 0;
   const positiveExpectancy = strictExpectancyOk || emergingFrameworkBreakoutOk;
 
   const historicalWinRateDefensible = sufficientTrades && ev.backtest.winRate >= requiredWinRate;
   const historicalWinRate85 = sufficientTrades && ev.backtest.winRate >= 85;
   const historicalWinRate95 = sufficientTrades && ev.backtest.winRate >= RESEARCH_TARGET_WIN_RATE;
+
+  // Enforced only when broad market context is available for stocks
+  const hasMarketContextGate = ev.market === 'stocks' && ev.marketContext !== undefined;
+  const marketRegimeOk =
+    !hasMarketContextGate || !isBuy || ev.marketContext!.regime !== 'RISK_OFF';
 
   const coreChecks = [
     strongDirectional,
@@ -172,6 +190,7 @@ export function evaluateSniperChecklist(
     sufficientTrades,
     positiveExpectancy,
     falseSignalClear,
+    ...(hasMarketContextGate ? [marketRegimeOk] : []),
   ];
   const sniperQualified = coreChecks.every(Boolean) && historicalWinRateDefensible;
   const qualified95 = sniperQualified && historicalWinRate95;
@@ -195,6 +214,7 @@ export function evaluateSniperChecklist(
       sufficientTrades,
       positiveExpectancy,
       falseSignalClear,
+      ...(hasMarketContextGate ? { marketRegimeOk } : {}),
     },
   };
 }

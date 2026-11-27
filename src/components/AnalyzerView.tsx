@@ -9,6 +9,7 @@ import {
 } from '../engine/precisionFilter';
 import { computeProjectedMove } from '../engine/orderExecution';
 import { getMarketCandlesWithMeta } from '../engine/dataFetcher';
+import { fetchMarketBenchmarkData } from '../engine/marketContext';
 import { normalizeSymbol, getAssetIndustry } from '../engine/universe';
 import { safeReadJsonResponse } from '../engine/streamUtils';
 import { CandleChart } from './CandleChart';
@@ -227,15 +228,28 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
           params.set('asOf', String(asOfMs));
           params.set('asOfTimezone', asOfTz);
         }
-        const res = await fetch(`/api/analyze?${params.toString()}`, { signal: controller.signal });
+        const url = `/api/analyze?${params.toString()}`;
+        let res: Response | null = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            res = await fetch(url, { signal: controller.signal });
+            if (res.ok || res.status < 500) break;
+          } catch (attemptErr: any) {
+            if (attemptErr?.name === 'AbortError' || controller.signal.aborted || attempt === 1) {
+              throw attemptErr;
+            }
+          }
+          await new Promise<void>((r) => setTimeout(r, 300));
+          if (controller.signal.aborted || reqSeq !== analysisSeqRef.current) return;
+        }
         if (controller.signal.aborted || reqSeq !== analysisSeqRef.current) return;
-        if (res.ok) {
+        if (res && res.ok) {
           const json = await safeReadJsonResponse<{ evaluation?: EvaluationResult; aiConfigured?: boolean }>(res);
           if (json?.evaluation) {
             evalResult = json.evaluation;
             aiConfigured = Boolean(json.aiConfigured);
           }
-        } else {
+        } else if (res) {
           const errJson = await safeReadJsonResponse<{ error?: string }>(res).catch(() => null);
           if (errJson?.error) serverError = errJson.error;
         }
@@ -249,12 +263,17 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
       if (controller.signal.aborted || reqSeq !== analysisSeqRef.current) return;
 
       if (!evalResult && !serverError) {
-        const { candles: fullCandles, dataSource } = await getMarketCandlesWithMeta(
-          normalized,
-          inferredMarket,
-          horizon.timeframe,
-          { asOfMs }
-        );
+        const [{ candles: fullCandles, dataSource }, benchmarkContext] = await Promise.all([
+          getMarketCandlesWithMeta(
+            normalized,
+            inferredMarket,
+            horizon.timeframe,
+            { asOfMs }
+          ),
+          inferredMarket === 'stocks'
+            ? fetchMarketBenchmarkData({ asOfMs, abortSignal: controller.signal, timeoutMs: 2500 })
+            : Promise.resolve(undefined),
+        ]);
         if (controller.signal.aborted || reqSeq !== analysisSeqRef.current) return;
         const evalCandles =
           asOfMs != null
@@ -271,7 +290,8 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
           dataSource,
           horizon.tradeStyle,
           sliceMtfBundleAsOf({}, asOfMs ?? Date.now(), inferredMarket),
-          asOfMs ?? undefined
+          asOfMs ?? undefined,
+          inferredMarket === 'stocks' && benchmarkContext ? { benchmarkContext } : undefined
         );
         if (evalResult && asOfMs != null) {
           evalResult.asOfTime = asOfMs;
@@ -660,9 +680,17 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       </span>
                       <span className="tabular-nums">
                         Net Exp Move:{' '}
-                        <strong className={data.probabilities.expectedMovePct > 0 ? 'text-cyan-300' : 'text-slate-400'}>
+                        <strong
+                          className={
+                            data.probabilities.expectedMovePct > 0
+                              ? data.probabilities.predictedDirection === 'SELL'
+                                ? 'text-rose-300'
+                                : 'text-cyan-300'
+                              : 'text-slate-400'
+                          }
+                        >
                           {data.probabilities.expectedMovePct > 0
-                            ? `${data.probabilities.expectedMovePct >= 0 ? '+' : ''}${data.probabilities.expectedMovePct}%`
+                            ? `${data.probabilities.predictedDirection === 'SELL' ? '-' : '+'}${data.probabilities.expectedMovePct}%`
                             : '0.00%'}
                         </strong>
                       </span>
@@ -809,7 +837,9 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                     }`}
                   >
                     <div className="text-[9px] font-mono text-slate-400 uppercase whitespace-nowrap">
-                      {projectedMove?.directionLabel || 'Projected Move'}
+                      {projectedMove?.direction === 'FLAT'
+                        ? 'Projected Move'
+                        : `${projectedMove?.directionLabel || 'Projected Move'} (TP1)`}
                     </div>
                     <div
                       className={`text-sm sm:text-base font-black font-mono mt-0.5 tabular-nums ${
@@ -823,7 +853,15 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       {projectedMove ? projectedMove.headline : '0.0%'}
                     </div>
                     <div className="text-[9px] text-slate-400 font-mono mt-0.5 truncate tabular-nums">
-                      {projectedMove ? projectedMove.subtext : 'No directional move'}
+                      {projectedMove
+                        ? projectedMove.netEdgePct !== 0
+                          ? `Exp ${projectedMove.netEdgePct > 0 ? '+' : ''}${projectedMove.netEdgePct.toFixed(1)}%${
+                              projectedMove.extendedMovePct !== null
+                                ? ` · TP2 ${projectedMove.extendedMovePct > 0 ? '+' : ''}${projectedMove.extendedMovePct.toFixed(1)}%`
+                                : ''
+                            }`
+                          : projectedMove.subtext
+                        : 'No directional move'}
                     </div>
                   </div>
                 </div>
@@ -900,7 +938,12 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
                   <div className="p-2 rounded bg-[#0c0f16] border border-[#1f2636]">
-                    <div className="text-[9px] text-slate-400 uppercase">Actual Move</div>
+                    <div className="text-[9px] text-slate-400 uppercase">
+                      Actual Move{' '}
+                      {data.forwardOutcome.holdDays === 0 && data.market === 'stocks' && (
+                        <span className="text-[8px] text-cyan-400/90 normal-case">(Open → Close)</span>
+                      )}
+                    </div>
                     <div
                       className={`text-sm font-black tabular-nums mt-0.5 ${
                         data.forwardOutcome.returnPct > 0
@@ -938,8 +981,9 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
 
                 <div className="text-[9.5px] text-slate-400 flex flex-wrap justify-between gap-2">
                   <span>
-                    Entry @ {formatPrice(data.forwardOutcome.entryPrice)} → Tracked {data.forwardOutcome.barsTracked}{' '}
-                    closed bar(s) over {data.forwardOutcome.holdDays}d horizon
+                    {data.forwardOutcome.holdDays === 0 && data.market === 'stocks'
+                      ? `Market Open @ ${formatPrice(data.forwardOutcome.entryPrice)} → Close (pre-market excluded, ${data.forwardOutcome.barsTracked} RTH bar(s))`
+                      : `Entry @ ${formatPrice(data.forwardOutcome.entryPrice)} → Tracked ${data.forwardOutcome.barsTracked} closed bar(s) over ${data.forwardOutcome.holdDays}d horizon`}
                   </span>
                   <span>Window ended {formatAsOfTimestamp(data.forwardOutcome.windowEndTime, activeAsOfTz)}</span>
                 </div>
@@ -1341,7 +1385,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                         : `${sniperChecklist.metCount}/${sniperChecklist.totalChecks} Checks Met`}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1 text-[9.5px]">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 text-[9.5px]">
                     {[
                       { label: 'Score >= 3', ok: sniperChecklist.checks.strongDirectional },
                       { label: 'HTF Aligned', ok: sniperChecklist.checks.htfAligned },
@@ -1353,10 +1397,14 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                         label: 'Positive Expectancy',
                         ok: sniperChecklist.checks.positiveExpectancy,
                       },
+                      {
+                        label: 'False-Signal Clear',
+                        ok: sniperChecklist.checks.falseSignalClear,
+                      },
                     ].map((item) => (
                       <div
                         key={item.label}
-                        className={`px-1.5 py-0.5 rounded border ${
+                        className={`px-1.5 py-0.5 rounded border truncate ${
                           item.ok
                             ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                             : 'bg-[#090b10] border-[#1c2130] text-slate-500'

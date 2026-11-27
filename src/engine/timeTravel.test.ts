@@ -173,3 +173,81 @@ test('timeTravelStore, buildAsOfPromptBlock, and sliceMtfBundleAsOf behave deter
   assert.equal(getAsOfMs(timeTravelStore.getSnapshot()), null);
   assert.equal(buildAsOfPromptBlock(null, 'America/New_York'), '');
 });
+
+test('computeForwardOutcome ignores pre-market and after-hours for same-day (holdDays = 0) stock trading and measures Market Open -> Close', () => {
+  const pre0700 = zonedToEpochMs('2026-10-15', '07:00', 'America/New_York');
+  const pre0915 = zonedToEpochMs('2026-10-15', '09:15', 'America/New_York');
+  const rth0930 = zonedToEpochMs('2026-10-15', '09:30', 'America/New_York');
+  const rth1200 = zonedToEpochMs('2026-10-15', '12:00', 'America/New_York');
+  const rth1545 = zonedToEpochMs('2026-10-15', '15:45', 'America/New_York');
+  const ah1600 = zonedToEpochMs('2026-10-15', '16:00', 'America/New_York');
+  const ah1800 = zonedToEpochMs('2026-10-15', '18:00', 'America/New_York');
+  const next0930 = zonedToEpochMs('2026-10-16', '09:30', 'America/New_York');
+
+  const intradayCandles: OHLCV[] = [
+    // Massive pre-market gap from prior close 100 -> 110 (MUST be ignored in same-day move)
+    { time: pre0700, open: 101, high: 108, low: 95, close: 106, volume: 200 },
+    { time: pre0915, open: 106, high: 115, low: 105, close: 110, volume: 300 },
+    // Regular session: Opens @ 110.00, High 122.00, Low 108.90, Closes @ 121.00 => strictly +10.00%
+    { time: rth0930, open: 110, high: 114, low: 108.9, close: 113, volume: 2000 },
+    { time: rth1200, open: 113, high: 122, low: 112, close: 118, volume: 2500 },
+    { time: rth1545, open: 118, high: 121.5, low: 117.5, close: 121, volume: 3000 },
+    // After-hours volatility & next day MUST be ignored
+    { time: ah1600, open: 121, high: 140, low: 80, close: 90, volume: 500 },
+    { time: ah1800, open: 90, high: 95, low: 85, close: 88, volume: 400 },
+    { time: next0930, open: 88, high: 92, low: 82, close: 84, volume: 1800 },
+  ];
+
+  // Even when evaluated during pre-market at 08:00 ET with prior reference price 100,
+  // same-day actual move must measure strictly 09:30 open (110) -> 16:00 close (121) = +10%.
+  const asOfPremarket = zonedToEpochMs('2026-10-15', '08:00', 'America/New_York');
+  const outcomeFromPremarket = computeForwardOutcome(
+    intradayCandles,
+    asOfPremarket,
+    100,
+    0,
+    'STRONG BUY',
+    '15m',
+    'stocks'
+  );
+  assert.ok(outcomeFromPremarket);
+  assert.equal(outcomeFromPremarket.holdDays, 0);
+  assert.equal(outcomeFromPremarket.barsTracked, 3);
+  assert.equal(outcomeFromPremarket.entryPrice, 110);
+  assert.equal(outcomeFromPremarket.endPrice, 121);
+  assert.equal(outcomeFromPremarket.returnPct, 10);
+  assert.equal(outcomeFromPremarket.maxGainPct, Number((((122 - 110) / 110) * 100).toFixed(2)));
+  assert.equal(outcomeFromPremarket.maxDrawdownPct, -1);
+  assert.equal(outcomeFromPremarket.directionalHit, true);
+
+  // Also test when asOf is right at 09:30 open
+  const asOfOpen = zonedToEpochMs('2026-10-15', '09:30', 'America/New_York');
+  const outcomeFromOpen = computeForwardOutcome(
+    intradayCandles,
+    asOfOpen,
+    100,
+    0,
+    'STRONG SELL',
+    '15m',
+    'stocks'
+  );
+  assert.ok(outcomeFromOpen);
+  assert.equal(outcomeFromOpen.entryPrice, 110);
+  assert.equal(outcomeFromOpen.endPrice, 121);
+  assert.equal(outcomeFromOpen.returnPct, 10);
+  assert.equal(outcomeFromOpen.directionalHit, false);
+
+  // Daily bars on same-day stocks also measure open -> close of the target RTH day
+  const d0 = nyWallClockToUtcMs(2026, 10, 14, 9, 30);
+  const d1 = nyWallClockToUtcMs(2026, 10, 15, 9, 30);
+  const dailyCandles: OHLCV[] = [
+    { time: d0, open: 99, high: 102, low: 98, close: 100, volume: 10000 },
+    { time: d1, open: 105, high: 118, low: 104, close: 115.5, volume: 12000 },
+  ];
+  const dailySameDay = computeForwardOutcome(dailyCandles, asOfPremarket, 100, 0, 'STRONG BUY', '1d', 'stocks');
+  assert.ok(dailySameDay);
+  assert.equal(dailySameDay.entryPrice, 105);
+  assert.equal(dailySameDay.endPrice, 115.5);
+  assert.equal(dailySameDay.returnPct, 10);
+});
+

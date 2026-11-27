@@ -7,7 +7,11 @@ import {
   ScreenerRow,
 } from '../types/market';
 import { formatPrice } from '../engine/indicators';
-import { DEFAULT_MIN_WIN_RATE, resolveHoldingDuration, SNIPER_MIN_CONFIDENCE } from '../engine/precisionFilter';
+import {
+  DEFAULT_MIN_WIN_RATE,
+  resolveHoldingDuration,
+  SNIPER_MIN_CONFIDENCE,
+} from '../engine/precisionFilter';
 import { computeProjectedMove } from '../engine/orderExecution';
 import { SIGNAL_CHOICES_MAP } from '../engine/screenerEngine';
 import { asOfPayload, getAsOfMs } from '../engine/timeTravel';
@@ -207,8 +211,24 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
       let pendingSort = false;
       let startOffset = 0;
       let receivedDone = false;
-      let resumeAttempts = 0;
-      const MAX_RESUMES = 8;
+      let consecutiveErrors = 0;
+      let chunkIndex = 0;
+      const MAX_CONSECUTIVE_ERRORS = 5;
+      const MAX_CHUNKS = 120;
+
+      const sleepAbortableClient = (ms: number) =>
+        new Promise<void>((resolve) => {
+          if (controller.signal.aborted) return resolve();
+          const t = setTimeout(resolve, ms);
+          controller.signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(t);
+              resolve();
+            },
+            { once: true }
+          );
+        });
 
       const commitStreamingState = (force = false) => {
         const now = Date.now();
@@ -228,7 +248,9 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         }
       };
 
-      while (!controller.signal.aborted && !receivedDone) {
+      while (!controller.signal.aborted && !receivedDone && chunkIndex < MAX_CHUNKS) {
+        chunkIndex++;
+        let chunkHasMore = false;
         try {
           const res = await fetch('/api/screener/stream', {
             method: 'POST',
@@ -238,6 +260,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
               asOf: ttPayload.asOf,
               asOfTimezone: ttPayload.asOfTimezone,
               startOffset,
+              chunkMs: 20000,
+              omitDoneRows: true,
               maxPrice: isFinite(filterOptions.maxPrice) ? filterOptions.maxPrice : null,
             }),
             signal: controller.signal,
@@ -246,6 +270,52 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           if (!res.ok || !res.body) {
             throw new Error(`Screener request failed (${res.status})`);
           }
+
+          const handleDoneEvent = (evt: any) => {
+            consecutiveErrors = 0;
+            if (Array.isArray(evt.results) && evt.results.length > 0) {
+              for (const row of evt.results as ScreenerRow[]) {
+                seenMap.set(row.Ticker, row);
+              }
+              pendingSort = true;
+            }
+            if (typeof evt.analyzed === 'number') {
+              latestProgress.analyzed = Math.max(latestProgress.analyzed, evt.analyzed);
+            }
+            if (typeof evt.total === 'number' && evt.total > 0) {
+              latestProgress.total = evt.total;
+            }
+
+            if (evt.hasMore && !evt.aborted && !controller.signal.aborted) {
+              chunkHasMore = true;
+              const nextOff = Math.max(
+                startOffset,
+                typeof evt.nextOffset === 'number' ? evt.nextOffset : latestProgress.analyzed
+              );
+              startOffset = nextOff;
+              commitStreamingState(true);
+              setScanStatus(
+                `Scanning ${nextOff.toLocaleString()} / ${latestProgress.total.toLocaleString()} (${holdHorizon.label})...`
+              );
+            } else {
+              receivedDone = true;
+              const finalRows = sortScreenerRows(Array.from(seenMap.values()));
+              const finalAnalyzed =
+                latestProgress.total > 0 && !evt.aborted ? latestProgress.total : latestProgress.analyzed;
+              latestProgress = { ...latestProgress, analyzed: finalAnalyzed, matches: finalRows.length };
+              setProgress(latestProgress);
+              setResults(finalRows);
+              if (finalRows.length > 0) {
+                setSelectedRow((prev) => prev || finalRows[0]);
+              }
+              setScanStatus(
+                evt.aborted
+                  ? `Stopped early · ${finalRows.length} match(es)`
+                  : `Completed · ${finalRows.length} match(es)`
+              );
+              onUpdateTabTitle?.(`${defaultTitle} (${finalRows.length})`);
+            }
+          };
 
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
@@ -263,8 +333,14 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
               const trimmed = line.trim();
               if (!trimmed) continue;
 
-              const evt = JSON.parse(trimmed);
+              let evt: any;
+              try {
+                evt = JSON.parse(trimmed);
+              } catch {
+                continue;
+              }
               if (evt.type === 'init') {
+                consecutiveErrors = 0;
                 const initAnalyzed = typeof evt.analyzed === 'number' ? evt.analyzed : startOffset;
                 latestProgress = {
                   analyzed: Math.max(latestProgress.analyzed, initAnalyzed),
@@ -274,10 +350,11 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 setProgress({ ...latestProgress });
                 setScanStatus(
                   startOffset > 0
-                    ? `Resuming whole-market scan at ${initAnalyzed.toLocaleString()} / ${evt.total.toLocaleString()} (${holdHorizon.label})...`
+                    ? `Scanning ${initAnalyzed.toLocaleString()} / ${evt.total.toLocaleString()} (${holdHorizon.label})...`
                     : `Scanning ${evt.total.toLocaleString()} live market candidates (${holdHorizon.label})...`
                 );
               } else if (evt.type === 'progress') {
+                consecutiveErrors = 0;
                 if (Array.isArray(evt.newRows) && evt.newRows.length > 0) {
                   for (const row of evt.newRows as ScreenerRow[]) {
                     seenMap.set(row.Ticker, row);
@@ -291,31 +368,13 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 };
                 commitStreamingState(false);
               } else if (evt.type === 'heartbeat') {
+                consecutiveErrors = 0;
                 if (typeof evt.analyzed === 'number' && evt.analyzed > latestProgress.analyzed) {
                   latestProgress.analyzed = evt.analyzed;
                   commitStreamingState(false);
                 }
               } else if (evt.type === 'done') {
-                receivedDone = true;
-                if (Array.isArray(evt.results)) {
-                  for (const row of evt.results as ScreenerRow[]) {
-                    seenMap.set(row.Ticker, row);
-                  }
-                }
-                const finalRows = sortScreenerRows(Array.from(seenMap.values()));
-                const finalAnalyzed = latestProgress.total > 0 && !evt.aborted ? latestProgress.total : latestProgress.analyzed;
-                latestProgress = { ...latestProgress, analyzed: finalAnalyzed, matches: finalRows.length };
-                setProgress(latestProgress);
-                setResults(finalRows);
-                if (finalRows.length > 0) {
-                  setSelectedRow((prev) => prev || finalRows[0]);
-                }
-                setScanStatus(
-                  evt.aborted
-                    ? `Stopped early · ${finalRows.length} match(es)`
-                    : `Completed · ${finalRows.length} match(es)`
-                );
-                onUpdateTabTitle?.(`${defaultTitle} (${finalRows.length})`);
+                handleDoneEvent(evt);
               } else if (evt.type === 'error') {
                 throw new Error(evt.error || 'Screener stream failed');
               }
@@ -328,12 +387,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             try {
               const evt = JSON.parse(remainingLine);
               if (evt.type === 'done') {
-                receivedDone = true;
-                if (Array.isArray(evt.results)) {
-                  for (const row of evt.results as ScreenerRow[]) {
-                    seenMap.set(row.Ticker, row);
-                  }
-                }
+                handleDoneEvent(evt);
               }
             } catch {
               // ignore incomplete tail JSON and let auto-resume handle it
@@ -342,13 +396,28 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
 
           commitStreamingState(true);
 
+          if (chunkHasMore && !controller.signal.aborted) {
+            continue;
+          }
+
           if (!receivedDone && !controller.signal.aborted) {
             const hasMore = latestProgress.total === 0 || latestProgress.analyzed < latestProgress.total;
-            if (hasMore && resumeAttempts < MAX_RESUMES) {
-              resumeAttempts++;
-              startOffset = Math.max(startOffset, latestProgress.analyzed);
-              setScanStatus(`Continuing scan (${startOffset.toLocaleString()} / ${latestProgress.total.toLocaleString()})...`);
-              continue;
+            if (hasMore) {
+              if (latestProgress.analyzed > startOffset) {
+                consecutiveErrors = 0;
+              } else {
+                consecutiveErrors++;
+              }
+              if (consecutiveErrors <= MAX_CONSECUTIVE_ERRORS) {
+                startOffset = Math.max(startOffset, latestProgress.analyzed);
+                setScanStatus(
+                  latestProgress.total > 0
+                    ? `Continuing scan (${startOffset.toLocaleString()} / ${latestProgress.total.toLocaleString()})...`
+                    : 'Reconnecting market scanner...'
+                );
+                await sleepAbortableClient(consecutiveErrors > 0 ? 350 * consecutiveErrors : 50);
+                continue;
+              }
             }
             const finalRows = sortScreenerRows(Array.from(seenMap.values()));
             setResults(finalRows);
@@ -360,27 +429,33 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           if (streamErr?.name === 'AbortError' || controller.signal.aborted) {
             throw streamErr;
           }
-          const canResume =
-            !receivedDone &&
-            latestProgress.total > 0 &&
-            latestProgress.analyzed > startOffset &&
-            latestProgress.analyzed < latestProgress.total &&
-            resumeAttempts < MAX_RESUMES;
+          const madeProgress = latestProgress.analyzed > startOffset;
+          consecutiveErrors = madeProgress ? 0 : consecutiveErrors + 1;
+          const canResume = !receivedDone && consecutiveErrors <= MAX_CONSECUTIVE_ERRORS;
           if (canResume) {
-            resumeAttempts++;
-            startOffset = latestProgress.analyzed;
-            setScanStatus(`Reconnecting scan stream (${startOffset.toLocaleString()} / ${latestProgress.total.toLocaleString()})...`);
+            startOffset = Math.max(startOffset, latestProgress.analyzed);
+            setScanStatus(
+              latestProgress.total > 0
+                ? `Reconnecting scan (${startOffset.toLocaleString()} / ${latestProgress.total.toLocaleString()})...`
+                : `Reconnecting market scanner (attempt ${consecutiveErrors}/${MAX_CONSECUTIVE_ERRORS})...`
+            );
+            await sleepAbortableClient(Math.min(2500, 400 * Math.pow(2, Math.max(0, consecutiveErrors - 1))));
             continue;
           }
           throw streamErr;
         }
       }
     } catch (err: any) {
-      if (err?.name === 'AbortError') {
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
         setScanStatus('Scan stopped');
       } else {
         console.error('Scan error:', err);
-        setScanError(err?.message || 'Failed to scan market');
+        const rawMsg = String(err?.message || 'Failed to scan market');
+        const friendlyMsg =
+          /load failed|failed to fetch|networkerror|network error/i.test(rawMsg)
+            ? 'Network connection dropped while streaming market data — click Scan Whole Market to retry.'
+            : rawMsg;
+        setScanError(friendlyMsg);
       }
     } finally {
       if (abortRef.current === controller) {
@@ -760,7 +835,10 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 </select>
                 <ChevronDown className="w-3 h-3 text-slate-500 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
-              <div className="relative min-w-0" title="Minimum projected % move">
+              <div
+                className="relative min-w-0"
+                title="Minimum projected % move"
+              >
                 <input
                   type="text"
                   inputMode="decimal"
@@ -1028,8 +1106,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         <div className="px-3 py-1.5 bg-emerald-500/10 border border-emerald-500/30 rounded-lg text-[10px] font-mono text-emerald-300 leading-snug flex flex-wrap items-center justify-between gap-2">
           <span>
             {precisionMode === 'sniper'
-              ? `Sniper Strict Gate Active: ADX ≥ 20, Conf ≥ ${SNIPER_MIN_CONFIDENCE}%, R:R ≥ 1.8, Win Rate ≥ ${DEFAULT_MIN_WIN_RATE}%, PF ≥ 1.25, 4-Pillar Framework Confluence & zero hard warnings.`
-              : 'Standard Precision Gate Active: includes all setups matching your signal passing 4-Pillar Framework validation, False-Signal Filtering & Volume Anti-Fakeout checks.'}
+              ? `Sniper Strict Gate Active: ADX ≥ 20, Conf ≥ ${SNIPER_MIN_CONFIDENCE}%, R:R ≥ 1.8, Win Rate ≥ ${DEFAULT_MIN_WIN_RATE}%, PF ≥ 1.25, 4-Pillar Framework & zero hard warnings.`
+              : `Standard Precision Gate Active: includes all setups matching your signal passing 4-Pillar Framework validation, False-Signal Filtering & Volume Anti-Fakeout checks.`}
           </span>
           <div
             role="group"
@@ -1166,7 +1244,9 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     <th className="py-2 px-2.5 text-center">Vol (1-10)</th>
                     <th className="py-2 px-2.5 text-right">Proj. Move %</th>
                     {(activeAsOfMs != null || results.some((row) => row.AsOfTime != null)) && (
-                      <th className="py-2 px-2.5 text-right">Actual</th>
+                      <th className="py-2 px-2.5 text-right">
+                        {parsedHoldDays === 0 ? 'Actual (Open→Close)' : 'Actual'}
+                      </th>
                     )}
                     <th className="py-2 px-2.5 text-right">Action</th>
                   </tr>
@@ -1310,7 +1390,14 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                           )}
                         </td>
                         {(activeAsOfMs != null || results.some((row) => row.AsOfTime != null)) && (
-                          <td className="py-1.5 px-2 text-right tabular-nums whitespace-nowrap">
+                          <td
+                            className="py-1.5 px-2 text-right tabular-nums whitespace-nowrap"
+                            title={
+                              parsedHoldDays === 0 && r.Market === 'STOCKS'
+                                ? 'Same-day RTH Market Open to Market Close % (pre-market excluded)'
+                                : undefined
+                            }
+                          >
                             {typeof r.ActualReturnPct === 'number' ? (
                               <div className="inline-flex flex-col items-end">
                                 <span
