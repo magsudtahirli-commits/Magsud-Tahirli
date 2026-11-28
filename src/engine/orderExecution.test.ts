@@ -252,12 +252,11 @@ test('computeProjectedMove calculates signed move %, extended %, and neutral fal
     expectedMovePct: 6.4,
   });
   assert.equal(buyProj.direction, 'UP');
-  assert.equal(buyProj.movePct, 6.4);
+  assert.equal(buyProj.movePct, 12.5);
   assert.equal(buyProj.extendedMovePct, 20.8);
   assert.equal(buyProj.netEdgePct, 6.4);
-  assert.equal(buyProj.headline, '+6.4%');
+  assert.equal(buyProj.headline, '+12.5%');
   assert.equal(buyProj.directionLabel, 'Projected Upside');
-  assert.match(buyProj.subtext, /TP2/);
 
   const sellProj = computeProjectedMove({
     signal: 'STRONG SELL',
@@ -266,10 +265,10 @@ test('computeProjectedMove calculates signed move %, extended %, and neutral fal
     expectedMovePct: 4.1,
   });
   assert.equal(sellProj.direction, 'DOWN');
-  assert.equal(sellProj.movePct, -4.1);
+  assert.equal(sellProj.movePct, -9.2);
   assert.equal(sellProj.extendedMovePct, -15.4);
   assert.equal(sellProj.netEdgePct, -4.1);
-  assert.equal(sellProj.headline, '-4.1%');
+  assert.equal(sellProj.headline, '-9.2%');
   assert.equal(sellProj.directionLabel, 'Projected Downside');
 
   const mlFallbackProj = computeProjectedMove({

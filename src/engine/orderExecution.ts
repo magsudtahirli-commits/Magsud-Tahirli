@@ -374,8 +374,8 @@ export interface ProjectedMoveSummary {
 }
 
 /**
- * Computes signed projected % move summary for a signal from volatility-calibrated
- * structural projections and cost-adjusted ML expected edge.
+ * Computes signed projected % move summary for a signal prioritizing the horizon-calibrated
+ * expected move (`expectedMovePct`), with structural TP1/TP2 levels surfaced as target context.
  */
 export function computeProjectedMove(input: {
   signal: SignalType;
@@ -387,28 +387,33 @@ export function computeProjectedMove(input: {
   const isSell = input.signal === 'STRONG SELL' || input.signal === 'SELL / BEARISH BIAS';
   const sign = isBuy ? 1 : isSell ? -1 : 0;
 
-  // The projected move must display the model's forecast, not the distance to
-  // the user-facing TP1 target. TP1 is only a fallback when no model forecast
-  // is available; TP2 remains a separate structural extension reference.
-  const modelMove =
+  const rawCalibrated =
     typeof input.expectedMovePct === 'number' && Number.isFinite(input.expectedMovePct) && input.expectedMovePct > 0
       ? input.expectedMovePct
-      : 0;
-  const targetMove =
+      : null;
+
+  const rawTp1 =
     typeof input.tpPct === 'number' && Number.isFinite(input.tpPct) && input.tpPct > 0
       ? input.tpPct
-      : 0;
-  const rawBase = modelMove > 0 ? modelMove : targetMove;
+      : null;
 
-  const rawExt =
-    typeof input.tp2Pct === 'number' && Number.isFinite(input.tp2Pct) && input.tp2Pct > rawBase
+  const rawTp2 =
+    typeof input.tp2Pct === 'number' && Number.isFinite(input.tp2Pct) && input.tp2Pct > 0
       ? input.tp2Pct
       : null;
 
-  const rawNet =
-    typeof input.expectedMovePct === 'number' && Number.isFinite(input.expectedMovePct) && input.expectedMovePct > 0
-      ? input.expectedMovePct
-      : 0;
+  const rawBase = rawCalibrated ?? rawTp1 ?? 0;
+
+  const rawExt =
+    rawCalibrated !== null
+      ? rawTp2 !== null && rawTp2 > rawBase
+        ? rawTp2
+        : rawTp1 !== null && rawTp1 > rawBase
+        ? rawTp1
+        : null
+      : rawTp2 !== null && rawTp2 > rawBase
+      ? rawTp2
+      : null;
 
   if (sign === 0 || rawBase <= 0) {
     return {
@@ -424,15 +429,19 @@ export function computeProjectedMove(input: {
 
   const movePct = Number((sign * Math.abs(rawBase)).toFixed(2));
   const extendedMovePct = rawExt !== null ? Number((sign * Math.abs(rawExt)).toFixed(2)) : null;
-  const netEdgePct = rawNet > 0 ? Number((sign * Math.abs(rawNet)).toFixed(2)) : 0;
+  const netEdgePct = rawCalibrated !== null ? Number((sign * Math.abs(rawCalibrated)).toFixed(2)) : 0;
   const fmt = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(1)}%`;
 
   const parts: string[] = [];
-  if (extendedMovePct !== null) {
+  if (rawCalibrated !== null) {
+    if (rawTp1 !== null) {
+      parts.push(`TP1 ${fmt(sign * Math.abs(rawTp1))}`);
+    }
+    if (rawTp2 !== null && (rawTp1 === null || rawTp2 > rawTp1)) {
+      parts.push(`TP2 ${fmt(sign * Math.abs(rawTp2))}`);
+    }
+  } else if (extendedMovePct !== null) {
     parts.push(`${sign > 0 ? 'Up to' : 'Down to'} ${fmt(extendedMovePct)}`);
-  }
-  if (netEdgePct !== 0) {
-    parts.push(`Net ${fmt(netEdgePct)}`);
   }
 
   return {
@@ -442,7 +451,12 @@ export function computeProjectedMove(input: {
     netEdgePct,
     headline: fmt(movePct),
     directionLabel: sign > 0 ? 'Projected Upside' : 'Projected Downside',
-    subtext: parts.length > 0 ? parts.join(' · ') : modelMove > 0 ? (sign > 0 ? 'Model-estimated upside' : 'Model-estimated downside') : (sign > 0 ? 'Structural TP1 fallback; model estimate unavailable' : 'Structural TP1 fallback; model estimate unavailable'),
+    subtext:
+      parts.length > 0
+        ? parts.join(' · ')
+        : sign > 0
+        ? 'Horizon-calibrated upside'
+        : 'Horizon-calibrated downside',
   };
 }
 

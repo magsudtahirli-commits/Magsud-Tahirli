@@ -75,17 +75,46 @@ function getNyParts(utcMs: number): {
   };
 }
 
+const TZ_OFFSET_DTF_CACHE = new Map<string, Intl.DateTimeFormat>();
+const ZONED_CA_DTF_CACHE = new Map<string, Intl.DateTimeFormat>();
+
+function getTzOffsetFormatter(timeZone: string): Intl.DateTimeFormat {
+  let dtf = TZ_OFFSET_DTF_CACHE.get(timeZone);
+  if (!dtf) {
+    dtf = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hour12: false,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    TZ_OFFSET_DTF_CACHE.set(timeZone, dtf);
+  }
+  return dtf;
+}
+
+function getZonedCaFormatter(timeZone: string): Intl.DateTimeFormat {
+  let dtf = ZONED_CA_DTF_CACHE.get(timeZone);
+  if (!dtf) {
+    dtf = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      hour12: false,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    ZONED_CA_DTF_CACHE.set(timeZone, dtf);
+  }
+  return dtf;
+}
+
 function tzOffsetMs(utcMs: number, timeZone: string): number {
-  const dtf = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hour12: false,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+  const dtf = getTzOffsetFormatter(timeZone);
   const p: Record<string, number> = {};
   for (const part of dtf.formatToParts(new Date(utcMs))) {
     if (part.type !== 'literal') p[part.type] = parseInt(part.value, 10);
@@ -120,15 +149,7 @@ export function zonedToEpochMs(date: string, time: string, timeZone: string): nu
 
 /** Epoch ms -> { date, time } wall-clock in a timezone. */
 export function epochMsToZoned(ms: number, timeZone: string): { date: string; time: string } {
-  const dtf = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    hour12: false,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  const dtf = getZonedCaFormatter(timeZone);
   const p: Record<string, string> = {};
   for (const part of dtf.formatToParts(new Date(ms))) p[part.type] = part.value;
   const hour = p.hour === '24' ? '00' : p.hour;

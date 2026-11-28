@@ -184,8 +184,8 @@ async function fetchYahooChartInternal(
           // Immediately fail over to the alternate Yahoo host if it is not cooled down
           const altCooldown = yahooHostCooldowns[(hostIdx + 1) % 2] - Date.now();
           if (altCooldown > 15) {
-            const jitter = Math.min(180, Math.max(0, deadline - Date.now() - 350));
-            if (jitter > 25) await sleepAbortable(jitter, externalSignal);
+            const jitter = Math.min(85, Math.max(0, deadline - Date.now() - 320));
+            if (jitter > 20) await sleepAbortable(jitter, externalSignal);
           }
           continue;
         }
@@ -660,18 +660,14 @@ export async function getMarketCandlesStrict(
     return shared && shared.length >= minBars ? shared : null;
   }
 
-  const preferAlphaVantage =
+  const allowAlphaVantageFallback =
     Boolean(options.useAlphaVantage) && Boolean(getAlphaVantageApiKey()) && options.asOfMs == null;
 
   const fetchPromise = (async (): Promise<OHLCV[] | null> => {
     let candles: OHLCV[] | null = null;
     let transient = false;
 
-    if (preferAlphaVantage && minBars <= 100) {
-      candles = await fetchAlphaVantageCandles(symbol, market, timeframe, minBars, externalSignal, timeoutMs);
-    }
-
-    if (!candles && !externalSignal?.aborted) {
+    if (!externalSignal?.aborted) {
       if (market === 'crypto' || symbol.includes('-USD')) {
         if (symbol.includes('-')) {
           const res = await fetchYahooChartInternal(
@@ -719,6 +715,10 @@ export async function getMarketCandlesStrict(
         candles = res.candles;
         transient = res.transient;
       }
+    }
+
+    if (!candles && allowAlphaVantageFallback && minBars <= 100 && !externalSignal?.aborted) {
+      candles = await fetchAlphaVantageCandles(symbol, market, timeframe, minBars, externalSignal, timeoutMs);
     }
 
     if (!candles || candles.length < minBars) {

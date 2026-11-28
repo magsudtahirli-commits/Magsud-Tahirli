@@ -77,44 +77,7 @@ function toMs(t: number): number {
   return t < 1e11 ? t * 1000 : t;
 }
 
-function simulateCausalWindow(
-  input: BacktestSeriesInput,
-  startIdx: number,
-  endIdx: number,
-  scoreThreshold: number,
-  tradeStyle: TradeStyle,
-  direction: 'long' | 'short',
-  market: MarketType,
-  cfg: SimConfig
-): {
-  trades: CompletedTrade[];
-  equity: number;
-  maxDrawdown: number;
-  sharpeRatio: number;
-} {
-  const {
-    candles,
-    emaFastSeries,
-    emaMidSeries,
-    emaSlowSeries,
-    rsiSeries,
-    atrSeries,
-    adxSeries,
-    diPlusSeries,
-    diMinusSeries,
-    macdLine,
-    signalLine,
-    obv,
-    obvEma,
-    vwapSeries,
-    supertrendBullSeries,
-  } = input;
-
-  const isSwing = tradeStyle === 'swing';
-  const roundTripCostPct = getRoundTripTransactionCostPct(market) / 100;
-  const sideFee = roundTripCostPct / 2;
-
-  // Precompute causal 10-bar Kaufman Efficiency Ratio in O(N)
+function buildKaufmanErArray(candles: OHLCV[], endIdx: number): Float64Array {
   const erLen = 10;
   const diffs = new Float64Array(endIdx + 1);
   let pathSum = 0;
@@ -131,6 +94,180 @@ function simulateCausalWindow(
       erArr[k] = Math.abs(candles[k].close - candles[k - erLen].close) / pathSum;
     }
   }
+  return erArr;
+}
+
+interface PreparedBacktestArrays {
+  len: number;
+  timesMs: Float64Array;
+  opens: Float64Array;
+  highs: Float64Array;
+  lows: Float64Array;
+  closes: Float64Array;
+  emaFast: Float64Array;
+  emaMid: Float64Array;
+  emaSlow: Float64Array;
+  rsi: Float64Array;
+  atr: Float64Array;
+  adx: Float64Array;
+  diPlus: Float64Array;
+  diMinus: Float64Array;
+  macd: Float64Array;
+  macdSig: Float64Array;
+  obv: Float64Array;
+  obvEma: Float64Array;
+  vwap: Float64Array;
+  stState: Int8Array; // -1 = undefined, 0 = false, 1 = true
+  erArr: Float64Array;
+}
+
+function prepareBacktestArrays(input: BacktestSeriesInput): PreparedBacktestArrays {
+  const candles = input.candles;
+  const n = candles.length;
+  const timesMs = new Float64Array(n);
+  const opens = new Float64Array(n);
+  const highs = new Float64Array(n);
+  const lows = new Float64Array(n);
+  const closes = new Float64Array(n);
+  const emaFast = new Float64Array(n);
+  const emaMid = new Float64Array(n);
+  const emaSlow = new Float64Array(n);
+  const rsi = new Float64Array(n);
+  const atr = new Float64Array(n);
+  const adx = new Float64Array(n);
+  const diPlus = new Float64Array(n);
+  const diMinus = new Float64Array(n);
+  const macd = new Float64Array(n);
+  const macdSig = new Float64Array(n);
+  const obv = new Float64Array(n);
+  const obvEma = new Float64Array(n);
+  const vwap = new Float64Array(n);
+  const stState = new Int8Array(n);
+
+  const {
+    emaFastSeries,
+    emaMidSeries,
+    emaSlowSeries,
+    rsiSeries,
+    atrSeries,
+    adxSeries,
+    diPlusSeries,
+    diMinusSeries,
+    macdLine,
+    signalLine,
+    obv: obvIn,
+    obvEma: obvEmaIn,
+    vwapSeries,
+    supertrendBullSeries,
+  } = input;
+
+  for (let i = 0; i < n; i++) {
+    const c = candles[i];
+    timesMs[i] = toMs(c.time);
+    opens[i] = c.open;
+    highs[i] = c.high;
+    lows[i] = c.low;
+    closes[i] = c.close;
+
+    const ef = emaFastSeries[i];
+    emaFast[i] = ef !== undefined ? ef : NaN;
+    const em = emaMidSeries[i];
+    emaMid[i] = em !== undefined ? em : NaN;
+    const es = emaSlowSeries[i];
+    emaSlow[i] = es !== undefined ? es : NaN;
+    const r = rsiSeries[i];
+    rsi[i] = r !== undefined ? r : NaN;
+    const a = atrSeries[i];
+    atr[i] = a !== undefined ? a : NaN;
+    const dx = adxSeries[i];
+    adx[i] = dx !== undefined ? dx : NaN;
+    const dp = diPlusSeries[i];
+    diPlus[i] = dp !== undefined ? dp : NaN;
+    const dm = diMinusSeries[i];
+    diMinus[i] = dm !== undefined ? dm : NaN;
+    const ml = macdLine[i];
+    macd[i] = ml !== undefined ? ml : NaN;
+    const sl = signalLine[i];
+    macdSig[i] = sl !== undefined ? sl : NaN;
+    obv[i] = obvIn[i];
+    const oe = obvEmaIn[i];
+    obvEma[i] = oe !== undefined ? oe : NaN;
+    const vw = vwapSeries ? vwapSeries[i] : undefined;
+    vwap[i] = vw !== undefined ? vw : NaN;
+    const st = supertrendBullSeries ? supertrendBullSeries[i] : undefined;
+    stState[i] = st === undefined ? -1 : st ? 1 : 0;
+  }
+
+  const erArr = buildKaufmanErArray(candles, n - 1);
+
+  return {
+    len: n,
+    timesMs,
+    opens,
+    highs,
+    lows,
+    closes,
+    emaFast,
+    emaMid,
+    emaSlow,
+    rsi,
+    atr,
+    adx,
+    diPlus,
+    diMinus,
+    macd,
+    macdSig,
+    obv,
+    obvEma,
+    vwap,
+    stState,
+    erArr,
+  };
+}
+
+function simulateCausalWindow(
+  prep: PreparedBacktestArrays,
+  startIdx: number,
+  endIdx: number,
+  scoreThreshold: number,
+  tradeStyle: TradeStyle,
+  direction: 'long' | 'short',
+  market: MarketType,
+  cfg: SimConfig,
+  precomputedRoundTripCostPct?: number
+): {
+  trades: CompletedTrade[];
+  equity: number;
+  maxDrawdown: number;
+  sharpeRatio: number;
+} {
+  const {
+    timesMs,
+    opens,
+    highs,
+    lows,
+    closes,
+    emaFast: emaFastArr,
+    emaMid: emaMidArr,
+    emaSlow: emaSlowArr,
+    rsi: rsiArr,
+    atr: atrArr,
+    adx: adxArr,
+    diPlus: diPlusArr,
+    diMinus: diMinusArr,
+    macd: macdArr,
+    macdSig: macdSigArr,
+    obv: obvArr,
+    obvEma: obvEmaArr,
+    vwap: vwapArr,
+    stState: stArr,
+    erArr,
+  } = prep;
+
+  const isSwing = tradeStyle === 'swing';
+  const isLong = direction === 'long';
+  const roundTripCostPct = precomputedRoundTripCostPct ?? getRoundTripTransactionCostPct(market) / 100;
+  const sideFee = roundTripCostPct / 2;
 
   let equity = 1.0;
   let peakEquity = 1.0;
@@ -149,30 +286,46 @@ function simulateCausalWindow(
   const reqScore = Math.max(1.5, scoreThreshold);
 
   for (let i = startIdx; i < endIdx; i++) {
-    const bar = candles[i];
-    const nextBar = candles[i + 1];
+    const barOpen = opens[i];
+    const barHigh = highs[i];
+    const barLow = lows[i];
+    const barClose = closes[i];
+    const nextOpen = opens[i + 1];
+    const nextHigh = highs[i + 1];
+    const nextLow = lows[i + 1];
+    const nextClose = closes[i + 1];
 
     // Evaluate entry signal strictly at bar `i` close -> fill at `nextBar.open` (bar `i + 1`)
     if (!inPos) {
-      const emaFast = emaFastSeries[i] ?? bar.close;
-      const emaMid = emaMidSeries[i] ?? emaFast;
-      const emaSlow = emaSlowSeries[i] ?? emaMid;
-      const rsi = rsiSeries[i] ?? 50;
-      const adx = adxSeries[i] ?? 20;
-      const diPlus = diPlusSeries[i] ?? 20;
-      const diMinus = diMinusSeries[i] ?? 20;
-      const macd = macdLine[i];
-      const macdSig = signalLine[i];
-      const hasVol = obv[i] !== 0 && obvEma[i] !== undefined;
-      const vwapVal = vwapSeries ? vwapSeries[i] : undefined;
-      const atr = atrSeries[i] ?? Math.max(bar.high - bar.low, bar.close * 0.015);
-      const safeAtr = atr > 0 ? atr : Math.max(bar.close * 0.015, 1e-6);
+      const efVal = emaFastArr[i];
+      const emaFast = efVal === efVal ? efVal : barClose;
+      const emVal = emaMidArr[i];
+      const emaMid = emVal === emVal ? emVal : emaFast;
+      const esVal = emaSlowArr[i];
+      const emaSlow = esVal === esVal ? esVal : emaMid;
+      const rVal = rsiArr[i];
+      const rsi = rVal === rVal ? rVal : 50;
+      const dxVal = adxArr[i];
+      const adx = dxVal === dxVal ? dxVal : 20;
+      const dpVal = diPlusArr[i];
+      const diPlus = dpVal === dpVal ? dpVal : 20;
+      const dmVal = diMinusArr[i];
+      const diMinus = dmVal === dmVal ? dmVal : 20;
+      const macd = macdArr[i];
+      const macdSig = macdSigArr[i];
+      const obvVal = obvArr[i];
+      const obvEmaVal = obvEmaArr[i];
+      const hasVol = obvVal !== 0 && obvEmaVal === obvEmaVal;
+      const vwapVal = vwapArr[i];
+      const aVal = atrArr[i];
+      const atr = aVal === aVal ? aVal : Math.max(barHigh - barLow, barClose * 0.015);
+      const safeAtr = atr > 0 ? atr : Math.max(barClose * 0.015, 1e-6);
       const er = erArr[i];
-      const extAtr = (bar.close - emaFast) / safeAtr;
+      const extAtr = (barClose - emaFast) / safeAtr;
 
       let barScore = 0;
-      if (emaFast > emaMid && bar.close > emaFast) barScore += 1.0;
-      else if (emaFast < emaMid && bar.close < emaFast) barScore -= 1.0;
+      if (emaFast > emaMid && barClose > emaFast) barScore += 1.0;
+      else if (emaFast < emaMid && barClose < emaFast) barScore -= 1.0;
       if (emaMid > emaSlow) barScore += 0.5;
       else if (emaMid < emaSlow) barScore -= 0.5;
 
@@ -181,61 +334,61 @@ function simulateCausalWindow(
         else if (diMinus > diPlus) barScore -= 1.0;
       }
 
-      if (macd !== undefined && macdSig !== undefined) {
+      if (macd === macd && macdSig === macdSig) {
         if (macd > macdSig) barScore += 1.0;
         else if (macd < macdSig) barScore -= 1.0;
       }
 
-      if (hasVol && obvEma[i] !== undefined) {
-        if (obv[i] > obvEma[i]!) barScore += 0.5;
-        else if (obv[i] < obvEma[i]!) barScore -= 0.5;
+      if (hasVol) {
+        if (obvVal > obvEmaVal) barScore += 0.5;
+        else if (obvVal < obvEmaVal) barScore -= 0.5;
       }
 
-      if (supertrendBullSeries && supertrendBullSeries[i] !== undefined) {
-        barScore += supertrendBullSeries[i] ? 0.5 : -0.5;
+      const st = stArr[i];
+      if (st !== -1) {
+        barScore += st === 1 ? 0.5 : -0.5;
       }
-      if (!isSwing && vwapVal !== undefined && vwapVal > 0) {
-        barScore += bar.close >= vwapVal ? 0.5 : -0.5;
+      if (!isSwing && vwapVal === vwapVal && vwapVal > 0) {
+        barScore += barClose >= vwapVal ? 0.5 : -0.5;
       }
 
-      const barRange = bar.high - bar.low;
+      const barRange = barHigh - barLow;
       const bullCandleOk =
-        bar.close >= bar.open * 0.996 ||
-        (barRange > 0 && (bar.close - bar.low) / barRange >= 0.38);
+        barClose >= barOpen * 0.996 ||
+        (barRange > 0 && (barClose - barLow) / barRange >= 0.38);
       const bearCandleOk =
-        bar.close <= bar.open * 1.004 ||
-        (barRange > 0 && (bar.high - bar.close) / barRange >= 0.38);
+        barClose <= barOpen * 1.004 ||
+        (barRange > 0 && (barHigh - barClose) / barRange >= 0.38);
 
-      const qualifies =
-        direction === 'long'
-          ? barScore >= reqScore &&
-            adx >= cfg.minAdx &&
-            diPlus > diMinus &&
-            bar.close > emaMid &&
-            (bar.close > emaSlow || barScore >= 3.5) &&
-            er >= cfg.minEr &&
-            extAtr <= 2.35 &&
-            bullCandleOk &&
-            rsi >= cfg.rsiLow &&
-            rsi <= cfg.rsiHigh
-          : barScore <= -reqScore &&
-            adx >= cfg.minAdx &&
-            diMinus > diPlus &&
-            bar.close < emaMid &&
-            (bar.close < emaSlow || barScore <= -3.5) &&
-            er >= cfg.minEr &&
-            extAtr >= -2.35 &&
-            bearCandleOk &&
-            rsi >= 100 - cfg.rsiHigh &&
-            rsi <= 100 - cfg.rsiLow;
+      const qualifies = isLong
+        ? barScore >= reqScore &&
+          adx >= cfg.minAdx &&
+          diPlus > diMinus &&
+          barClose > emaMid &&
+          (barClose > emaSlow || barScore >= 3.5) &&
+          er >= cfg.minEr &&
+          extAtr <= 2.35 &&
+          bullCandleOk &&
+          rsi >= cfg.rsiLow &&
+          rsi <= cfg.rsiHigh
+        : barScore <= -reqScore &&
+          adx >= cfg.minAdx &&
+          diMinus > diPlus &&
+          barClose < emaMid &&
+          (barClose < emaSlow || barScore <= -3.5) &&
+          er >= cfg.minEr &&
+          extAtr >= -2.35 &&
+          bearCandleOk &&
+          rsi >= 100 - cfg.rsiHigh &&
+          rsi <= 100 - cfg.rsiLow;
 
       if (qualifies) {
-        entryPrice = nextBar.open > 0 ? nextBar.open : nextBar.close;
+        entryPrice = nextOpen > 0 ? nextOpen : nextClose;
         entryBarIdx = i + 1;
         peakFavorable = entryPrice;
         entryRegime = adx >= 25 ? 'STRONG TREND' : 'DEVELOPING TREND';
 
-        if (direction === 'long') {
+        if (isLong) {
           stopLoss = Math.max(1e-6, entryPrice - cfg.slAtrMult * safeAtr);
           takeProfit = entryPrice + cfg.tpAtrMult * safeAtr;
           initialRisk = Math.max(entryPrice - stopLoss, entryPrice * 0.005);
@@ -248,25 +401,24 @@ function simulateCausalWindow(
 
         // Check entry bar (nextBar = i + 1) immediately for intrabar SL/TP hit (NO entry-bar immunity!)
         let exitPrice: number | null = null;
-        if (direction === 'long') {
-          if (nextBar.low <= stopLoss) exitPrice = Math.min(nextBar.open, stopLoss);
-          else if (nextBar.high >= takeProfit) exitPrice = Math.max(nextBar.open, takeProfit);
-          else peakFavorable = Math.max(peakFavorable, nextBar.high);
+        if (isLong) {
+          if (nextLow <= stopLoss) exitPrice = Math.min(nextOpen, stopLoss);
+          else if (nextHigh >= takeProfit) exitPrice = Math.max(nextOpen, takeProfit);
+          else peakFavorable = Math.max(peakFavorable, nextHigh);
         } else {
-          if (nextBar.high >= stopLoss) exitPrice = Math.max(nextBar.open, stopLoss);
-          else if (nextBar.low <= takeProfit) exitPrice = Math.min(nextBar.open, takeProfit);
-          else peakFavorable = Math.min(peakFavorable, nextBar.low);
+          if (nextHigh >= stopLoss) exitPrice = Math.max(nextOpen, stopLoss);
+          else if (nextLow <= takeProfit) exitPrice = Math.min(nextOpen, takeProfit);
+          else peakFavorable = Math.min(peakFavorable, nextLow);
         }
 
         if (exitPrice !== null && entryPrice > 0) {
-          const netRet =
-            direction === 'long'
-              ? (exitPrice * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
-              : (entryPrice * (1 - sideFee) - exitPrice * (1 + sideFee)) / (entryPrice * (1 + sideFee));
+          const netRet = isLong
+            ? (exitPrice * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
+            : (entryPrice * (1 - sideFee) - exitPrice * (1 + sideFee)) / (entryPrice * (1 + sideFee));
           equity *= 1 + netRet;
           const realizedR =
             initialRisk > 0
-              ? (direction === 'long' ? exitPrice - entryPrice : entryPrice - exitPrice) / initialRisk
+              ? (isLong ? exitPrice - entryPrice : entryPrice - exitPrice) / initialRisk
               : 0;
           trades.push({ netRet, realizedR, regime: entryRegime });
           inPos = false;
@@ -274,13 +426,16 @@ function simulateCausalWindow(
       }
     } else {
       // Position held from earlier bar; tighten causal stops using closed bar `i`, then check `nextBar` (SL before TP)
-      const emaMid = emaMidSeries[i] ?? bar.close;
-      const rsi = rsiSeries[i] ?? 50;
-      const curAtr = atrSeries[i] ?? Math.max(bar.high - bar.low, bar.close * 0.015);
+      const emVal = emaMidArr[i];
+      const emaMid = emVal === emVal ? emVal : barClose;
+      const rVal = rsiArr[i];
+      const rsi = rVal === rVal ? rVal : 50;
+      const aVal = atrArr[i];
+      const curAtr = aVal === aVal ? aVal : Math.max(barHigh - barLow, barClose * 0.015);
       const heldBars = i + 1 - entryBarIdx;
 
-      if (direction === 'long') {
-        peakFavorable = Math.max(peakFavorable, bar.high);
+      if (isLong) {
+        peakFavorable = Math.max(peakFavorable, barHigh);
         const mfe = peakFavorable - entryPrice;
         if (mfe >= 1.0 * initialRisk) {
           stopLoss = Math.max(stopLoss, entryPrice * (1 + roundTripCostPct * 1.15));
@@ -291,7 +446,7 @@ function simulateCausalWindow(
           stopLoss = Math.max(stopLoss, chandelier);
         }
       } else {
-        peakFavorable = Math.min(peakFavorable, bar.low);
+        peakFavorable = Math.min(peakFavorable, barLow);
         const mfe = entryPrice - peakFavorable;
         if (mfe >= 1.0 * initialRisk) {
           stopLoss = Math.min(stopLoss, Math.max(1e-6, entryPrice * (1 - roundTripCostPct * 1.15)));
@@ -304,41 +459,40 @@ function simulateCausalWindow(
       }
 
       let exitPrice: number | null = null;
-      if (direction === 'long') {
-        if (nextBar.low <= stopLoss) {
-          exitPrice = Math.min(nextBar.open, stopLoss);
-        } else if (nextBar.high >= takeProfit) {
-          exitPrice = Math.max(nextBar.open, takeProfit);
-        } else if (bar.close < emaMid && rsi < 42) {
-          exitPrice = nextBar.close;
+      if (isLong) {
+        if (nextLow <= stopLoss) {
+          exitPrice = Math.min(nextOpen, stopLoss);
+        } else if (nextHigh >= takeProfit) {
+          exitPrice = Math.max(nextOpen, takeProfit);
+        } else if (barClose < emaMid && rsi < 42) {
+          exitPrice = nextClose;
         } else if (heldBars >= cfg.maxHoldBars) {
-          exitPrice = nextBar.close;
+          exitPrice = nextClose;
         } else {
-          peakFavorable = Math.max(peakFavorable, nextBar.high);
+          peakFavorable = Math.max(peakFavorable, nextHigh);
         }
       } else {
-        if (nextBar.high >= stopLoss) {
-          exitPrice = Math.max(nextBar.open, stopLoss);
-        } else if (nextBar.low <= takeProfit) {
-          exitPrice = Math.min(nextBar.open, takeProfit);
-        } else if (bar.close > emaMid && rsi > 58) {
-          exitPrice = nextBar.close;
+        if (nextHigh >= stopLoss) {
+          exitPrice = Math.max(nextOpen, stopLoss);
+        } else if (nextLow <= takeProfit) {
+          exitPrice = Math.min(nextOpen, takeProfit);
+        } else if (barClose > emaMid && rsi > 58) {
+          exitPrice = nextClose;
         } else if (heldBars >= cfg.maxHoldBars) {
-          exitPrice = nextBar.close;
+          exitPrice = nextClose;
         } else {
-          peakFavorable = Math.min(peakFavorable, nextBar.low);
+          peakFavorable = Math.min(peakFavorable, nextLow);
         }
       }
 
       if (exitPrice !== null && entryPrice > 0) {
-        const netRet =
-          direction === 'long'
-            ? (exitPrice * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
-            : (entryPrice * (1 - sideFee) - exitPrice * (1 + sideFee)) / (entryPrice * (1 + sideFee));
+        const netRet = isLong
+          ? (exitPrice * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
+          : (entryPrice * (1 - sideFee) - exitPrice * (1 + sideFee)) / (entryPrice * (1 + sideFee));
         equity *= 1 + netRet;
         const realizedR =
           initialRisk > 0
-            ? (direction === 'long' ? exitPrice - entryPrice : entryPrice - exitPrice) / initialRisk
+            ? (isLong ? exitPrice - entryPrice : entryPrice - exitPrice) / initialRisk
             : 0;
         trades.push({ netRet, realizedR, regime: entryRegime });
         inPos = false;
@@ -352,26 +506,23 @@ function simulateCausalWindow(
 
   // Mark-to-market open trade cleanly at final bar `endIdx` close
   if (inPos && entryPrice > 0) {
-    const finalClose = candles[endIdx].close;
-    const netRet =
-      direction === 'long'
-        ? (finalClose * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
-        : (entryPrice * (1 - sideFee) - finalClose * (1 + sideFee)) / (entryPrice * (1 + sideFee));
+    const finalClose = closes[endIdx];
+    const netRet = isLong
+      ? (finalClose * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
+      : (entryPrice * (1 - sideFee) - finalClose * (1 + sideFee)) / (entryPrice * (1 + sideFee));
     equity *= 1 + netRet;
     const realizedR =
       initialRisk > 0
-        ? (direction === 'long' ? finalClose - entryPrice : entryPrice - finalClose) / initialRisk
+        ? (isLong ? finalClose - entryPrice : entryPrice - finalClose) / initialRisk
         : 0;
     trades.push({ netRet, realizedR, regime: entryRegime });
   }
 
-  // Annualised from real elapsed time and observed trade frequency. (The previous
-  // sqrt(min(52, trades*4)) factor grew with trade count alone, rewarding trading more often.)
   let sharpeRatio = 0;
   if (trades.length >= 2) {
     const { mean, std } = summarizeTradeReturns(trades);
     if (std > 1e-8) {
-      const spanMs = toMs(candles[endIdx].time) - toMs(candles[startIdx].time);
+      const spanMs = timesMs[endIdx] - timesMs[startIdx];
       const years = spanMs > 0 ? spanMs / (365.25 * 24 * 3600 * 1000) : 0;
       const tradesPerYear = years > 0 ? trades.length / years : trades.length;
       const annualFactor = Math.sqrt(Math.max(1, Math.min(252, tradesPerYear)));
@@ -422,6 +573,8 @@ export function runInstitutionalBacktest(
   const startIdx = Math.min(Math.max(30, Math.floor(n * 0.2)), n - 15);
   const endIdx = n - 1;
   const isSwing = tradeStyle === 'swing';
+  const roundTripCostPct = getRoundTripTransactionCostPct(market) / 100;
+  const prep = prepareBacktestArrays(input);
 
   // Baseline realistic 2:1 structural ATR exits (never inverted 7.5:0.4!)
   const baselineCfg: SimConfig = {
@@ -446,13 +599,20 @@ export function runInstitutionalBacktest(
       { ...baselineCfg, minAdx: 22, rsiLow: 45, rsiHigh: 70, minEr: 0.22 },
     ];
 
-    // Pick best on causal in-sample [startIdx..splitIdx].
-    // Ranked by the t-statistic of per-trade returns (edge relative to its noise) rather than
-    // Sharpe + compounded equity, which let one lucky trade win the ranking.
     let bestInSampleCfg = baselineCfg;
     let bestInSampleScore = -Infinity;
     for (const c of candidates) {
-      const res = simulateCausalWindow(input, startIdx, splitIdx, scoreThreshold, tradeStyle, direction, market, c);
+      const res = simulateCausalWindow(
+        prep,
+        startIdx,
+        splitIdx,
+        scoreThreshold,
+        tradeStyle,
+        direction,
+        market,
+        c,
+        roundTripCostPct
+      );
       const score =
         res.trades.length >= MIN_OPT_TRADES_IN_SAMPLE ? summarizeTradeReturns(res.trades).tStat : -99;
       if (score > bestInSampleScore) {
@@ -461,10 +621,28 @@ export function runInstitutionalBacktest(
       }
     }
 
-    // Validate on unseen OOS window [splitIdx..endIdx]; keep baseline unless the candidate is
-    // better on every OOS measure AND has enough OOS trades for the comparison to mean something.
-    const baseOos = simulateCausalWindow(input, splitIdx, endIdx, scoreThreshold, tradeStyle, direction, market, baselineCfg);
-    const candOos = simulateCausalWindow(input, splitIdx, endIdx, scoreThreshold, tradeStyle, direction, market, bestInSampleCfg);
+    const baseOos = simulateCausalWindow(
+      prep,
+      splitIdx,
+      endIdx,
+      scoreThreshold,
+      tradeStyle,
+      direction,
+      market,
+      baselineCfg,
+      roundTripCostPct
+    );
+    const candOos = simulateCausalWindow(
+      prep,
+      splitIdx,
+      endIdx,
+      scoreThreshold,
+      tradeStyle,
+      direction,
+      market,
+      bestInSampleCfg,
+      roundTripCostPct
+    );
     const baseOosMean = summarizeTradeReturns(baseOos.trades).mean;
     const candOosMean = summarizeTradeReturns(candOos.trades).mean;
 
@@ -486,7 +664,17 @@ export function runInstitutionalBacktest(
     };
   }
 
-  const finalSim = simulateCausalWindow(input, startIdx, endIdx, scoreThreshold, tradeStyle, direction, market, activeCfg);
+  const finalSim = simulateCausalWindow(
+    prep,
+    startIdx,
+    endIdx,
+    scoreThreshold,
+    tradeStyle,
+    direction,
+    market,
+    activeCfg,
+    roundTripCostPct
+  );
   const trades = finalSim.trades;
   const tradesCount = trades.length;
 

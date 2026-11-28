@@ -180,6 +180,13 @@ function parseScreenerBody(body: any): ScreenerFilterOptions {
         : 0,
     precisionMode,
     targetProfitPct: Math.max(0, Number(body?.targetProfitPct ?? 0) || 0),
+    maxRiskPct:
+      body?.maxRiskPct !== undefined &&
+      body?.maxRiskPct !== null &&
+      body?.maxRiskPct !== '' &&
+      isFinite(Number(body.maxRiskPct))
+        ? Math.max(0, Number(body.maxRiskPct))
+        : 0,
     volatilityRatings,
     minVolatility,
     maxVolatility,
@@ -281,7 +288,8 @@ async function startServer() {
       market = 'forex';
     }
 
-    const cacheKey = `${symbol}:${market}:${timeframe}:${tradeStyle}:${asOfMs ?? 'live'}:${asOfTimezone ?? ''}`;
+    const holdDaysKey = resolved ? resolved.holdDays : timeframe;
+    const cacheKey = `${symbol}:${market}:${timeframe}:${tradeStyle}:h${holdDaysKey}:${asOfMs ?? 'live'}:${asOfTimezone ?? ''}`;
     const cached = analysisCache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < ANALYSIS_CACHE_TTL_MS) {
       return cached.evaluation as EvaluationResult;
@@ -328,7 +336,10 @@ async function startServer() {
       tradeStyle,
       evalMtfBundle,
       asOfMs ?? undefined,
-      market === 'stocks' && benchmarkContext ? { benchmarkContext } : undefined
+      {
+        ...(market === 'stocks' && benchmarkContext ? { benchmarkContext } : {}),
+        ...(resolved ? { holdDays: resolved.holdDays } : {}),
+      }
     );
     if (!evaluation) {
       return null;

@@ -284,6 +284,7 @@ export async function runMarketScreener(
     precisionMode = 'standard',
     minWinRate = precisionMode === 'sniper' ? DEFAULT_MIN_WIN_RATE : 0,
     targetProfitPct = 0,
+    maxRiskPct = 0,
     volatilityRatings,
     minVolatility,
     maxVolatility,
@@ -443,9 +444,13 @@ export async function runMarketScreener(
           minAbsScore,
           precisionMode,
           targetProfitPct,
+          maxRiskPct,
         },
         asOfMs ?? undefined,
-        market === 'stocks' ? { benchmarkContext } : undefined
+        {
+          ...(market === 'stocks' ? { benchmarkContext } : {}),
+          holdDays,
+        }
       );
       if (!ev) return { row: null, wasSync };
 
@@ -460,6 +465,7 @@ export async function runMarketScreener(
           minAbsScore,
           precisionMode,
           targetProfitPct,
+          maxRiskPct,
         })
       ) {
         return { row: null, wasSync };

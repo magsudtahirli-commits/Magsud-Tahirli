@@ -625,6 +625,7 @@ export interface ScreenerFilterOptions {
   minWinRate?: number; // minimum historical backtest win rate %
   precisionMode?: PrecisionMode; // 'standard' | 'sniper' (strict positive-edge confluence gate)
   targetProfitPct?: number; // minimum expected % move to TP1
+  maxRiskPct?: number; // maximum allowed stop-loss risk %
   volatilityRatings?: number[]; // multi-select 1-10 volatility ratings
   minVolatility?: number; // 1-10 volatility rating lower bound
   maxVolatility?: number; // 1-10 volatility rating upper bound

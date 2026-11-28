@@ -92,13 +92,40 @@ export interface FalseSignalContext {
   tradeStyle: TradeStyle;
   riskReward: number | null;
   tpPct: number | null;
-  expectedMovePct: number;
+  expectedMovePct: number; // expected net return after round-trip costs
   trendFeature: number;
   momentumFeature: number;
   volumeFeature: number;
   setupType?: SetupType;
   revBullHits?: number;
   revBearHits?: number;
+}
+
+/**
+ * Standard Screener and single-ticker Analysis preserve directional rule setups
+ * with explicit warning flags for non-critical edge/R:R/volume warnings, while
+ * hard-blocking corrupt data, failed breakouts, falling-knife traps, extreme
+ * parabolic overextension, and severe contradictions. Sniper mode enforces the
+ * complete false-signal report.
+ */
+export function hasCriticalFalseSignalRejection(
+  report: Pick<FalseSignalReport, 'rejectionReasons'> | null | undefined
+): boolean {
+  if (!report) return false;
+  const criticalReasons = [
+    /^Unreliable market data\b/i,
+    /^Invalid OHLC candle data$/i,
+    /^Invalid trend, momentum, or volume feature$/i,
+    /^Invalid ATR calculation$/i,
+    /^Invalid risk\/reward calculation$/i,
+    /^Strong (?:bearish|bullish) momentum contradicts/i,
+    /^Failed bullish breakout:/i,
+    /^Failed bearish breakdown:/i,
+    /^Falling knife:/i,
+    /^Overextended (?:BUY|SELL)\b/i,
+    /^Extreme volatility dislocation\b/i,
+  ];
+  return report.rejectionReasons.some((reason) => criticalReasons.some((pattern) => pattern.test(reason)));
 }
 
 export function evaluateFalseSignalFilter(
@@ -151,9 +178,10 @@ export function evaluateFalseSignalFilter(
     ? expectedMovePct
     : 0;
 
-  const netEdgePct = round(
-    validExpectedMove - estimatedRoundTripCostPct
-  );
+  // expectedMovePct is a net forecast from the ML layer: round-trip costs have
+  // already been deducted there. Subtracting costs again here understated edge
+  // and could reject otherwise viable setups for the wrong reason.
+  const netEdgePct = round(validExpectedMove);
 
   const reject = (reason: string, penalty = 0) => {
     if (!rejectionReasons.includes(reason)) {
@@ -520,7 +548,7 @@ export function evaluateFalseSignalFilter(
       );
     } else if (unconfirmedCounterReversal) {
       reject(
-        `Unconfirmed countertrend BUY reversal (${revBullHits}/4 confirmations)`,
+        `Unconfirmed counter-trend BUY reversal (${revBullHits}/4 confirmations)`,
         22
       );
     } else if (distEma200Atr > 4.6 && rsi > 72) {
@@ -591,7 +619,7 @@ export function evaluateFalseSignalFilter(
       entryTimingLabel = 'EXTENDED / LATE';
     } else if (unconfirmedBearReversal) {
       reject(
-        `Unconfirmed countertrend SELL reversal (${revBearHits}/4 confirmations)`,
+        `Unconfirmed counter-trend SELL reversal (${revBearHits}/4 confirmations)`,
         22
       );
     } else if (distEma200Atr < -4.2 && rsi < 28) {
@@ -809,8 +837,6 @@ export function evaluateFalseSignalFilter(
 
   if (validExpectedMove <= 0) {
     reject('Expected price movement is zero or negative', 25);
-  } else if (netEdgePct <= 0) {
-    reject('Expected movement does not cover transaction costs', 25);
   } else if (
     validExpectedMove <= estimatedRoundTripCostPct * 2.2
   ) {
@@ -818,8 +844,6 @@ export function evaluateFalseSignalFilter(
       `Insufficient expected edge (${validExpectedMove.toFixed(3)}% vs ${(estimatedRoundTripCostPct * 2.2).toFixed(3)}% required after cost buffer)`,
       25
     );
-  } else if (netEdgePct < estimatedRoundTripCostPct) {
-    caution('Net edge is small compared with transaction costs', 8);
   }
 
   // --------------------------------------------------
@@ -828,3 +852,4 @@ export function evaluateFalseSignalFilter(
 
   return finish();
 }
+

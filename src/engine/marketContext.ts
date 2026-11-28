@@ -77,6 +77,163 @@ function isSeriesDaily(candles: OHLCV[]): boolean {
   return sumDiff / sampleCount >= 18 * 3600 * 1000;
 }
 
+interface PreparedBenchmarkSeries {
+  len: number;
+  checksum: number;
+  isDaily: boolean;
+  timesMs: Float64Array;
+  closes: Float64Array;
+  validCountArr: Int32Array;
+  ema200Arr: Float64Array;
+  ema50Arr: Float64Array;
+  ema50PrevArr: Float64Array;
+  avg20Arr: Float64Array;
+}
+
+const preparedBenchmarkCache = new WeakMap<OHLCV[], PreparedBenchmarkSeries>();
+
+function computeCandlesSignature(candles: OHLCV[]): { checksum: number; isDaily: boolean } {
+  const n = candles.length;
+  let checksum = n * 1315423911;
+  for (let i = 0; i < n; i++) {
+    const c = candles[i];
+    checksum += (c.close || 0) * (i + 1) + (c.time || 0) * 0.0001;
+  }
+  return { checksum, isDaily: isSeriesDaily(candles) };
+}
+
+function getPreparedBenchmark(candles: OHLCV[]): PreparedBenchmarkSeries {
+  const n = candles.length;
+  const { checksum, isDaily } = computeCandlesSignature(candles);
+  const existing = preparedBenchmarkCache.get(candles);
+  if (existing && existing.len === n && existing.checksum === checksum) {
+    return existing;
+  }
+
+  const timesMs = new Float64Array(n);
+  const closes = new Float64Array(n);
+  const validCountArr = new Int32Array(n);
+  const ema200Arr = new Float64Array(n);
+  const ema50Arr = new Float64Array(n);
+  const ema50PrevArr = new Float64Array(n);
+  const avg20Arr = new Float64Array(n);
+  ema200Arr.fill(NaN);
+  ema50Arr.fill(NaN);
+  ema50PrevArr.fill(NaN);
+  avg20Arr.fill(NaN);
+
+  let validCount = 0;
+  let sum200 = 0;
+  let ema200 = 0;
+  let sum50 = 0;
+  let ema50 = 0;
+  let ema50Prev = 0;
+  const a200 = 2 / 201;
+  const oneMinusA200 = 1 - a200;
+  const a50 = 2 / 51;
+  const oneMinusA50 = 1 - a50;
+
+  let lastValidClose = 0;
+  for (let i = 0; i < n; i++) {
+    const c = candles[i].close;
+    timesMs[i] = toMs(candles[i].time);
+    closes[i] = c;
+
+    if (Number.isFinite(c) && c > 0) {
+      lastValidClose = c;
+      if (validCount < 200) {
+        sum200 += c;
+        if (validCount === 199) ema200 = sum200 / 200;
+      } else {
+        ema200 = a200 * c + oneMinusA200 * ema200;
+      }
+      if (validCount < 50) {
+        sum50 += c;
+        if (validCount === 49) {
+          ema50 = sum50 / 50;
+          ema50Prev = ema50;
+        }
+      } else {
+        ema50Prev = ema50;
+        ema50 = a50 * c + oneMinusA50 * ema50;
+      }
+      validCount++;
+    }
+
+    validCountArr[i] = validCount;
+    if (validCount >= 200) ema200Arr[i] = ema200;
+    if (validCount >= 50) ema50Arr[i] = ema50;
+    if (validCount > 50) ema50PrevArr[i] = ema50Prev;
+
+    if (i >= 19 && Number.isFinite(c) && c > 0) {
+      let sum20 = 0;
+      let cnt20 = 0;
+      for (let k = i - 19; k <= i; k++) {
+        const vc = candles[k].close;
+        if (Number.isFinite(vc) && vc > 0) {
+          sum20 += vc;
+          cnt20++;
+        }
+      }
+      if (cnt20 === 20) {
+        avg20Arr[i] = sum20 / 20;
+      }
+    }
+    void lastValidClose;
+  }
+
+  const prepared: PreparedBenchmarkSeries = {
+    len: n,
+    checksum,
+    isDaily,
+    timesMs,
+    closes,
+    validCountArr,
+    ema200Arr,
+    ema50Arr,
+    ema50PrevArr,
+    avg20Arr,
+  };
+  preparedBenchmarkCache.set(candles, prepared);
+  return prepared;
+}
+
+function findAlignedIdxFromTimes(
+  timesMs: Float64Array,
+  stockBarTimeMs: number,
+  stockTimeframe: Timeframe,
+  benchmarkIsDaily: boolean = true
+): number {
+  const m = timesMs.length;
+  if (m === 0) return -1;
+
+  const targetCloseMs =
+    stockTimeframe === '1d' || !benchmarkIsDaily
+      ? stockBarTimeMs
+      : getCandleCloseMs(stockBarTimeMs, stockTimeframe, 'stocks');
+
+  let lo = 0;
+  let hi = m - 1;
+  let ans = -1;
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const bTime = timesMs[mid];
+    const bCheckTime =
+      stockTimeframe === '1d' || !benchmarkIsDaily
+        ? bTime
+        : Math.max(bTime, getCandleCloseMs(bTime, '1d', 'stocks'));
+
+    if (bTime <= stockBarTimeMs && bCheckTime <= targetCloseMs) {
+      ans = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return ans;
+}
+
 /**
  * Strictly causal timestamp alignment: finds the latest bar in `benchmarkCandles`
  * whose bar time (and close time when matching daily SPY against intraday stock bars)
@@ -143,7 +300,10 @@ export function computeRelativeStrengthAt(
     return { normalized: 0 };
   }
 
-  const spyDaily = isSeriesDaily(spyCandles);
+  const spyPrep = getPreparedBenchmark(spyCandles);
+  const spyDaily = spyPrep.isDaily;
+  const spyTimes = spyPrep.timesMs;
+  const spyCloses = spyPrep.closes;
   const barsPerDay = barsPerDayFor(timeframe);
   const lookbackBars = Math.max(1, Math.round(lookbackDays * barsPerDay));
   const ratioBars = Math.max(10, Math.round(ratioHighLookback * barsPerDay));
@@ -156,8 +316,8 @@ export function computeRelativeStrengthAt(
   const prevStockIdx = i - lookbackBars;
   const prevStockTime = toMs(stockCandles[prevStockIdx].time);
 
-  const curSpyIdx = findAlignedBenchmarkIdx(spyCandles, curStockTime, timeframe, spyDaily);
-  const prevSpyIdx = findAlignedBenchmarkIdx(spyCandles, prevStockTime, timeframe, spyDaily);
+  const curSpyIdx = findAlignedIdxFromTimes(spyTimes, curStockTime, timeframe, spyDaily);
+  const prevSpyIdx = findAlignedIdxFromTimes(spyTimes, prevStockTime, timeframe, spyDaily);
 
   if (curSpyIdx < 0 || prevSpyIdx < 0 || prevSpyIdx >= curSpyIdx) {
     return { normalized: 0 };
@@ -165,8 +325,8 @@ export function computeRelativeStrengthAt(
 
   const curStockClose = stockCandles[i].close;
   const prevStockClose = stockCandles[prevStockIdx].close;
-  const curSpyClose = spyCandles[curSpyIdx].close;
-  const prevSpyClose = spyCandles[prevSpyIdx].close;
+  const curSpyClose = spyCloses[curSpyIdx];
+  const prevSpyClose = spyCloses[prevSpyIdx];
 
   if (
     !(curStockClose > 0) ||
@@ -187,10 +347,31 @@ export function computeRelativeStrengthAt(
     let maxRatio = -Infinity;
     let validCount = 0;
     const step = ratioBars > 150 ? Math.max(1, Math.floor(barsPerDay)) : 1;
+    let sIdx = -1;
     for (let k = startK; k <= i; k += step) {
-      const sIdx = findAlignedBenchmarkIdx(spyCandles, toMs(stockCandles[k].time), timeframe, spyDaily);
-      if (sIdx >= 0 && spyCandles[sIdx].close > 0 && stockCandles[k].close > 0) {
-        const ratio = stockCandles[k].close / spyCandles[sIdx].close;
+      const sBarMs = toMs(stockCandles[k].time);
+      if (sIdx < 0) {
+        sIdx = findAlignedIdxFromTimes(spyTimes, sBarMs, timeframe, spyDaily);
+      } else {
+        const targetCloseMs =
+          timeframe === '1d' || !spyDaily
+            ? sBarMs
+            : getCandleCloseMs(sBarMs, timeframe, 'stocks');
+        while (sIdx + 1 < spyTimes.length) {
+          const nextTime = spyTimes[sIdx + 1];
+          const nextCheck =
+            timeframe === '1d' || !spyDaily
+              ? nextTime
+              : Math.max(nextTime, getCandleCloseMs(nextTime, '1d', 'stocks'));
+          if (nextTime <= sBarMs && nextCheck <= targetCloseMs) {
+            sIdx++;
+          } else {
+            break;
+          }
+        }
+      }
+      if (sIdx >= 0 && spyCloses[sIdx] > 0 && stockCandles[k].close > 0) {
+        const ratio = stockCandles[k].close / spyCloses[sIdx];
         if (ratio > maxRatio) maxRatio = ratio;
         validCount++;
       }
@@ -212,22 +393,7 @@ export function computeRelativeStrengthAt(
   };
 }
 
-function computeCausalEmaLastTwo(values: number[], length: number): { current?: number; prev?: number } {
-  if (values.length < length || length <= 0) return {};
-  const alpha = 2 / (length + 1);
-  let sum = 0;
-  for (let i = 0; i < length; i++) sum += values[i];
-  let ema = sum / length;
-  let prev = ema;
-  for (let i = length; i < values.length; i++) {
-    prev = ema;
-    ema = alpha * values[i] + (1 - alpha) * ema;
-  }
-  return {
-    current: ema,
-    prev: values.length > length ? prev : undefined,
-  };
-}
+const marketContextCache = new WeakMap<OHLCV[], Map<string, MarketContext | undefined>>();
 
 /**
  * Strictly causal Broad Market Regime Gate using SPY (200 EMA + 50 EMA slope) and optional ^VIX (> 20d avg).
@@ -242,52 +408,66 @@ export function computeMarketContextAt(
     return undefined;
   }
 
+  const spyPrep = getPreparedBenchmark(spyCandles);
+  const vixPrep = vixCandles && vixCandles.length > 0 ? getPreparedBenchmark(vixCandles) : null;
   const normalizedBarMs = toMs(barTimeMs);
-  const spyEndIdx = findAlignedBenchmarkIdx(spyCandles, normalizedBarMs, '1d', true);
-  if (spyEndIdx < 0) return undefined;
+  const cacheKey = `${spyPrep.len}:${spyPrep.checksum}:${vixPrep ? vixPrep.len : 0}:${vixPrep ? vixPrep.checksum : 0}:${normalizedBarMs}`;
 
-  const spyCloses: number[] = [];
-  for (let i = 0; i <= spyEndIdx; i++) {
-    const c = spyCandles[i].close;
-    if (Number.isFinite(c) && c > 0) spyCloses.push(c);
+  let spyCache = marketContextCache.get(spyCandles);
+  if (spyCache && spyCache.has(cacheKey)) {
+    return spyCache.get(cacheKey);
   }
-  if (spyCloses.length === 0) return undefined;
 
-  const spyClose = spyCloses[spyCloses.length - 1];
-  const ema200Res = computeCausalEmaLastTwo(spyCloses, 200);
-  const ema50Res = computeCausalEmaLastTwo(spyCloses, 50);
+  const storeResult = (val: MarketContext | undefined): MarketContext | undefined => {
+    if (!spyCache) {
+      spyCache = new Map();
+      marketContextCache.set(spyCandles, spyCache);
+    } else if (spyCache.size >= 256) {
+      const oldest = spyCache.keys().next().value;
+      if (oldest !== undefined) spyCache.delete(oldest);
+    }
+    spyCache.set(cacheKey, val);
+    return val;
+  };
 
-  const spyAboveEma200: boolean | null =
-    ema200Res.current !== undefined ? spyClose > ema200Res.current : null;
+  const spyEndIdx = findAlignedIdxFromTimes(spyPrep.timesMs, normalizedBarMs, '1d', true);
+  if (spyEndIdx < 0 || spyPrep.validCountArr[spyEndIdx] === 0) return storeResult(undefined);
+
+  let spyClose = spyPrep.closes[spyEndIdx];
+  if (!Number.isFinite(spyClose) || spyClose <= 0) {
+    for (let k = spyEndIdx - 1; k >= 0; k--) {
+      if (Number.isFinite(spyPrep.closes[k]) && spyPrep.closes[k] > 0) {
+        spyClose = spyPrep.closes[k];
+        break;
+      }
+    }
+  }
+  if (!Number.isFinite(spyClose) || spyClose <= 0) return storeResult(undefined);
+
+  const ema200Val = spyPrep.ema200Arr[spyEndIdx];
+  const ema50Val = spyPrep.ema50Arr[spyEndIdx];
+  const ema50PrevVal = spyPrep.ema50PrevArr[spyEndIdx];
+
+  const spyAboveEma200: boolean | null = Number.isFinite(ema200Val) ? spyClose > ema200Val : null;
   const spyEma50Rising: boolean | null =
-    ema50Res.current !== undefined && ema50Res.prev !== undefined
-      ? ema50Res.current > ema50Res.prev
-      : null;
+    Number.isFinite(ema50Val) && Number.isFinite(ema50PrevVal) ? ema50Val > ema50PrevVal : null;
 
   if (spyAboveEma200 === null && spyEma50Rising === null) {
-    return undefined;
+    return storeResult(undefined);
   }
 
   let vixAboveAvg20: boolean | null = null;
   let vixClose: number | undefined;
   let vixAvg20: number | undefined;
 
-  if (vixCandles && vixCandles.length > 0) {
-    const vixEndIdx = findAlignedBenchmarkIdx(vixCandles, normalizedBarMs, '1d', true);
+  if (vixPrep) {
+    const vixEndIdx = findAlignedIdxFromTimes(vixPrep.timesMs, normalizedBarMs, '1d', true);
     if (vixEndIdx >= 19) {
-      let sum = 0;
-      let count = 0;
-      for (let k = vixEndIdx - 19; k <= vixEndIdx; k++) {
-        const vc = vixCandles[k].close;
-        if (Number.isFinite(vc) && vc > 0) {
-          sum += vc;
-          count++;
-        }
-      }
-      const lastVix = vixCandles[vixEndIdx].close;
-      if (count === 20 && Number.isFinite(lastVix) && lastVix > 0) {
+      const avg = vixPrep.avg20Arr[vixEndIdx];
+      const lastVix = vixPrep.closes[vixEndIdx];
+      if (Number.isFinite(avg) && Number.isFinite(lastVix) && lastVix > 0) {
         vixClose = lastVix;
-        vixAvg20 = sum / 20;
+        vixAvg20 = avg;
         vixAboveAvg20 = vixClose > vixAvg20;
       }
     }
@@ -304,18 +484,18 @@ export function computeMarketContextAt(
     regime = 'RISK_OFF';
   }
 
-  return {
+  return storeResult({
     regime,
     spyAboveEma200,
     spyEma50Rising,
     vixAboveAvg20,
     spyClose: Number(spyClose.toFixed(2)),
-    spyEma200: ema200Res.current !== undefined ? Number(ema200Res.current.toFixed(2)) : undefined,
-    spyEma50: ema50Res.current !== undefined ? Number(ema50Res.current.toFixed(2)) : undefined,
+    spyEma200: Number.isFinite(ema200Val) ? Number(ema200Val.toFixed(2)) : undefined,
+    spyEma50: Number.isFinite(ema50Val) ? Number(ema50Val.toFixed(2)) : undefined,
     vixClose: vixClose !== undefined ? Number(vixClose.toFixed(2)) : undefined,
     vixAvg20: vixAvg20 !== undefined ? Number(vixAvg20.toFixed(2)) : undefined,
     asOfTime: normalizedBarMs,
-  };
+  });
 }
 
 /**

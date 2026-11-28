@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   isHtmlContentType,
   looksLikeHtmlPayload,
+  parseStreamingDeskSummary,
   safeParseNdjsonLine,
   safeReadJsonResponse,
 } from './streamUtils.ts';
@@ -76,3 +77,23 @@ test('getUniverseCandidates activeExchangeOnly filters out unpriced SEC-only ent
   assert.equal(activeOnly.some((s) => s.Symbol === 'BTC-USD'), true);
   assert.equal(activeOnly.some((s) => s.Symbol === 'EURUSD=X'), true);
 });
+
+test('parseStreamingDeskSummary extracts incremental VERDICT, EXECUTION_PLAN, and RISK_WARNING sections', () => {
+  const partial = 'VERDICT: Bullish continuation supported by rising EMA alignment.';
+  const p1 = parseStreamingDeskSummary(partial);
+  assert.equal(p1.source, 'gemini-ai');
+  assert.equal(p1.verdict, 'Bullish continuation supported by rising EMA alignment.');
+  assert.equal(p1.executionPlan, '');
+  assert.equal(p1.riskWarning, '');
+
+  const full = [
+    '**VERDICT:** Strong upside momentum with institutional accumulation.',
+    '**EXECUTION_PLAN:** Enter Limit near $182.50 with +6.5% target and stop at $174.00.',
+    '- RISK_WARNING: Break below 21 EMA invalidates trend thesis.',
+  ].join('\n');
+  const p2 = parseStreamingDeskSummary(full);
+  assert.equal(p2.verdict, 'Strong upside momentum with institutional accumulation.');
+  assert.equal(p2.executionPlan, 'Enter Limit near $182.50 with +6.5% target and stop at $174.00.');
+  assert.equal(p2.riskWarning, 'Break below 21 EMA invalidates trend thesis.');
+});
+

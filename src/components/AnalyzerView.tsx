@@ -202,7 +202,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
       return;
     }
 
-    const cacheKey = `${normalized}:${inferredMarket}:${horizon.timeframe}:${horizon.tradeStyle}:${asOfMs ?? 'live'}:${asOfTz}`;
+    const cacheKey = `${normalized}:${inferredMarket}:${horizon.timeframe}:${horizon.tradeStyle}:h${horizon.holdDays}:${asOfMs ?? 'live'}:${asOfTz}`;
     const cached = !bypassCache ? clientAnalysisCache.get(cacheKey) : undefined;
     if (cached && Date.now() - cached.ts < ANALYSIS_CACHE_TTL_MS) {
       setData(cached.data);
@@ -291,7 +291,10 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
           horizon.tradeStyle,
           sliceMtfBundleAsOf({}, asOfMs ?? Date.now(), inferredMarket),
           asOfMs ?? undefined,
-          inferredMarket === 'stocks' && benchmarkContext ? { benchmarkContext } : undefined
+          {
+            ...(inferredMarket === 'stocks' && benchmarkContext ? { benchmarkContext } : {}),
+            holdDays: horizon.holdDays,
+          }
         );
         if (evalResult && asOfMs != null) {
           evalResult.asOfTime = asOfMs;
@@ -839,7 +842,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                     <div className="text-[9px] font-mono text-slate-400 uppercase whitespace-nowrap">
                       {projectedMove?.direction === 'FLAT'
                         ? 'Projected Move'
-                        : `${projectedMove?.directionLabel || 'Projected Move'}`}
+                        : `${projectedMove?.directionLabel || 'Projected Move'} (${holdHorizon.shortLabel})`}
                     </div>
                     <div
                       className={`text-sm sm:text-base font-black font-mono mt-0.5 tabular-nums ${
@@ -853,15 +856,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       {projectedMove ? projectedMove.headline : '0.0%'}
                     </div>
                     <div className="text-[9px] text-slate-400 font-mono mt-0.5 truncate tabular-nums">
-                      {projectedMove
-                        ? projectedMove.netEdgePct !== 0
-                          ? `Exp ${projectedMove.netEdgePct > 0 ? '+' : ''}${projectedMove.netEdgePct.toFixed(1)}%${
-                              projectedMove.extendedMovePct !== null
-                                ? ` · TP2 ${projectedMove.extendedMovePct > 0 ? '+' : ''}${projectedMove.extendedMovePct.toFixed(1)}%`
-                                : ''
-                            }`
-                          : projectedMove.subtext
-                        : 'No directional move'}
+                      {projectedMove ? projectedMove.subtext : 'No directional move'}
                     </div>
                   </div>
                 </div>

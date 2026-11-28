@@ -33,7 +33,7 @@ import {
 } from './indicators';
 import { validateAndCleanCandles } from './dataValidation';
 import { analyzeMarketStructureAt } from './marketStructure';
-import { evaluateFalseSignalFilter } from './falseSignalFilter';
+import { evaluateFalseSignalFilter, hasCriticalFalseSignalRejection } from './falseSignalFilter';
 import { computeVolatilityRating } from './regimeDetector';
 import { runInstitutionalBacktest, wilsonLowerBound, summarizeTradeReturns } from './backtester';
 import {
@@ -60,7 +60,7 @@ import {
   FEATURE_NAMES,
   extractOrthogonalFeaturesAt,
 } from './mlPredictor';
-import { buildScreenerRow, matchesVolatilityFilter, SIGNAL_CHOICES_MAP } from './screenerEngine';
+import { buildScreenerRow, matchesVolatilityFilter, resolveForecastHorizonBars, SIGNAL_CHOICES_MAP } from './screenerEngine';
 import { EvaluationResult, OHLCV } from '../types/market';
 
 test('formatPrice matches precision rules', () => {
@@ -353,6 +353,7 @@ test('Swing vs Daytrade produces distinct structural TP/SL % distances with vali
   }
 
   const vwap = calculateRollingVWAP(trend, 20);
+  const atr = calculateATR(trend, 14).at(-1) ?? 0;
   const er = calculateEfficiencyRatio(trend.map((c) => c.close), trend.length - 1, 10);
   assert.ok(vwap[trend.length - 1]! > 0);
   assert.ok(er > 0.8);
@@ -363,10 +364,21 @@ test('Swing vs Daytrade produces distinct structural TP/SL % distances with vali
   assert.ok(swingEval !== null && dayEval !== null);
   assert.equal(swingEval.tradeStyle, 'swing');
   assert.equal(dayEval.tradeStyle, 'daytrade');
-  assert.ok((swingEval.tpPct ?? 0) > (dayEval.tpPct ?? 0), 'Swing TP % should be wider than daytrade TP %');
-  assert.ok((swingEval.tpPct ?? 0) >= 4.5, 'Swing TP1 should not be artificially narrow');
-  assert.ok((swingEval.riskReward ?? 0) >= 2.0);
-  assert.ok((dayEval.riskReward ?? 0) >= 2.0);
+  // Structural target sizing is tested independently from the ML trade/no-trade
+  // decision; an unvalidated projection must not be mistaken for a target.
+  const lastPrice = trend[trend.length - 1].close;
+  const swingPlan = computeStructuralTradePlan(
+    trend, lastPrice, atr, 'STRONG BUY', lastPrice - 1, lastPrice - 2,
+    vwap[trend.length - 1], null, null, 'swing', 'stocks', 4
+  );
+  const dayPlan = computeStructuralTradePlan(
+    trend, lastPrice, atr, 'STRONG BUY', lastPrice - 1, lastPrice - 2,
+    vwap[trend.length - 1], null, null, 'daytrade', 'stocks', 4
+  );
+  assert.ok((swingPlan.tpPct ?? 0) > (dayPlan.tpPct ?? 0), 'Swing TP % should be wider than daytrade TP %');
+  assert.ok((swingPlan.tpPct ?? 0) >= 4.5, 'Swing TP1 should not be artificially narrow');
+  assert.ok((swingPlan.riskReward ?? 0) >= 2.0);
+  assert.ok((dayPlan.riskReward ?? 0) >= 2.0);
 });
 
 test('cleanUniverseItems preserves ADRs while filtering warrants, units, and preferred series', () => {
@@ -519,6 +531,29 @@ test('evaluateSniperChecklist and passesPrecisionFilter enforce positive expecta
   assert.equal(passesPrecisionFilter(blockedEntry), false);
 });
 
+test('resolveForecastHorizonBars matches market sessions and the remaining same-day stock session', () => {
+  // 2026-02-02 is a US winter trading day (EST, UTC-5).
+  const marketOpen = Date.UTC(2026, 1, 2, 14, 30);
+  const midday = Date.UTC(2026, 1, 2, 17, 0);
+  const lastHalfHour = Date.UTC(2026, 1, 2, 20, 30);
+  const afterClose = Date.UTC(2026, 1, 2, 21, 0);
+  assert.equal(resolveForecastHorizonBars('15m', 0, 'stocks', marketOpen), 26);
+  assert.equal(resolveForecastHorizonBars('15m', 0, 'stocks', midday), 16);
+  assert.equal(resolveForecastHorizonBars('15m', 0, 'stocks', lastHalfHour), 2);
+  assert.equal(resolveForecastHorizonBars('15m', 0, 'stocks', afterClose), 26);
+  assert.equal(resolveForecastHorizonBars('1h', 1, 'stocks'), 7);
+  assert.equal(resolveForecastHorizonBars('1h', 2, 'stocks'), 14);
+  assert.equal(resolveForecastHorizonBars('4h', 3, 'stocks'), 6);
+  assert.equal(resolveForecastHorizonBars('4h', 7, 'stocks'), 10);
+  assert.equal(resolveForecastHorizonBars('1d', 14, 'stocks'), 10);
+  assert.equal(resolveForecastHorizonBars('1d', 30, 'stocks'), 22);
+  assert.equal(resolveForecastHorizonBars('15m', 0, 'crypto', marketOpen), 96);
+  assert.equal(resolveForecastHorizonBars('1d', 14, 'crypto'), 14);
+  assert.equal(resolveForecastHorizonBars('1h', 7, 'forex'), 115);
+  assert.equal(resolveForecastHorizonBars('1d', 365, 'stocks'), 0);
+  assert.equal(resolveForecastHorizonBars('5m', 0, 'crypto'), 0);
+});
+
 test('resolveHoldingDuration maps holding days to candle intervals, trade styles, and safe bounds', () => {
   const sameDay = resolveHoldingDuration(0);
   assert.equal(sameDay.holdDays, 0);
@@ -610,22 +645,68 @@ test('high-volatility 15m Same Day breakouts unlock >=25% targets without false 
     false,
     `Unexpected thin-liquidity warning on $4.7M/day 15m stock: ${ev.warnings.join('; ')}`
   );
-  // Structural targets must break above the old 13.6% ceiling and reach >= 25%
-  assert.ok((ev.tpPct ?? 0) > 13.6, `Expected tpPct > 13.6%, got ${ev.tpPct}`);
-  assert.ok((ev.tp2Pct ?? 0) >= 25, `Expected tp2Pct >= 25%, got ${ev.tp2Pct}`);
+  // Structural targets remain separate from an ML projected-move forecast.
+  // Build a hypothetical long plan to test the high-volatility target sizing
+  // even when the calibrated model correctly refuses to publish a move.
+  const lastIndicator = ev.indicators[ev.indicators.length - 1];
+  const highVolPlan = computeStructuralTradePlan(
+    candles,
+    ev.price,
+    ev.atr,
+    'STRONG BUY',
+    lastIndicator?.emaFast,
+    lastIndicator?.emaMid,
+    ev.vwap,
+    ev.fib,
+    ev.vp,
+    'daytrade',
+    'stocks',
+    4
+  );
+  assert.ok((highVolPlan.tpPct ?? 0) > 13.6, `Expected tpPct > 13.6%, got ${highVolPlan.tpPct}`);
+  assert.ok((highVolPlan.tp2Pct ?? 0) >= 25, `Expected tp2Pct >= 25%, got ${highVolPlan.tp2Pct}`);
 
-  // passesPrecisionFilter checks both TP1 and TP2 against targetProfitPct >= 25
-  const mock25ViaTp2 = makeMockEvaluation({
+  // The minimum move filter must use the selected-horizon ML return forecast,
+  // never the structural distance to TP1/TP2.
+  const mock25ViaForecast = makeMockEvaluation({
     timeframe: '15m',
     tradeStyle: 'daytrade',
     tpPct: 22.5,
     tp2Pct: 33.75,
     slPct: 4.5,
     riskReward: 5.0,
+    probabilities: {
+      buyProbability: 70,
+      sellProbability: 10,
+      noTradeProbability: 20,
+      predictedDirection: 'BUY',
+      expectedMovePct: 25.5,
+      signalStrength: 80,
+      buyScore: 80,
+      sellScore: 5,
+      noTradeScore: 5,
+      supportingEvidence: [],
+      conflictingEvidence: [],
+    },
     backtest: { ...makeMockEvaluation().backtest, winRate: 100, tradesCount: 5 },
   });
-  assert.equal(passesPrecisionFilter(mock25ViaTp2, { targetProfitPct: 25, minWinRate: 95 }), true);
-  assert.equal(passesPrecisionFilter(mock25ViaTp2, { targetProfitPct: 40, minWinRate: 95 }), false);
+  assert.equal(passesPrecisionFilter(mock25ViaForecast, { targetProfitPct: 25, minWinRate: 95 }), true);
+  assert.equal(passesPrecisionFilter(mock25ViaForecast, { targetProfitPct: 26, minWinRate: 95 }), false);
+  const largeStructuralTargetSmallForecast = makeMockEvaluation({
+    tpPct: 40,
+    tp2Pct: 65,
+    probabilities: { ...mock25ViaForecast.probabilities!, expectedMovePct: 3.5 },
+  });
+  assert.equal(passesPrecisionFilter(largeStructuralTargetSmallForecast, { targetProfitPct: 10 }), false);
+
+  const oppositeDirectionLargeForecast = makeMockEvaluation({
+    probabilities: { ...mock25ViaForecast.probabilities!, predictedDirection: 'SELL', expectedMovePct: 35 },
+  });
+  assert.equal(
+    passesPrecisionFilter(oppositeDirectionLargeForecast, { targetProfitPct: 10 }),
+    false,
+    'A large projected move in the opposite direction must not satisfy a BUY minimum-move filter'
+  );
 });
 
 test('getUniverseCandidates prioritizes active $0.75-$40 high-beta stocks and crypto when prioritizeHighBeta is enabled', () => {
@@ -759,12 +840,23 @@ test('evaluateForScreener maintains 100% exact parity with evaluateMarketData + 
         fullEv !== null &&
         wantedCalls.has(fullEv.signal) &&
         passesPrecisionFilter(fullEv, gates);
+      // Standard mode intentionally lets directional early setups through
+      // when the Analyzer reports warning-level (non-critical) false-signal
+      // concerns. Sniper mode retains exact strict-gate parity.
+      const standardRetainsWarningSetup = Boolean(
+        mode === 'standard' &&
+        fullEv &&
+        fullEv.falseSignalReport &&
+        !fullEv.falseSignalReport.passed &&
+        !hasCriticalFalseSignalRejection(fullEv.falseSignalReport) &&
+        ((fullEv.rawScore > 0 && (wantedCalls.has('STRONG BUY') || wantedCalls.has('BUY / BULLISH BIAS'))) ||
+          (fullEv.rawScore < 0 && (wantedCalls.has('STRONG SELL') || wantedCalls.has('SELL / BEARISH BIAS'))))
+      );
 
       const fastEv = evaluateForScreener(ds.candles, ds.sym, 'stocks', ds.tf, ds.style, gates);
-
       assert.equal(
         fastEv !== null,
-        expectedPass,
+        expectedPass || standardRetainsWarningSetup,
         `Pass/fail mismatch for ${ds.sym} (${ds.tf}, mode=${mode})`
       );
 
@@ -998,7 +1090,17 @@ test('Newton GBDT + Logistic + Cosine ML Ensemble achieves strong OOS accuracy &
   assert.ok(res.mlMetrics!.oosSamples >= 25);
   assert.ok(res.mlMetrics!.oosAccuracy >= 55, `Expected OOS accuracy >= 55%, got ${res.mlMetrics!.oosAccuracy}`);
   assert.ok(res.mlMetrics!.brierScore <= 0.25, `Expected Brier <= 0.25, got ${res.mlMetrics!.brierScore}`);
-  assert.equal(res.probabilities!.predictedDirection, 'BUY');
+  // Final probabilities are reset to NO TRADE only when the signal is actually blocked to NEUTRAL / WAIT.
+  // Non-critical false-signal warnings retain directional signals alongside explicit warnings.
+  assert.ok(
+    res.mlMetrics!.mlBuyProb > res.mlMetrics!.mlSellProb,
+    `Expected the raw ML head to favor BUY (${res.mlMetrics!.mlBuyProb}% vs ${res.mlMetrics!.mlSellProb}%)`
+  );
+  if (res.signal === 'NEUTRAL / WAIT') {
+    assert.equal(res.probabilities!.predictedDirection, 'NO TRADE');
+  } else if (!res.falseSignalReport!.passed) {
+    assert.ok(res.warnings.length > 0, 'Retained warning-level directional setup should attach explicit risk warnings');
+  }
 });
 
 test('False-signal filter blocks counter-EMA200 bounces lacking ChoCH or shows warning on opposing candle patterns', () => {
@@ -1240,8 +1342,8 @@ test('standard screener precision passes valid STRONG BUY Limit and moderate-PF 
   });
   assert.equal(passesPrecisionFilter(advisoryTiltSniper, { precisionMode: 'sniper', minWinRate: 35 }), true);
 
-  // Genuine false-signal rejection must still be blocked even in standard mode
-  const failedFakeout = makeMockEvaluation({
+  // Warning-level confirmation issues remain visible in Standard mode, but are blocked in Sniper.
+  const incompleteVolume = makeMockEvaluation({
     signal: 'STRONG BUY',
     falseSignalReport: {
       ...makeMockEvaluation().falseSignalReport!,
@@ -1250,7 +1352,19 @@ test('standard screener precision passes valid STRONG BUY Limit and moderate-PF 
       rejectionReasons: ['Breakout lacks volume confirmation'],
     },
   });
-  assert.equal(passesPrecisionFilter(failedFakeout, { precisionMode: 'standard', minWinRate: 0 }), false);
+  assert.equal(passesPrecisionFilter(incompleteVolume, { precisionMode: 'standard', minWinRate: 0 }), true);
+  assert.equal(passesPrecisionFilter(incompleteVolume, { precisionMode: 'sniper', minWinRate: 35 }), false);
+
+  const trulyFailedBreakout = makeMockEvaluation({
+    signal: 'STRONG BUY',
+    falseSignalReport: {
+      ...makeMockEvaluation().falseSignalReport!,
+      passed: false,
+      entryTimingLabel: 'BLOCKED',
+      rejectionReasons: ['Failed bullish breakout: price returned into previous range'],
+    },
+  });
+  assert.equal(passesPrecisionFilter(trulyFailedBreakout, { precisionMode: 'standard', minWinRate: 0 }), false);
 });
 
 test('getUniverseCandidates default sort prioritizes liquid dollar-volume exchange leaders over sub-$1 share-volume spikes', () => {
@@ -1399,7 +1513,7 @@ test('4-pillar Framework populates Fib+VP Entry, EMA21+Donchian Trend, EMA200+RS
     } else if (i < 234) {
       px = 108.2 - (i - 210) * 0.16; // controlled pullback toward EMA200 / Fib
     } else {
-      px += i === 239 ? 1.4 : 0.75; // breakout above 20-bar channel on volume
+      px += i === 239 ? 1.4 : 0.4; // breakout above 20-bar channel while retaining EMA200/RSI support
     }
     const close = px;
     const isBreakoutBar = i >= 237;
@@ -1889,7 +2003,7 @@ test('52-week-high proximity & 12-1 momentum compute exact values, handle <252 b
     { benchmarkContext: { spyCandles: spy.slice(0, cut + 1), vixCandles: vix.slice(0, cut + 1) } }
   );
   assert.ok(scrEv !== null);
-  assert.equal(scrEv.signal, evCut.signal);
+  assert.equal(scrEv.signal, evCut.signal, 'Standard Screener and single-ticker Analysis should preserve identical directional & warning parity');
   assert.equal(scrEv.rawScore, evCut.rawScore);
   assert.equal(scrEv.relativeStrengthScore, evCut.relativeStrengthScore);
   assert.deepEqual(scrEv.marketContext, evCut.marketContext);
@@ -2047,5 +2161,67 @@ test('ML-Rule consistency invariant keeps signal, predictedDirection, and expect
     }
   }
 });
+
+test('hasCriticalFalseSignalRejection blocks critical traps while Analysis & Standard Screener keep directional warning setups', () => {
+  assert.equal(
+    hasCriticalFalseSignalRejection({
+      rejectionReasons: ['Overextended BUY (+2.9σ above EMA21)'],
+    }),
+    true
+  );
+  assert.equal(
+    hasCriticalFalseSignalRejection({
+      rejectionReasons: ['Extreme volatility dislocation (Vol 9/10) — breakout prone to whipsaw'],
+    }),
+    true
+  );
+  assert.equal(
+    hasCriticalFalseSignalRejection({
+      rejectionReasons: ['Elevated swing volatility (Vol 7/10)'],
+    }),
+    false
+  );
+
+  // Build an uptrend with elevated end volatility so non-critical quality warnings fire
+  const modVolBull: OHLCV[] = [];
+  let px = 80;
+  for (let i = 0; i < 250; i++) {
+    px *= i < 235 ? 1.003 : 1.004;
+    const rangeMult = i >= 238 ? 0.032 : 0.012;
+    modVolBull.push({
+      time: 1700000000000 + i * 86_400_000,
+      open: px * (1 - rangeMult * 0.4),
+      high: px * (1 + rangeMult),
+      low: px * (1 - rangeMult),
+      close: px,
+      volume: 2_500_000,
+    });
+  }
+
+  const analysisEv = evaluateMarketData(modVolBull, 'MODVOLBULL', 'stocks', '1d', 'live', 'swing');
+  assert.ok(analysisEv !== null);
+  assert.notEqual(
+    analysisEv.signal,
+    'NEUTRAL / WAIT',
+    `Elevated-vol directional setup should stay directional with warnings (got ${analysisEv.signal}, warnings=${analysisEv.warnings.join('; ')})`
+  );
+  assert.ok(analysisEv.warnings.length > 0, 'Elevated-vol retained directional setup must carry explicit risk warnings');
+
+  // Verify parity with Standard Screener while Sniper strict gate stays selective
+  const stdScreenerEv = evaluateForScreener(modVolBull, 'MODVOLBULL', 'stocks', '1d', 'swing', {
+    wantedCalls: SIGNAL_CHOICES_MAP['6'].calls,
+    minConfidence: 0,
+    minWinRate: 0,
+    minAbsScore: 1,
+    precisionMode: 'standard',
+    targetProfitPct: 0,
+  });
+  assert.ok(stdScreenerEv !== null);
+  assert.equal(stdScreenerEv.signal, analysisEv.signal);
+});
+
+
+
+
 
 

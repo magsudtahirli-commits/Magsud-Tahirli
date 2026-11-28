@@ -108,6 +108,7 @@ export const ALPHA_WEIGHTS = {
 export interface EvaluationAlphaOptions {
   benchmarkContext?: MarketBenchmarkData;
   featureFlags?: Partial<AlphaFeatureFlags>;
+  holdDays?: number;
 }
 
 /**
@@ -2719,19 +2720,21 @@ function buildQuantitativeDeskSummary(
   if (signal !== 'NEUTRAL / WAIT' && entryZone && takeProfit !== null && riskReward !== null) {
     const isLong = signal.includes('BUY');
     const dir = isLong ? 'Long' : 'Short';
-    const signedMoveStr =
-      tpPct !== null ? `${isLong ? '+' : '-'}${Math.abs(tpPct)}%` : 'volatility-calibrated move';
-    const netStr =
+    const signedProj =
       probabilities.expectedMovePct > 0
-        ? ` (ML net edge ${isLong ? '+' : '-'}${probabilities.expectedMovePct}%)`
-        : '';
+        ? `${isLong ? '+' : '-'}${probabilities.expectedMovePct}%`
+        : tpPct !== null
+        ? `${isLong ? '+' : '-'}${Math.abs(tpPct)}%`
+        : 'volatility-calibrated move';
+    const tpStr =
+      tpPct !== null ? ` (TP1 ${isLong ? '+' : '-'}${Math.abs(tpPct)}%)` : '';
     const orderLead =
       orderExecution && orderExecution.orderType !== 'WAIT'
         ? `${orderExecution.label}: ${orderExecution.instruction}. `
         : '';
     executionPlan = `${orderLead}${dir} ${modeLabel} entry zone ${formatPrice(entryZone.low)} – ${formatPrice(
       entryZone.high
-    )} (last ${formatPrice(price)}). Projected move: ${signedMoveStr}${netStr}.`;
+    )} (last ${formatPrice(price)}). Projected move: ${signedProj}${tpStr}.`;
   }
 
   const riskWarning =
@@ -2747,6 +2750,185 @@ function buildQuantitativeDeskSummary(
   };
 }
 
+export function resolveDefaultHoldDays(timeframe: Timeframe): number {
+  if (timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '30m') return 0;
+  if (timeframe === '1h') return 1;
+  if (timeframe === '4h') return 5;
+  if (timeframe === '1wk') return 30;
+  return 14;
+}
+
+export function resolveHorizonBars(
+  holdDays: number,
+  timeframe: Timeframe,
+  market: MarketType
+): { effectiveDays: number; targetBars: number } {
+  const safeDays = Number.isFinite(holdDays) ? Math.max(0, Math.min(365, Math.round(holdDays))) : resolveDefaultHoldDays(timeframe);
+  let effectiveDays: number;
+  if (safeDays === 0) {
+    // Intraday regular-session open->close omits overnight gap variance (~78% of close-to-close daily variance)
+    effectiveDays = market === 'stocks' ? 0.78 : 0.75;
+  } else if (market === 'crypto') {
+    effectiveDays = safeDays;
+  } else if (safeDays === 1) {
+    effectiveDays = 1.0;
+  } else if (safeDays === 2) {
+    effectiveDays = 1.55;
+  } else {
+    effectiveDays = Math.max(1, safeDays * (5 / 7));
+  }
+
+  const barsPerDay =
+    timeframe === '1d'
+      ? 1
+      : timeframe === '4h'
+      ? market === 'stocks'
+        ? 2
+        : 6
+      : timeframe === '1h'
+      ? market === 'stocks'
+        ? 6.5
+        : 24
+      : timeframe === '30m'
+      ? market === 'stocks'
+        ? 13
+        : 48
+      : timeframe === '15m'
+      ? market === 'stocks'
+        ? 26
+        : 96
+      : timeframe === '5m'
+      ? market === 'stocks'
+        ? 78
+        : 288
+      : timeframe === '1wk'
+      ? 0.2
+      : market === 'stocks'
+      ? 390
+      : 1440;
+
+  return {
+    effectiveDays,
+    targetBars: Math.max(1, effectiveDays * barsPerDay),
+  };
+}
+
+/**
+ * Strictly causal horizon-calibrated expected move magnitude (%).
+ * Blends EWMA close-to-close realized volatility with empirical volatility-normalized
+ * historical forward returns over the exact holding horizon (`0..lastIdx` only).
+ */
+export function computeCausalHorizonExpectedMove(
+  candles: OHLCV[],
+  lastIdx: number,
+  price: number,
+  lastAtr: number,
+  timeframe: Timeframe,
+  market: MarketType,
+  holdDays: number,
+  efficiencyRatio: number
+): number {
+  const safePrice = Math.max(price, 1e-8);
+  const atrPct = Math.max(0.05, (lastAtr / safePrice) * 100);
+  const { targetBars } = resolveHorizonBars(holdDays, timeframe, market);
+
+  // 1. EWMA close-to-close volatility (% per bar) over recent window <= lastIdx
+  const volLookback = Math.min(60, lastIdx);
+  const decay = timeframe === '1d' || timeframe === '4h' || timeframe === '1wk' ? 0.90 : 0.94;
+  let ewmaVar = 0;
+  let ewmaWeight = 0;
+  const barVols = new Float64Array(lastIdx + 1);
+  const rawRets = new Float64Array(lastIdx + 1);
+
+  for (let i = 1; i <= lastIdx; i++) {
+    const prevC = candles[i - 1].close;
+    const curC = candles[i].close;
+    const rawPct = prevC > 0 && curC > 0 ? ((curC - prevC) / prevC) * 100 : 0;
+    const clippedPct = Math.max(-4.5 * atrPct, Math.min(4.5 * atrPct, rawPct));
+    rawRets[i] = clippedPct;
+    if (i >= lastIdx - volLookback + 1) {
+      const age = lastIdx - i;
+      const w = Math.pow(decay, age);
+      ewmaVar += w * clippedPct * clippedPct;
+      ewmaWeight += w;
+    }
+  }
+
+  // Rolling 14-bar local volatility for regime-normalizing historical forward returns
+  let sqSum = 0;
+  for (let i = 1; i <= lastIdx; i++) {
+    sqSum += rawRets[i] * rawRets[i];
+    if (i > 14) {
+      sqSum -= rawRets[i - 14] * rawRets[i - 14];
+    }
+    const win = Math.min(i, 14);
+    barVols[i] = win > 0 ? Math.sqrt(Math.max(0, sqSum / win)) : atrPct * 0.72;
+  }
+
+  const ewmaStdBarPct = ewmaWeight > 0 ? Math.sqrt(ewmaVar / ewmaWeight) : atrPct * 0.72;
+  const sigmaBlendBarPct = 0.68 * ewmaStdBarPct + 0.32 * (atrPct * 0.72);
+  // Half-normal expected magnitude E[|Z|] = sqrt(2/pi) ≈ 0.7979
+  const analyticAbsPct = 0.7979 * sigmaBlendBarPct * Math.sqrt(targetBars);
+
+  // 2. Causal empirical forward move calibration at sampleH bars (<= lastIdx)
+  const maxSampleH = Math.max(2, Math.floor((lastIdx - 20) / 3));
+  const sampleH = Math.max(1, Math.min(Math.round(targetBars), maxSampleH));
+  let empiricalScaledAbsPct = analyticAbsPct;
+
+  if (lastIdx >= sampleH + 20) {
+    const startIdx = Math.max(14, lastIdx - 220);
+    const endSampleIdx = lastIdx - sampleH;
+    const samples: Array<{ val: number; w: number }> = [];
+    let wSum = 0;
+    let weightedMean = 0;
+
+    for (let i = startIdx; i <= endSampleIdx; i++) {
+      const c0 = candles[i].close;
+      const cH = candles[i + sampleH].close;
+      if (!(c0 > 0) || !(cH > 0)) continue;
+      const fwdAbsPct = Math.abs(((cH - c0) / c0) * 100);
+      const localVol = Math.max(barVols[i] || sigmaBlendBarPct, sigmaBlendBarPct * 0.35, 1e-4);
+      const volRatio = Math.max(0.55, Math.min(1.85, sigmaBlendBarPct / localVol));
+      const normAbs = fwdAbsPct * volRatio;
+      const w = Math.exp((-Math.LN2 * (endSampleIdx - i)) / 70);
+      samples.push({ val: normAbs, w });
+      wSum += w;
+      weightedMean += w * normAbs;
+    }
+
+    if (samples.length >= 10 && wSum > 0) {
+      weightedMean /= wSum;
+      samples.sort((a, b) => a.val - b.val);
+      // Weighted median & 10% upper-trimmed mean reduce sensitivity to earnings/gap outliers
+      let cumW = 0;
+      let weightedMedian = weightedMean;
+      let trimW = 0;
+      let trimSum = 0;
+      for (const s of samples) {
+        const prevCum = cumW;
+        cumW += s.w / wSum;
+        if (prevCum < 0.5 && cumW >= 0.5) {
+          weightedMedian = s.val;
+        }
+        if (cumW <= 0.90) {
+          trimW += s.w;
+          trimSum += s.w * s.val;
+        }
+      }
+      const trimmedMean = trimW > 0 ? trimSum / trimW : weightedMean;
+      const typicalSampleMove = 0.6 * trimmedMean + 0.4 * weightedMedian;
+      const scaleExp = targetBars > 60 ? 0.48 : 0.5;
+      empiricalScaledAbsPct = typicalSampleMove * Math.pow(targetBars / sampleH, scaleExp);
+    }
+  }
+
+  const baseAbsPct = 0.58 * empiricalScaledAbsPct + 0.42 * analyticAbsPct;
+  // Mild trend efficiency multiplier: persistent trending assets follow through slightly farther than choppy ranges
+  const erBoost = 1 + Math.max(-0.08, Math.min(0.14, (efficiencyRatio - 0.32) * 0.35));
+  const minFloor = market === 'forex' ? 0.15 : 0.35;
+  return Number(Math.max(minFloor, baseAbsPct * erBoost).toFixed(2));
+}
+
 export interface ScreenerFastGateOptions {
   wantedCalls?: Set<SignalType>;
   minConfidence?: number;
@@ -2754,6 +2936,7 @@ export interface ScreenerFastGateOptions {
   minAbsScore?: number;
   precisionMode?: 'standard' | 'sniper';
   targetProfitPct?: number;
+  maxRiskPct?: number;
 }
 
 const SCREENER_EVAL_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -2772,6 +2955,7 @@ interface ScreenerPreGateCacheRecord {
   validatedReversalAllowed: boolean;
   initialRiskReward: number;
   bestTargetPct: number;
+  initialSlPct: number | null;
   preFalsePassed: boolean | null;
   preHardWarnings: boolean;
 }
@@ -3367,7 +3551,8 @@ function passesCachedFullEvaluationGates(
   minWinRate: number,
   minAbsScore: number,
   isSniper: boolean,
-  targetProfitPct: number
+  targetProfitPct: number,
+  maxRiskPct: number
 ): boolean {
   if (wantedCalls && !wantedCalls.has(ev.signal)) return false;
   return passesPrecisionFilter(ev, {
@@ -3376,6 +3561,7 @@ function passesCachedFullEvaluationGates(
     minAbsScore,
     precisionMode: isSniper ? 'sniper' : 'standard',
     targetProfitPct,
+    maxRiskPct,
   });
 }
 
@@ -3386,7 +3572,8 @@ function wouldFailCachedPreGate(
   minWinRate: number,
   minAbsScore: number,
   isSniper: boolean,
-  targetProfitPct: number
+  targetProfitPct: number,
+  maxRiskPct: number
 ): boolean {
   if (isSniper && !g.isValid) return true;
   if (isSniper && market === 'stocks' && g.avgDollarVol > 0 && g.avgDollarVol < 250_000) return true;
@@ -3419,6 +3606,12 @@ function wouldFailCachedPreGate(
   }
   if (isSniper && g.initialRiskReward < SNIPER_MIN_RR) return true;
   if (targetProfitPct > 0 && g.bestTargetPct < targetProfitPct) return true;
+  if (
+    maxRiskPct > 0 &&
+    (g.initialSlPct === null || !Number.isFinite(g.initialSlPct) || g.initialSlPct <= 0 || g.initialSlPct > maxRiskPct)
+  ) {
+    return true;
+  }
   if (g.preFalsePassed === false && (isSniper || (wantedCalls && !wantedCalls.has('NEUTRAL / WAIT')))) return true;
   if (isSniper && g.preHardWarnings) return true;
   void minWinRate;
@@ -3449,6 +3642,11 @@ function runEvaluationPipeline(
   const minWinRate = fastGates?.minWinRate ?? (isSniper ? DEFAULT_MIN_WIN_RATE : 0);
   const minAbsScore = fastGates?.minAbsScore ?? 3;
   const targetProfitPct = fastGates?.targetProfitPct ?? 0;
+  const maxRiskPct = fastGates?.maxRiskPct ?? 0;
+  const effectiveHoldDays =
+    typeof alphaOptions?.holdDays === 'number' && Number.isFinite(alphaOptions.holdDays)
+      ? Math.max(0, Math.min(365, Math.round(alphaOptions.holdDays)))
+      : resolveDefaultHoldDays(timeframe);
   const effectiveNowMs = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
   const flags: AlphaFeatureFlags = { ...FEATURE_FLAGS, ...alphaOptions?.featureFlags };
   const spyCandles = alphaOptions?.benchmarkContext?.spyCandles;
@@ -3469,7 +3667,7 @@ function runEvaluationPipeline(
         ? `vix${vixCandles.length}:${vixCandles[vixCandles.length - 1].time}`
         : 'novix';
     const flagTag = `${flags.enableRelativeStrength ? 1 : 0}${flags.enableMarketRegimeGate ? 1 : 0}${flags.enable52wAndMomentum12_1 ? 1 : 0}`;
-    screenerCacheKey = `${symbol}:${market}:${timeframe}:${tradeStyle}:${typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : 'live'}:${spyTag}:${vixTag}:${flagTag}`;
+    screenerCacheKey = `${symbol}:${market}:${timeframe}:${tradeStyle}:h${effectiveHoldDays}:${typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : 'live'}:${spyTag}:${vixTag}:${flagTag}`;
     const hit = screenerEvalCache.get(screenerCacheKey);
     if (
       hit &&
@@ -3490,7 +3688,8 @@ function runEvaluationPipeline(
             minWinRate,
             minAbsScore,
             isSniper,
-            targetProfitPct
+            targetProfitPct,
+            maxRiskPct
           )
             ? hit.evaluation
             : null;
@@ -3504,7 +3703,8 @@ function runEvaluationPipeline(
             minWinRate,
             minAbsScore,
             isSniper,
-            targetProfitPct
+            targetProfitPct,
+            maxRiskPct
           )
         ) {
           return null;
@@ -3819,6 +4019,7 @@ function runEvaluationPipeline(
     htfAlignedVal: boolean,
     rr: number,
     bestTp: number,
+    initialSlPct: number | null,
     preFalsePassed: boolean | null,
     preHardWarnings: boolean
   ) => {
@@ -3846,6 +4047,7 @@ function runEvaluationPipeline(
         validatedReversalAllowed: mtf.validatedReversalAllowed,
         initialRiskReward: rr,
         bestTargetPct: bestTp,
+        initialSlPct,
         preFalsePassed,
         preHardWarnings,
       },
@@ -3939,11 +4141,11 @@ function runEvaluationPipeline(
 
   if (isSniper) {
     if (snap.signal === 'NEUTRAL / WAIT' || Math.abs(snap.score) < minAbsScore) {
-      savePreGateCache(snap.signal, snap.score, htfAligned, 0, 0, null, false);
+      savePreGateCache(snap.signal, snap.score, htfAligned, 0, 0, null, null, false);
       return null;
     }
     if (!htfAligned || (htfBias === 'NEUTRAL' && !mtf.validatedReversalAllowed)) {
-      savePreGateCache(snap.signal, snap.score, htfAligned, 0, 0, null, false);
+      savePreGateCache(snap.signal, snap.score, htfAligned, 0, 0, null, null, false);
       return null;
     }
     if (wantedCalls) {
@@ -3952,7 +4154,7 @@ function runEvaluationPipeline(
         (snap.signal === 'STRONG BUY' && wantedCalls.has('BUY / BULLISH BIAS')) ||
         (snap.signal === 'STRONG SELL' && wantedCalls.has('SELL / BEARISH BIAS'));
       if (!canMatchWanted) {
-        savePreGateCache(snap.signal, snap.score, htfAligned, 0, 0, null, false);
+        savePreGateCache(snap.signal, snap.score, htfAligned, 0, 0, null, null, false);
         return null;
       }
     }
@@ -3962,7 +4164,7 @@ function runEvaluationPipeline(
       (snap.signal === 'STRONG BUY' && wantedCalls.has('BUY / BULLISH BIAS')) ||
       (snap.signal === 'STRONG SELL' && wantedCalls.has('SELL / BEARISH BIAS'));
     if (!canMatchWanted) {
-      savePreGateCache(snap.signal, snap.score, htfAligned, 0, 0, null, false);
+      savePreGateCache(snap.signal, snap.score, htfAligned, 0, 0, null, null, false);
       return null;
     }
   }
@@ -3985,31 +4187,34 @@ function runEvaluationPipeline(
 
   const initialRR = initialPlan.riskReward ?? 0;
   const bestTargetPct = Math.max(initialPlan.tpPct ?? 0, initialPlan.tp2Pct ?? 0);
+  const initialSlPct = initialPlan.slPct;
 
   if (isSniper && initialRR < 1.8) {
-    savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, null, false);
+    savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, initialSlPct, null, false);
     return null;
   }
   if (targetProfitPct > 0 && bestTargetPct < targetProfitPct) {
-    savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, null, false);
+    savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, initialSlPct, null, false);
+    return null;
+  }
+  if (
+    maxRiskPct > 0 &&
+    (initialSlPct === null || !Number.isFinite(initialSlPct) || initialSlPct <= 0 || initialSlPct > maxRiskPct)
+  ) {
+    savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, initialSlPct, null, false);
     return null;
   }
 
-  // Volatility-only magnitude baseline for the configured forecast horizon.
-  // Square-root-of-time scaling is an approximation (not a guarantee); keep it
-  // anchored to observed ATR and cap it at the structural TP when one exists.
-  // Avoid arbitrary 0.5% / 1.5% floors, which inflated quiet-market forecasts.
-  const horizonScaleBars = tradeStyle === 'swing' ? 10 : 8;
-  const atrHorizonMovePct = Math.max(
-    0,
-    Math.sqrt(horizonScaleBars) * (lastAtr / Math.max(price, 1e-8)) * 100 * 0.82
+  const candidateExpectedAbsPct = computeCausalHorizonExpectedMove(
+    candles,
+    lastIdx,
+    price,
+    lastAtr,
+    timeframe,
+    market,
+    effectiveHoldDays,
+    efficiencyRatio
   );
-  const validTpPct = typeof initialPlan.tpPct === 'number' && Number.isFinite(initialPlan.tpPct) && initialPlan.tpPct > 0
-    ? initialPlan.tpPct
-    : null;
-  const candidateExpectedAbsPct = validTpPct !== null
-    ? Math.min(validTpPct, atrHorizonMovePct)
-    : atrHorizonMovePct;
 
   // Early lossless False-Signal check before allocating full indicatorRows or running ML/Backtest.
   // Use expectedMovePct: 999 so early pruning only checks ML-independent rules (1-6) and never prematurely
@@ -4037,11 +4242,11 @@ function runEvaluationPipeline(
     });
     const hardPreWarn = hasHardRiskWarnings([...snap.warnings, ...preFalseReport.cautionFlags], preFalseReport);
     if (!preFalseReport.passed) {
-      savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, false, hardPreWarn);
+      savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, initialSlPct, false, hardPreWarn);
       return null;
     }
     if (isSniper && hardPreWarn) {
-      savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, true, true);
+      savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, initialSlPct, true, true);
       return null;
     }
   }
@@ -4062,6 +4267,15 @@ function runEvaluationPipeline(
     candidateExpectedAbsPct,
     flags.enable52wAndMomentum12_1
   );
+
+  if (
+    effectiveHoldDays <= 21 &&
+    initialPlan.tpPct !== null &&
+    initialPlan.tpPct > 0 &&
+    probabilities.expectedMovePct > initialPlan.tpPct
+  ) {
+    probabilities.expectedMovePct = Number(initialPlan.tpPct.toFixed(2));
+  }
 
   // Dedicated False-Signal Filtering & Entry Timing Validation
   const falseSignalReport: FalseSignalReport = evaluateFalseSignalFilter({
@@ -4415,7 +4629,8 @@ function runEvaluationPipeline(
       minWinRate,
       minAbsScore,
       isSniper,
-      targetProfitPct
+      targetProfitPct,
+      maxRiskPct
     )
   ) {
     return null;

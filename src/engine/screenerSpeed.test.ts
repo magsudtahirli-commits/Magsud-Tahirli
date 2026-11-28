@@ -7,6 +7,7 @@ import {
 import { validateAndCleanCandles } from './dataValidation';
 import { analyzeMultiTimeframe } from './mtfAnalyzer';
 import { DEFAULT_MIN_WIN_RATE, passesPrecisionFilter } from './precisionFilter';
+import { hasCriticalFalseSignalRejection } from './falseSignalFilter';
 import { SIGNAL_CHOICES_MAP, buildScreenerRow } from './screenerEngine';
 import { EvaluationResult, MarketType, OHLCV, PrecisionMode, Timeframe, TradeStyle } from '../types/market';
 
@@ -33,12 +34,33 @@ function buildCandles(
   return out;
 }
 
-function assertEvaluationParity(full: EvaluationResult, fast: EvaluationResult, label: string) {
-  assert.equal(fast.signal, full.signal, `${label}: signal`);
-  assert.equal(fast.score, full.score, `${label}: score`);
-  assert.equal(fast.rawScore, full.rawScore, `${label}: rawScore`);
-  assert.equal(fast.confidence, full.confidence, `${label}: confidence`);
-  assert.equal(fast.grade, full.grade, `${label}: grade`);
+function assertEvaluationParity(
+  full: EvaluationResult,
+  fast: EvaluationResult,
+  label: string,
+  allowStandardCandidate = false
+) {
+  if (allowStandardCandidate) {
+    assert.ok(fast.signal.includes('BUY') || fast.signal.includes('SELL'), `${label}: directional watch signal`);
+    assert.equal(Math.sign(fast.score), Math.sign(full.rawScore), `${label}: watch direction follows rule score`);
+    assert.equal(fast.rawScore, full.rawScore, `${label}: rawScore`);
+    const rawDirection = full.rawScore > 0 ? 'BUY' : full.rawScore < 0 ? 'SELL' : 'NO TRADE';
+    const hasAlignedForecast =
+      rawDirection !== 'NO TRADE' &&
+      fast.probabilities?.predictedDirection === rawDirection &&
+      (fast.probabilities?.expectedMovePct ?? 0) > 0;
+    assert.equal(
+      fast.orderExecution?.orderType === 'WAIT',
+      !hasAlignedForecast,
+      `${label}: Standard candidate is executable only with a validated aligned forecast`
+    );
+  } else {
+    assert.equal(fast.signal, full.signal, `${label}: signal`);
+    assert.equal(fast.score, full.score, `${label}: score`);
+    assert.equal(fast.confidence, full.confidence, `${label}: confidence`);
+    assert.equal(fast.grade, full.grade, `${label}: grade`);
+    assert.deepEqual(fast.orderExecution, full.orderExecution, `${label}: orderExecution`);
+  }
   assert.equal(fast.regime, full.regime, `${label}: regime`);
   assert.equal(fast.detailedRegime, full.detailedRegime, `${label}: detailedRegime`);
   assert.equal(fast.adx, full.adx, `${label}: adx`);
@@ -46,14 +68,31 @@ function assertEvaluationParity(full: EvaluationResult, fast: EvaluationResult, 
   assert.equal(fast.atr, full.atr, `${label}: atr`);
   assert.equal(fast.htfBias, full.htfBias, `${label}: htfBias`);
   assert.equal(fast.htfAligned, full.htfAligned, `${label}: htfAligned`);
-  assert.equal(fast.takeProfit, full.takeProfit, `${label}: takeProfit`);
-  assert.equal(fast.takeProfit2, full.takeProfit2, `${label}: takeProfit2`);
-  assert.equal(fast.stopLoss, full.stopLoss, `${label}: stopLoss`);
-  assert.equal(fast.riskReward, full.riskReward, `${label}: riskReward`);
-  assert.deepEqual(fast.probabilities, full.probabilities, `${label}: probabilities`);
+  if (!allowStandardCandidate) {
+    assert.equal(fast.takeProfit, full.takeProfit, `${label}: takeProfit`);
+    assert.equal(fast.takeProfit2, full.takeProfit2, `${label}: takeProfit2`);
+    assert.equal(fast.stopLoss, full.stopLoss, `${label}: stopLoss`);
+    assert.equal(fast.riskReward, full.riskReward, `${label}: riskReward`);
+  } else {
+    const rawDirection = full.rawScore > 0 ? 'BUY' : full.rawScore < 0 ? 'SELL' : 'NO TRADE';
+    const hasAlignedForecast =
+      rawDirection !== 'NO TRADE' &&
+      fast.probabilities?.predictedDirection === rawDirection &&
+      (fast.probabilities?.expectedMovePct ?? 0) > 0;
+    if (!hasAlignedForecast) {
+      assert.equal(fast.probabilities?.expectedMovePct, 0, `${label}: no model-validated move`);
+      assert.equal(fast.probabilities?.predictedDirection, 'NO TRADE', `${label}: model direction remains unconfirmed`);
+    }
+  }
+  if (!allowStandardCandidate) {
+    assert.deepEqual(fast.probabilities, full.probabilities, `${label}: probabilities`);
+  } else {
+    assert.equal(fast.probabilities?.buyProbability, full.probabilities?.buyProbability, `${label}: buy probability`);
+    assert.equal(fast.probabilities?.sellProbability, full.probabilities?.sellProbability, `${label}: sell probability`);
+    assert.equal(fast.probabilities?.noTradeProbability, full.probabilities?.noTradeProbability, `${label}: no-trade probability`);
+  }
   assert.deepEqual(fast.mlMetrics, full.mlMetrics, `${label}: mlMetrics`);
   assert.deepEqual(fast.backtest, full.backtest, `${label}: backtest`);
-  assert.deepEqual(fast.orderExecution, full.orderExecution, `${label}: orderExecution`);
   const fastLast = fast.indicators[fast.indicators.length - 1];
   const fullLast = full.indicators[full.indicators.length - 1];
   assert.ok(fastLast && fullLast, `${label}: lastRow present`);
@@ -194,21 +233,66 @@ test('evaluateForScreener cold and warm cache parity across all signal presets, 
           targetProfitPct: combo.targetProfitPct,
         };
 
-        const expectedPass: boolean =
-          wantedCalls.has(fullEv.signal) && passesPrecisionFilter(fullEv, criteria);
-        const fastEv = evaluateForScreener(sc.candles, sc.symbol, sc.market, sc.tf, sc.style, criteria);
+        const analyzerNeutralizedWarningCandidate: boolean = Boolean(
+          combo.mode === 'standard' &&
+          fullEv.signal === 'NEUTRAL / WAIT' &&
+          fullEv.falseSignalReport &&
+          !fullEv.falseSignalReport.passed &&
+          !hasCriticalFalseSignalRejection(fullEv.falseSignalReport) &&
+          (fullEv.rawScore > 0 || fullEv.rawScore < 0)
+        );
+        const strictExpectedPass: boolean =
+          !analyzerNeutralizedWarningCandidate &&
+          wantedCalls.has(fullEv.signal) &&
+          passesPrecisionFilter(fullEv, criteria);
+        const standardRetainedCandidate: boolean = Boolean(
+          analyzerNeutralizedWarningCandidate &&
+          ((fullEv.rawScore > 0 && (wantedCalls.has('STRONG BUY') || wantedCalls.has('BUY / BULLISH BIAS'))) ||
+            (fullEv.rawScore < 0 && (wantedCalls.has('STRONG SELL') || wantedCalls.has('SELL / BEARISH BIAS'))))
+        );
+        const expectedPass: boolean = strictExpectedPass || standardRetainedCandidate;
+        const fastEv: EvaluationResult | null = evaluateForScreener(
+          sc.candles,
+          sc.symbol,
+          sc.market,
+          sc.tf,
+          sc.style,
+          criteria
+        );
 
         const label = `${sc.symbol} r=${round} choice=${combo.choice} mode=${combo.mode} tp>=${combo.targetProfitPct}`;
         assert.equal(fastEv !== null, expectedPass, `Pass/fail mismatch for ${label}`);
 
         if (expectedPass && fastEv) {
           matchedAtLeastOnce++;
-          assertEvaluationParity(fullEv, fastEv, label);
-          assert.deepEqual(
-            buildScreenerRow(fastEv, undefined, combo.choice, { minWinRate: combo.minWinRate, minAbsScore }),
-            buildScreenerRow(fullEv, undefined, combo.choice, { minWinRate: combo.minWinRate, minAbsScore }),
-            `ScreenerRow mismatch for ${label}`
-          );
+          assertEvaluationParity(fullEv, fastEv, label, standardRetainedCandidate);
+          const fastRow = buildScreenerRow(fastEv, undefined, combo.choice, { minWinRate: combo.minWinRate, minAbsScore });
+          const fullRow = buildScreenerRow(fullEv, undefined, combo.choice, { minWinRate: combo.minWinRate, minAbsScore });
+          if (standardRetainedCandidate) {
+            assert.equal(fastRow.Ticker, fullRow.Ticker, `${label}: watch ticker`);
+            assert.equal(fastRow.Price, fullRow.Price, `${label}: watch price`);
+            assert.equal(fastRow.Regime, fullRow.Regime, `${label}: watch regime`);
+            assert.equal(fastRow.BuyProb, fullRow.BuyProb, `${label}: watch buy probability`);
+            assert.equal(fastRow.SellProb, fullRow.SellProb, `${label}: watch sell probability`);
+            const rawDirection: 'BUY' | 'SELL' | 'NO TRADE' =
+              fullEv.rawScore > 0 ? 'BUY' : fullEv.rawScore < 0 ? 'SELL' : 'NO TRADE';
+            const hasAlignedForecast: boolean =
+              rawDirection !== 'NO TRADE' &&
+              fastEv.probabilities?.predictedDirection === rawDirection &&
+              (fastEv.probabilities?.expectedMovePct ?? 0) > 0;
+            assert.equal(
+              fastRow.OrderType === 'WAIT',
+              !hasAlignedForecast,
+              `${label}: order only exists with validated aligned forecast`
+            );
+            if (!hasAlignedForecast) {
+              assert.equal(fastRow.ExpectedMovePct, 0, `${label}: watch has no projected return`);
+              assert.equal(fastRow.PredictedDirection, 'NO TRADE', `${label}: watch model direction`);
+            }
+            assert.equal(fastRow.Signal.includes('BUY') || fastRow.Signal.includes('SELL'), true, `${label}: directional rule candidate`);
+          } else {
+            assert.deepEqual(fastRow, fullRow, `ScreenerRow mismatch for ${label}`);
+          }
         }
       }
     }
@@ -257,3 +341,4 @@ test('analyzeMultiTimeframe produces consistent multi-frame alignment with zero 
   assert.equal(mtf1.macroBias, 'BULLISH');
   assert.ok(mtf1.timeframes.length >= 2);
 });
+

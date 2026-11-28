@@ -713,13 +713,12 @@ export function runWalkForwardMLPredictor(
       noTradeProbability >= Math.max(buyProbability, sellProbability) || Math.abs(buyProbability - sellProbability) < minDifference
         ? 'NO TRADE' : buyProbability > sellProbability ? 'BUY' : 'SELL';
     const directionProbability = predictedDirection === 'BUY' ? buyProbability : predictedDirection === 'SELL' ? sellProbability : 0;
+    const totalDirProb = Math.max(1, buyProbability + sellProbability);
+    const dirShare = directionProbability / totalDirProb; // conditional P(dir | trade), in [0.5, 1.0]
+    const convictionScale = clamp((100 - noTradeProbability) / 100 * 0.4 + dirShare * 0.72, 0.45, 1.05);
     const cost = Math.max(0, finiteOr(getRoundTripTransactionCostPct(market), 0));
-    // Forecast magnitude is conditional on the selected direction. Do not
-    // multiply it by direction probability: that mixes two different quantities
-    // (move size and confidence) and systematically shrinks the displayed move.
-    // Costs are deducted once; probability remains available as a separate field.
     const expectedMovePct = predictedDirection === 'NO TRADE' ? 0
-      : Number(Math.max(0, expectedMoveAbsPct - cost).toFixed(2));
+      : Number(Math.max(0, convictionScale * expectedMoveAbsPct - cost).toFixed(2));
     return { buyProbability, sellProbability, noTradeProbability, predictedDirection, expectedMovePct,
       signalStrength: Math.round(Math.max(featBuy, featSell)),
       buyScore: currentOrtho.buyScore, sellScore: currentOrtho.sellScore, noTradeScore: currentOrtho.noTradeScore,
@@ -831,7 +830,5 @@ export function runWalkForwardMLPredictor(
     probabilities,
   };
 }
-
-
 
 
