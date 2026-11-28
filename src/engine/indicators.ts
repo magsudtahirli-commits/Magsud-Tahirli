@@ -3995,12 +3995,21 @@ function runEvaluationPipeline(
     return null;
   }
 
+  // Volatility-only magnitude baseline for the configured forecast horizon.
+  // Square-root-of-time scaling is an approximation (not a guarantee); keep it
+  // anchored to observed ATR and cap it at the structural TP when one exists.
+  // Avoid arbitrary 0.5% / 1.5% floors, which inflated quiet-market forecasts.
   const horizonScaleBars = tradeStyle === 'swing' ? 10 : 8;
-  const atrHorizonMovePct = Math.sqrt(horizonScaleBars) * (lastAtr / Math.max(price, 1e-8)) * 100 * 0.82;
-  const candidateExpectedAbsPct =
-    initialPlan.tpPct !== null
-      ? Math.max(Math.min(initialPlan.tpPct, atrHorizonMovePct), Math.min(initialPlan.tpPct, 1.5))
-      : Math.max(0.5, atrHorizonMovePct);
+  const atrHorizonMovePct = Math.max(
+    0,
+    Math.sqrt(horizonScaleBars) * (lastAtr / Math.max(price, 1e-8)) * 100 * 0.82
+  );
+  const validTpPct = typeof initialPlan.tpPct === 'number' && Number.isFinite(initialPlan.tpPct) && initialPlan.tpPct > 0
+    ? initialPlan.tpPct
+    : null;
+  const candidateExpectedAbsPct = validTpPct !== null
+    ? Math.min(validTpPct, atrHorizonMovePct)
+    : atrHorizonMovePct;
 
   // Early lossless False-Signal check before allocating full indicatorRows or running ML/Backtest.
   // Use expectedMovePct: 999 so early pruning only checks ML-independent rules (1-6) and never prematurely

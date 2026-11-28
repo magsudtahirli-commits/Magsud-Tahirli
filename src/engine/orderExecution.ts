@@ -387,12 +387,18 @@ export function computeProjectedMove(input: {
   const isSell = input.signal === 'STRONG SELL' || input.signal === 'SELL / BEARISH BIAS';
   const sign = isBuy ? 1 : isSell ? -1 : 0;
 
-  const rawBase =
-    typeof input.tpPct === 'number' && Number.isFinite(input.tpPct) && input.tpPct > 0
-      ? input.tpPct
-      : typeof input.expectedMovePct === 'number' && Number.isFinite(input.expectedMovePct) && input.expectedMovePct > 0
+  // The projected move must display the model's forecast, not the distance to
+  // the user-facing TP1 target. TP1 is only a fallback when no model forecast
+  // is available; TP2 remains a separate structural extension reference.
+  const modelMove =
+    typeof input.expectedMovePct === 'number' && Number.isFinite(input.expectedMovePct) && input.expectedMovePct > 0
       ? input.expectedMovePct
       : 0;
+  const targetMove =
+    typeof input.tpPct === 'number' && Number.isFinite(input.tpPct) && input.tpPct > 0
+      ? input.tpPct
+      : 0;
+  const rawBase = modelMove > 0 ? modelMove : targetMove;
 
   const rawExt =
     typeof input.tp2Pct === 'number' && Number.isFinite(input.tp2Pct) && input.tp2Pct > rawBase
@@ -436,7 +442,7 @@ export function computeProjectedMove(input: {
     netEdgePct,
     headline: fmt(movePct),
     directionLabel: sign > 0 ? 'Projected Upside' : 'Projected Downside',
-    subtext: parts.length > 0 ? parts.join(' · ') : sign > 0 ? 'Estimated upside move' : 'Estimated downside move',
+    subtext: parts.length > 0 ? parts.join(' · ') : modelMove > 0 ? (sign > 0 ? 'Model-estimated upside' : 'Model-estimated downside') : (sign > 0 ? 'Structural TP1 fallback; model estimate unavailable' : 'Structural TP1 fallback; model estimate unavailable'),
   };
 }
 

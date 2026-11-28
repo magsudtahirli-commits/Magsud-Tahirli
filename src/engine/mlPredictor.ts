@@ -714,9 +714,12 @@ export function runWalkForwardMLPredictor(
         ? 'NO TRADE' : buyProbability > sellProbability ? 'BUY' : 'SELL';
     const directionProbability = predictedDirection === 'BUY' ? buyProbability : predictedDirection === 'SELL' ? sellProbability : 0;
     const cost = Math.max(0, finiteOr(getRoundTripTransactionCostPct(market), 0));
-    // Legacy display estimate, NOT expected profit: it does not account for losses.
+    // Forecast magnitude is conditional on the selected direction. Do not
+    // multiply it by direction probability: that mixes two different quantities
+    // (move size and confidence) and systematically shrinks the displayed move.
+    // Costs are deducted once; probability remains available as a separate field.
     const expectedMovePct = predictedDirection === 'NO TRADE' ? 0
-      : Number(Math.max(0, directionProbability / 100 * expectedMoveAbsPct - cost).toFixed(2));
+      : Number(Math.max(0, expectedMoveAbsPct - cost).toFixed(2));
     return { buyProbability, sellProbability, noTradeProbability, predictedDirection, expectedMovePct,
       signalStrength: Math.round(Math.max(featBuy, featSell)),
       buyScore: currentOrtho.buyScore, sellScore: currentOrtho.sellScore, noTradeScore: currentOrtho.noTradeScore,
@@ -828,5 +831,7 @@ export function runWalkForwardMLPredictor(
     probabilities,
   };
 }
+
+
 
 

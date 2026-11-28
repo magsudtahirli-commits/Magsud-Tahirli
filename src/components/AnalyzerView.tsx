@@ -839,7 +839,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                     <div className="text-[9px] font-mono text-slate-400 uppercase whitespace-nowrap">
                       {projectedMove?.direction === 'FLAT'
                         ? 'Projected Move'
-                        : `${projectedMove?.directionLabel || 'Projected Move'} (TP1)`}
+                        : `${projectedMove?.directionLabel || 'Projected Move'}`}
                     </div>
                     <div
                       className={`text-sm sm:text-base font-black font-mono mt-0.5 tabular-nums ${
