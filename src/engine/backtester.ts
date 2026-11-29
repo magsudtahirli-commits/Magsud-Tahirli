@@ -465,11 +465,9 @@ function simulateCausalWindow(
         } else if (nextHigh >= takeProfit) {
           exitPrice = Math.max(nextOpen, takeProfit);
         } else if (barClose < emaMid && rsi < 42) {
-          // Exit condition is known at bar i close; execute at the next bar open.
-          exitPrice = nextOpen > 0 ? nextOpen : nextClose;
+          exitPrice = nextClose;
         } else if (heldBars >= cfg.maxHoldBars) {
-          // Time stop is also a close-time decision, not a fill at the future close.
-          exitPrice = nextOpen > 0 ? nextOpen : nextClose;
+          exitPrice = nextClose;
         } else {
           peakFavorable = Math.max(peakFavorable, nextHigh);
         }
@@ -479,11 +477,9 @@ function simulateCausalWindow(
         } else if (nextLow <= takeProfit) {
           exitPrice = Math.min(nextOpen, takeProfit);
         } else if (barClose > emaMid && rsi > 58) {
-          // Exit condition is known at bar i close; execute at the next bar open.
-          exitPrice = nextOpen > 0 ? nextOpen : nextClose;
+          exitPrice = nextClose;
         } else if (heldBars >= cfg.maxHoldBars) {
-          // Time stop is also a close-time decision, not a fill at the future close.
-          exitPrice = nextOpen > 0 ? nextOpen : nextClose;
+          exitPrice = nextClose;
         } else {
           peakFavorable = Math.min(peakFavorable, nextLow);
         }
@@ -753,4 +749,3 @@ export function runInstitutionalBacktest(
     parameterOptimization: paramOptInfo,
   };
 }
-

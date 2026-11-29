@@ -19,7 +19,6 @@ import {
   MarketStructureAnalysis,
   MTFAnalysis,
   RegimeAnalysis,
-  RegimeWeights,
   SignalProbabilities,
   MLPredictionMetrics,
   FalseSignalReport,
@@ -51,47 +50,6 @@ import {
   MarketBenchmarkData,
   RelativeStrengthSnapshot,
 } from './marketContext';
-
-// ---------------------------------------------------------------------------
-// Regime-based score multipliers (kept inside this file so there is no extra
-// module for the dev server to fail to resolve).
-// ---------------------------------------------------------------------------
-export interface RegimeScoreMultipliers {
-  trend: number;
-  momentum: number;
-  volume: number;
-  structure: number;
-  meanReversion: number;
-  mtf: number;
-  noTradeDampener: number;
-}
-
-const clampRegimeValue = (value: number, min: number, max: number): number =>
-  Math.min(max, Math.max(min, Number.isFinite(value) ? value : 1));
-
-/**
- * Convert the detector's regime weights into conservative score multipliers.
- * Narrow bounds keep a regime label from overwhelming the evidence.
- * Weights are relative to a 0.18 reference allocation.
- */
-export function getRegimeScoreMultipliers(weights?: RegimeWeights | null): RegimeScoreMultipliers {
-  if (!weights) {
-    return { trend: 1, momentum: 1, volume: 1, structure: 1, meanReversion: 1, mtf: 1, noTradeDampener: 1 };
-  }
-  const relative = (weight: number): number => clampRegimeValue(0.75 + (weight / 0.18) * 0.25, 0.75, 1.30);
-  const noTrade = clampRegimeValue(weights.noTradeBias, 0, 0.5);
-  return {
-    trend: relative(weights.trend),
-    momentum: relative(weights.momentum),
-    volume: relative(weights.volume),
-    structure: relative(weights.structure),
-    meanReversion: relative(weights.meanReversion),
-    mtf: relative(weights.mtf),
-    // At most a 15% reduction: uncertainty should favor WAIT, not reverse direction.
-    noTradeDampener: 1 - Math.min(0.15, noTrade * 0.30),
-  };
-}
-
 
 export const CFG = {
   MIN_BARS: 100,
@@ -1457,7 +1415,6 @@ export function computeBarSignalAt(
 
   const reasons: string[] = [];
   const warnings: string[] = [];
-  const regimeMultipliers = getRegimeScoreMultipliers(regimeAnalysis?.weights);
 
   // Build normalized non-overlapping factor contributions scaled to [-7, +7]
   let netEdge = 0;
@@ -1549,7 +1506,7 @@ export function computeBarSignalAt(
     trendSignal += fwTrendDelta;
   }
 
-  netEdge += Math.max(-2.15, Math.min(2.15, trendSignal)) * regimeMultipliers.trend;
+  netEdge += Math.max(-2.15, Math.min(2.15, trendSignal));
 
   // 2. ADX Strength, DI Dominance & Market Structure (BOS / ChoCH / HH-HL / Liquidity Sweeps)
   let structSignal = 0;
@@ -1679,7 +1636,7 @@ export function computeBarSignalAt(
       );
     }
   }
-  netEdge += Math.max(-2.0, Math.min(2.0, structSignal)) * regimeMultipliers.structure;
+  netEdge += Math.max(-2.0, Math.min(2.0, structSignal));
 
   // 3. Momentum Pillar (MACD + RSI + StochRSI + ROC Acceleration + Divergence)
   let momSignal = 0;
@@ -1779,7 +1736,7 @@ export function computeBarSignalAt(
     momSignal -= 0.4;
     reasons.push(`[RSI] Weak downtrend rally rolling over (${rsi.toFixed(1)})`);
   }
-  netEdge += Math.max(-1.6, Math.min(1.6, momSignal)) * regimeMultipliers.momentum;
+  netEdge += Math.max(-1.6, Math.min(1.6, momSignal));
 
   // 4. Smart-Money Volume Flow (strictly skipped on zero-volume Forex feeds)
   let volSignal = 0;
@@ -1802,7 +1759,7 @@ export function computeBarSignalAt(
       }
     }
   }
-  netEdge += Math.max(-1.0, Math.min(1.0, volSignal)) * regimeMultipliers.volume;
+  netEdge += Math.max(-1.0, Math.min(1.0, volSignal));
 
   // 5. Framework Entry -> Fibonacci Retracement + Volume Profile (POC/VAH/VAL) & Zones
   if (inFib) reasons.push('[ENTRY] Price inside 38.2%-61.8% Fibonacci golden pocket');
@@ -1846,12 +1803,12 @@ export function computeBarSignalAt(
     if (bullHoldCandle) {
       fwEntryDelta = nearVal || nearPoc ? 0.7 : 0.55;
       fwEntryBull = true;
-      netEdge += fwEntryDelta * regimeMultipliers.meanReversion;
+      netEdge += fwEntryDelta;
       reasons.push('[FRAMEWORK·ENTRY] Fib golden retracement + Volume Profile Value Area support');
     } else if (bearRejectCandle) {
       fwEntryDelta = nearVah || nearPoc ? -0.65 : -0.45;
       fwEntryBear = true;
-      netEdge += fwEntryDelta * regimeMultipliers.meanReversion;
+      netEdge += fwEntryDelta;
       reasons.push('[FRAMEWORK·ENTRY] Fib golden retracement + Volume Profile Value Area rejection');
     }
   } else if (
@@ -1861,7 +1818,7 @@ export function computeBarSignalAt(
   ) {
     fwEntryDelta = (inFibRetrace && (nearVal || nearPoc)) ? 0.5 : 0.3;
     fwEntryBull = true;
-    netEdge += fwEntryDelta * regimeMultipliers.meanReversion;
+    netEdge += fwEntryDelta;
     reasons.push(
       `[FRAMEWORK·ENTRY] Bullish entry near ${inFibRetrace ? 'Fib retracement' : ''}${
         inFibRetrace && (nearVal || nearPoc) ? ' + ' : ''
@@ -1874,7 +1831,7 @@ export function computeBarSignalAt(
   ) {
     fwEntryDelta = (inFibRetrace && (nearVah || nearPoc)) ? -0.5 : -0.3;
     fwEntryBear = true;
-    netEdge += fwEntryDelta * regimeMultipliers.meanReversion;
+    netEdge += fwEntryDelta;
     reasons.push(
       `[FRAMEWORK·ENTRY] Bearish rejection near ${inFibRetrace ? 'Fib retracement' : ''}${
         inFibRetrace && (nearVah || nearPoc) ? ' + ' : ''
@@ -1958,18 +1915,18 @@ export function computeBarSignalAt(
   let fwRevDelta = 0;
   if (bullRevHits >= 3 && bullRevHits > bearRevHits) {
     fwRevDelta = bullRevHits === 4 ? 0.95 : 0.65;
-    netEdge += fwRevDelta * regimeMultipliers.meanReversion;
+    netEdge += fwRevDelta;
     reasons.push(`[FRAMEWORK·REVERSAL] Bullish Trend Reversal ${bullRevHits}/4 (${bullRevList.join(' + ')})`);
   } else if (bearRevHits >= 3 && bearRevHits > bullRevHits) {
     fwRevDelta = bearRevHits === 4 ? -0.95 : -0.65;
-    netEdge += fwRevDelta * regimeMultipliers.meanReversion;
+    netEdge += fwRevDelta;
     reasons.push(`[FRAMEWORK·REVERSAL] Bearish Trend Reversal ${bearRevHits}/4 (${bearRevList.join(' + ')})`);
   } else if (bullRevHits === 2 && macdBullRev && netEdge > 0) {
     fwRevDelta = 0.25;
-    netEdge += fwRevDelta * regimeMultipliers.meanReversion;
+    netEdge += fwRevDelta;
   } else if (bearRevHits === 2 && macdBearRev && netEdge < 0) {
     fwRevDelta = -0.25;
-    netEdge += fwRevDelta * regimeMultipliers.meanReversion;
+    netEdge += fwRevDelta;
   }
 
   // 6. Framework Pillar 3: Support/Resistance -> EMA200 + RSI + Volatility Control
@@ -2090,7 +2047,7 @@ export function computeBarSignalAt(
   }
 
   // 8. Multi-Timeframe Alignment (with Validated Reversal exception)
-  const htfBoost = (isDaytrade ? 0.6 : 0.95) * regimeMultipliers.mtf;
+  const htfBoost = isDaytrade ? 0.6 : 0.95;
   if (htfBias === 'BULLISH') {
     if (netEdge > 0.5) {
       netEdge += htfBoost;
@@ -2187,22 +2144,11 @@ export function computeBarSignalAt(
     }
   }
 
-  if (regimeMultipliers.noTradeDampener < 0.97) {
-    netEdge *= regimeMultipliers.noTradeDampener;
-    warnings.push('Regime has elevated no-trade bias — directional conviction reduced');
-  }
-
   const clampedRaw = Math.max(-7, Math.min(7, netEdge));
   const score = Math.round(clampedRaw);
 
   // Pillar count summary for agreement tracking
-  const pillars = [
-    trendSignal * regimeMultipliers.trend,
-    structSignal * regimeMultipliers.structure,
-    momSignal * regimeMultipliers.momentum,
-    volSignal * regimeMultipliers.volume,
-    htfBias === 'BULLISH' ? regimeMultipliers.mtf : htfBias === 'BEARISH' ? -regimeMultipliers.mtf : 0,
-  ];
+  const pillars = [trendSignal, structSignal, momSignal, volSignal, htfBias === 'BULLISH' ? 1 : htfBias === 'BEARISH' ? -1 : 0];
   for (const pv of pillars) {
     if (score >= 0) {
       if (pv > 0.25) alignedPillars++;
