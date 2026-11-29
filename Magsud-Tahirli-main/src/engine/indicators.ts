@@ -52,46 +52,7 @@ import {
   RelativeStrengthSnapshot,
 } from './marketContext';
 
-// ---------------------------------------------------------------------------
-// Regime-based score multipliers (kept inside this file so there is no extra
-// module for the dev server to fail to resolve).
-// ---------------------------------------------------------------------------
-export interface RegimeScoreMultipliers {
-  trend: number;
-  momentum: number;
-  volume: number;
-  structure: number;
-  meanReversion: number;
-  mtf: number;
-  noTradeDampener: number;
-}
-
-const clampRegimeValue = (value: number, min: number, max: number): number =>
-  Math.min(max, Math.max(min, Number.isFinite(value) ? value : 1));
-
-/**
- * Convert the detector's regime weights into conservative score multipliers.
- * Narrow bounds keep a regime label from overwhelming the evidence.
- * Weights are relative to a 0.18 reference allocation.
- */
-export function getRegimeScoreMultipliers(weights?: RegimeWeights | null): RegimeScoreMultipliers {
-  if (!weights) {
-    return { trend: 1, momentum: 1, volume: 1, structure: 1, meanReversion: 1, mtf: 1, noTradeDampener: 1 };
-  }
-  const relative = (weight: number): number => clampRegimeValue(0.75 + (weight / 0.18) * 0.25, 0.75, 1.30);
-  const noTrade = clampRegimeValue(weights.noTradeBias, 0, 0.5);
-  return {
-    trend: relative(weights.trend),
-    momentum: relative(weights.momentum),
-    volume: relative(weights.volume),
-    structure: relative(weights.structure),
-    meanReversion: relative(weights.meanReversion),
-    mtf: relative(weights.mtf),
-    // At most a 15% reduction: uncertainty should favor WAIT, not reverse direction.
-    noTradeDampener: 1 - Math.min(0.15, noTrade * 0.30),
-  };
-}
-
+import { getRegimeScoreMultipliers } from './regimeWeighting';
 
 export const CFG = {
   MIN_BARS: 100,
@@ -3659,7 +3620,9 @@ function wouldFailCachedPreGate(
     if (!canMatchWanted) return true;
   }
   if (isSniper && g.initialRiskReward < SNIPER_MIN_RR) return true;
-  if (targetProfitPct > 0 && g.bestTargetPct < targetProfitPct) return true;
+  // Minimum Gain cannot be evaluated at this pre-ML stage. The calibrated forecast
+  // is checked after the full evaluation by passesPrecisionFilter.
+  void targetProfitPct;
   if (
     maxRiskPct > 0 &&
     (g.initialSlPct === null || !Number.isFinite(g.initialSlPct) || g.initialSlPct <= 0 || g.initialSlPct > maxRiskPct)
@@ -4247,10 +4210,8 @@ function runEvaluationPipeline(
     savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, initialSlPct, null, false);
     return null;
   }
-  if (targetProfitPct > 0 && bestTargetPct < targetProfitPct) {
-    savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, initialSlPct, null, false);
-    return null;
-  }
+  // Do not pre-filter on structural TP1/TP2. Minimum Gain is applied only after
+  // the causal/ML forecast exists, via passesPrecisionFilter.
   if (
     maxRiskPct > 0 &&
     (initialSlPct === null || !Number.isFinite(initialSlPct) || initialSlPct <= 0 || initialSlPct > maxRiskPct)
@@ -4322,14 +4283,9 @@ function runEvaluationPipeline(
     flags.enable52wAndMomentum12_1
   );
 
-  if (
-    effectiveHoldDays <= 21 &&
-    initialPlan.tpPct !== null &&
-    initialPlan.tpPct > 0 &&
-    probabilities.expectedMovePct > initialPlan.tpPct
-  ) {
-    probabilities.expectedMovePct = Number(initialPlan.tpPct.toFixed(2));
-  }
+  // Keep the statistically calibrated forecast independent of structural TP1/TP2.
+  // Structural targets can be nearer or farther than the expected move; they are not
+  // a valid cap or replacement for the forecast.
 
   // Dedicated False-Signal Filtering & Entry Timing Validation
   const falseSignalReport: FalseSignalReport = evaluateFalseSignalFilter({

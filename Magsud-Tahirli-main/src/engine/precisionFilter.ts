@@ -219,6 +219,35 @@ export function evaluateSniperChecklist(
   };
 }
 
+
+/**
+ * Minimum Gain is defined against the same calibrated, cost-adjusted expected move
+ * shown in the analyzer and screener. Structural TP1/TP2 distances are execution
+ * references, not forecasts, and must never qualify a candidate by themselves.
+ */
+export function passesMinimumProjectedMove(
+  ev: Pick<EvaluationResult, 'signal' | 'probabilities'>,
+  minimumPct: number
+): boolean {
+  if (!Number.isFinite(minimumPct) || minimumPct <= 0) return true;
+
+  const forecast = ev.probabilities?.expectedMovePct;
+  if (typeof forecast !== 'number' || !Number.isFinite(forecast) || forecast <= 0) return false;
+
+  const expectedDirection = ev.signal === 'STRONG BUY' || ev.signal === 'BUY / BULLISH BIAS'
+    ? 'BUY'
+    : ev.signal === 'STRONG SELL' || ev.signal === 'SELL / BEARISH BIAS'
+      ? 'SELL'
+      : 'NO TRADE';
+
+  if (expectedDirection === 'NO TRADE' || ev.probabilities?.predictedDirection !== expectedDirection) {
+    return false;
+  }
+
+  // Compare the unrounded numeric forecast; display rounding cannot change eligibility.
+  return forecast + Number.EPSILON >= minimumPct;
+}
+
 export interface PrecisionFilterCriteria {
   minConfidence?: number;
   minWinRate?: number;
@@ -248,11 +277,8 @@ export function passesPrecisionFilter(
     return false;
   }
 
-  if (targetProfitPct > 0) {
-    const bestTargetPct = Math.max(ev.tpPct ?? 0, ev.tp2Pct ?? 0);
-    if (bestTargetPct < targetProfitPct) {
-      return false;
-    }
+  if (targetProfitPct > 0 && !passesMinimumProjectedMove(ev, targetProfitPct)) {
+    return false;
   }
 
   if (maxRiskPct > 0) {

@@ -39,8 +39,6 @@ interface CompletedTrade {
   netRet: number;
   realizedR: number;
   regime: string;
-  /** Max adverse excursion: worst % the price moved against the position while it was open (>= 0). */
-  maePct: number;
 }
 
 /** Minimum closed trades before an in-sample parameter set may be ranked at all. */
@@ -282,20 +280,6 @@ function simulateCausalWindow(
   let takeProfit = 0;
   let initialRisk = 0;
   let peakFavorable = 0;
-  // Drawdown tracking: equity only changes when a trade closes, so we also track the
-  // worst open-trade (mark-to-market) equity, otherwise drawdown is understated.
-  let entryEquity = 1.0;
-  let tradeWorstEquity = Infinity;
-  let tradeMaePct = 0;
-  const markAdverse = (extremePrice: number): void => {
-    if (!(entryPrice > 0) || !(extremePrice > 0)) return;
-    const unrealized = isLong
-      ? (extremePrice * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
-      : (entryPrice * (1 - sideFee) - extremePrice * (1 + sideFee)) / (entryPrice * (1 + sideFee));
-    tradeWorstEquity = Math.min(tradeWorstEquity, entryEquity * (1 + unrealized));
-    const adverse = isLong ? (entryPrice - extremePrice) / entryPrice : (extremePrice - entryPrice) / entryPrice;
-    tradeMaePct = Math.max(tradeMaePct, adverse * 100);
-  };
   let entryRegime = 'DEVELOPING TREND';
 
   const trades: CompletedTrade[] = [];
@@ -414,10 +398,6 @@ function simulateCausalWindow(
           initialRisk = Math.max(stopLoss - entryPrice, entryPrice * 0.005);
         }
         inPos = true;
-        entryEquity = equity;
-        tradeWorstEquity = Infinity;
-        tradeMaePct = 0;
-        markAdverse(isLong ? nextLow : nextHigh);
 
         // Check entry bar (nextBar = i + 1) immediately for intrabar SL/TP hit (NO entry-bar immunity!)
         let exitPrice: number | null = null;
@@ -440,7 +420,7 @@ function simulateCausalWindow(
             initialRisk > 0
               ? (isLong ? exitPrice - entryPrice : entryPrice - exitPrice) / initialRisk
               : 0;
-          trades.push({ netRet, realizedR, regime: entryRegime, maePct: tradeMaePct });
+          trades.push({ netRet, realizedR, regime: entryRegime });
           inPos = false;
         }
       }
@@ -479,7 +459,6 @@ function simulateCausalWindow(
       }
 
       let exitPrice: number | null = null;
-      let exitAtOpen = false;
       if (isLong) {
         if (nextLow <= stopLoss) {
           exitPrice = Math.min(nextOpen, stopLoss);
@@ -487,11 +466,9 @@ function simulateCausalWindow(
           exitPrice = Math.max(nextOpen, takeProfit);
         } else if (barClose < emaMid && rsi < 42) {
           // Exit condition is known at bar i close; execute at the next bar open.
-          exitAtOpen = true;
           exitPrice = nextOpen > 0 ? nextOpen : nextClose;
         } else if (heldBars >= cfg.maxHoldBars) {
           // Time stop is also a close-time decision, not a fill at the future close.
-          exitAtOpen = true;
           exitPrice = nextOpen > 0 ? nextOpen : nextClose;
         } else {
           peakFavorable = Math.max(peakFavorable, nextHigh);
@@ -503,19 +480,14 @@ function simulateCausalWindow(
           exitPrice = Math.min(nextOpen, takeProfit);
         } else if (barClose > emaMid && rsi > 58) {
           // Exit condition is known at bar i close; execute at the next bar open.
-          exitAtOpen = true;
           exitPrice = nextOpen > 0 ? nextOpen : nextClose;
         } else if (heldBars >= cfg.maxHoldBars) {
           // Time stop is also a close-time decision, not a fill at the future close.
-          exitAtOpen = true;
           exitPrice = nextOpen > 0 ? nextOpen : nextClose;
         } else {
           peakFavorable = Math.min(peakFavorable, nextLow);
         }
       }
-
-      // The bar's adverse extreme only counts if we were still in the trade during it.
-      markAdverse(exitAtOpen ? nextOpen : isLong ? nextLow : nextHigh);
 
       if (exitPrice !== null && entryPrice > 0) {
         const netRet = isLong
@@ -526,16 +498,14 @@ function simulateCausalWindow(
           initialRisk > 0
             ? (isLong ? exitPrice - entryPrice : entryPrice - exitPrice) / initialRisk
             : 0;
-        trades.push({ netRet, realizedR, regime: entryRegime, maePct: tradeMaePct });
+        trades.push({ netRet, realizedR, regime: entryRegime });
         inPos = false;
       }
     }
 
-    const lowestEquity = Math.min(equity, tradeWorstEquity);
-    const dd = ((lowestEquity - peakEquity) / peakEquity) * 100;
-    if (dd < maxDrawdown) maxDrawdown = dd;
     if (equity > peakEquity) peakEquity = equity;
-    if (!inPos) tradeWorstEquity = Infinity;
+    const dd = ((equity - peakEquity) / peakEquity) * 100;
+    if (dd < maxDrawdown) maxDrawdown = dd;
   }
 
   // Mark-to-market open trade cleanly at final bar `endIdx` close
@@ -549,9 +519,7 @@ function simulateCausalWindow(
       initialRisk > 0
         ? (isLong ? finalClose - entryPrice : entryPrice - finalClose) / initialRisk
         : 0;
-    trades.push({ netRet, realizedR, regime: entryRegime, maePct: tradeMaePct });
-    const finalDd = ((equity - peakEquity) / peakEquity) * 100;
-    if (finalDd < maxDrawdown) maxDrawdown = finalDd;
+    trades.push({ netRet, realizedR, regime: entryRegime });
   }
 
   let sharpeRatio = 0;
@@ -594,9 +562,6 @@ export function runInstitutionalBacktest(
       winRate: 0,
       profitFactor: 0,
       maxDrawdown: 0,
-      typicalTradeDrawdownPct: 0,
-      stressTradeDrawdownPct: 0,
-      worstTradeDrawdownPct: 0,
       avgRR: 0,
       avgWinPct: 0,
       avgLossPct: 0,
@@ -759,16 +724,6 @@ export function runInstitutionalBacktest(
   const expectancyTStat = summarizeTradeReturns(trades).tStat;
   const winRateLowerBound = wilsonLowerBound(winningTrades, tradesCount) * 100;
 
-  // Per-trade drawdown (max adverse excursion): how far a typical / bad / worst trade went against you.
-  const maeSorted = trades.map((t) => t.maePct).filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
-  const maeQuantile = (q: number): number => {
-    if (maeSorted.length === 0) return 0;
-    const pos = (maeSorted.length - 1) * q;
-    const lo = Math.floor(pos);
-    const hi = Math.ceil(pos);
-    return maeSorted[lo] + (maeSorted[hi] - maeSorted[lo]) * (pos - lo);
-  };
-
   const byRegime: RegimePerformanceBreakdown[] = Array.from(regimeBuckets.entries()).map(([regime, stats]) => ({
     regime,
     trades: stats.trades,
@@ -786,9 +741,6 @@ export function runInstitutionalBacktest(
     winRate: Number(winRate.toFixed(1)),
     profitFactor: Number(Math.min(9.99, profitFactor).toFixed(2)),
     maxDrawdown: Number(finalSim.maxDrawdown.toFixed(2)),
-    typicalTradeDrawdownPct: Number(maeQuantile(0.5).toFixed(2)),
-    stressTradeDrawdownPct: Number(maeQuantile(0.9).toFixed(2)),
-    worstTradeDrawdownPct: Number((maeSorted.length ? maeSorted[maeSorted.length - 1] : 0).toFixed(2)),
     avgRR: Number(avgRR.toFixed(2)),
     avgWinPct: Number(avgWinPct.toFixed(2)),
     avgLossPct: Number(avgLossPct.toFixed(2)),

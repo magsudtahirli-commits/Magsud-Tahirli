@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeOrderExecution, computeProjectedMove, evaluateScreenerOrderMatch } from './orderExecution';
+import { passesMinimumProjectedMove, passesPrecisionFilter } from './precisionFilter';
 import { EvaluationResult } from '../types/market';
 
 function makeEval(overrides: Partial<EvaluationResult> = {}): EvaluationResult {
@@ -252,11 +253,17 @@ test('computeProjectedMove calculates signed move %, extended %, and neutral fal
     expectedMovePct: 6.4,
   });
   assert.equal(buyProj.direction, 'UP');
-  assert.equal(buyProj.movePct, 12.5);
+  assert.equal(buyProj.movePct, 6.4);
   assert.equal(buyProj.extendedMovePct, 20.8);
   assert.equal(buyProj.netEdgePct, 6.4);
-  assert.equal(buyProj.headline, '+12.5%');
+  assert.equal(buyProj.headline, '+6.4%');
   assert.equal(buyProj.directionLabel, 'Projected Upside');
+  const conflictingBuy = computeProjectedMove({
+    signal: 'STRONG BUY', tpPct: 12.5, tp2Pct: 20.8,
+    expectedMovePct: 6.4, predictedDirection: 'SELL',
+  });
+  assert.equal(conflictingBuy.direction, 'FLAT');
+  assert.equal(conflictingBuy.movePct, 0);
 
   const sellProj = computeProjectedMove({
     signal: 'STRONG SELL',
@@ -265,10 +272,10 @@ test('computeProjectedMove calculates signed move %, extended %, and neutral fal
     expectedMovePct: 4.1,
   });
   assert.equal(sellProj.direction, 'DOWN');
-  assert.equal(sellProj.movePct, -9.2);
+  assert.equal(sellProj.movePct, -4.1);
   assert.equal(sellProj.extendedMovePct, -15.4);
   assert.equal(sellProj.netEdgePct, -4.1);
-  assert.equal(sellProj.headline, '-9.2%');
+  assert.equal(sellProj.headline, '-4.1%');
   assert.equal(sellProj.directionLabel, 'Projected Downside');
 
   const mlFallbackProj = computeProjectedMove({
@@ -430,3 +437,30 @@ test('computeOrderExecution anchors Limit Order entry prices using Fibonacci ret
   );
 });
 
+
+
+test('minimum projected move uses the calibrated forecast, never TP1 or TP2', () => {
+  const base = makeEval({
+    signal: 'STRONG BUY', tpPct: 35, tp2Pct: 60,
+    probabilities: {
+      buyProbability: 72, sellProbability: 12, noTradeProbability: 16,
+      predictedDirection: 'BUY', expectedMovePct: 24.99, signalStrength: 72,
+      buyScore: 72, sellScore: 12, noTradeScore: 16,
+      supportingEvidence: [], conflictingEvidence: [],
+    },
+  });
+  assert.equal(passesMinimumProjectedMove(base, 25), false);
+  assert.equal(passesMinimumProjectedMove({ ...base, probabilities: { ...base.probabilities!, expectedMovePct: 25 } }, 25), true);
+  assert.equal(passesMinimumProjectedMove({ ...base, probabilities: { ...base.probabilities!, expectedMovePct: 30, predictedDirection: 'SELL' } }, 25), false);
+  assert.equal(passesMinimumProjectedMove({ ...base, probabilities: { ...base.probabilities!, expectedMovePct: 0 } }, 25), false);
+  assert.equal(passesPrecisionFilter(base, { precisionMode: 'standard', minWinRate: 0, targetProfitPct: 25 }), false);
+  assert.equal(passesPrecisionFilter({ ...base, probabilities: { ...base.probabilities!, expectedMovePct: 25 } }, {
+    precisionMode: 'standard', minWinRate: 0, targetProfitPct: 25,
+  }), true);
+});
+
+test('projected move is zero when no calibrated forecast exists despite distant targets', () => {
+  const projection = computeProjectedMove({ signal: 'STRONG BUY', tpPct: 12, tp2Pct: 25, expectedMovePct: null });
+  assert.equal(projection.movePct, 0);
+  assert.equal(projection.direction, 'FLAT');
+});

@@ -382,6 +382,7 @@ export function computeProjectedMove(input: {
   tpPct?: number | null;
   tp2Pct?: number | null;
   expectedMovePct?: number | null;
+  predictedDirection?: 'BUY' | 'SELL' | 'NO TRADE';
 }): ProjectedMoveSummary {
   const isBuy = input.signal === 'STRONG BUY' || input.signal === 'BUY / BULLISH BIAS';
   const isSell = input.signal === 'STRONG SELL' || input.signal === 'SELL / BEARISH BIAS';
@@ -402,20 +403,17 @@ export function computeProjectedMove(input: {
       ? input.tp2Pct
       : null;
 
-  const rawBase = rawCalibrated ?? rawTp1 ?? 0;
+  // A missing calibrated forecast is unknown, not permission to substitute a distant target.
+  const rawBase = rawCalibrated ?? 0;
 
-  const rawExt =
-    rawCalibrated !== null
-      ? rawTp2 !== null && rawTp2 > rawBase
-        ? rawTp2
-        : rawTp1 !== null && rawTp1 > rawBase
-        ? rawTp1
-        : null
-      : rawTp2 !== null && rawTp2 > rawBase
-      ? rawTp2
-      : null;
+  // TP1/TP2 are structural execution levels. Keep the furthest one as context only;
+  // never use it as the expected move or as a substitute for the forecast.
+  const rawExt = rawTp2 !== null && (rawTp1 === null || rawTp2 > rawTp1)
+    ? rawTp2
+    : rawTp1;
 
-  if (sign === 0 || rawBase <= 0) {
+  const forecastDirection = isBuy ? 'BUY' : isSell ? 'SELL' : 'NO TRADE';
+  if (sign === 0 || rawBase <= 0 || (input.predictedDirection !== undefined && input.predictedDirection !== forecastDirection)) {
     return {
       direction: 'FLAT',
       movePct: 0,
@@ -441,7 +439,7 @@ export function computeProjectedMove(input: {
       parts.push(`TP2 ${fmt(sign * Math.abs(rawTp2))}`);
     }
   } else if (extendedMovePct !== null) {
-    parts.push(`${sign > 0 ? 'Up to' : 'Down to'} ${fmt(extendedMovePct)}`);
+    parts.push(`Structural target ${fmt(extendedMovePct)} (not forecast)`);
   }
 
   return {

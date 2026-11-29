@@ -89,7 +89,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   const [targetLimitPrice, setTargetLimitPrice] = useState('');
   const [minAvgVolume, setMinAvgVolume] = useState('0');
   const [targetProfitPct, setTargetProfitPct] = useState('');
-  const [maxRiskPct, setMaxRiskPct] = useState('');
   const [selectedVolRatings, setSelectedVolRatings] = useState<number[]>([]);
 
   const toggleVolRating = (lvl: number) => {
@@ -171,7 +170,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
     const pLo = minPrice.trim() ? parseFloat(minPrice) : 0;
     const pHi = maxPrice.trim() ? parseFloat(maxPrice) : Infinity;
     const profitGoal = targetProfitPct.trim() ? parseFloat(targetProfitPct) : 0;
-    const riskCap = maxRiskPct.trim() ? parseFloat(maxRiskPct) : 0;
     const parsedLimit =
       orderTypeFilter === 'limit' && targetLimitPrice.trim()
         ? parseFloat(targetLimitPrice)
@@ -203,7 +201,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
       minWinRate: precisionMode === 'sniper' && signalChoice !== '5' ? DEFAULT_MIN_WIN_RATE : 0,
       precisionMode: signalChoice === '5' ? 'standard' : precisionMode,
       targetProfitPct: isNaN(profitGoal) ? 0 : Math.max(0, profitGoal),
-      maxRiskPct: isNaN(riskCap) ? 0 : Math.max(0, riskCap),
       volatilityRatings: selectedVolRatings.length > 0 ? selectedVolRatings : undefined,
     };
 
@@ -513,6 +510,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         tpPct: r.TPPct,
         tp2Pct: r.TP2Pct,
         expectedMovePct: r.ExpectedMovePct,
+        predictedDirection: r.PredictedDirection,
       });
       return [
         r.Ticker,
@@ -821,7 +819,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   : 'All Orders'}
               </span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-[1fr_84px_84px] gap-1.5 min-w-0">
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_92px] gap-1.5 min-w-0">
               <div className="relative min-w-0">
                 <select
                   aria-label="Signal filter"
@@ -850,21 +848,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   onChange={(e) => setTargetProfitPct(e.target.value)}
                   placeholder="Min Gain"
                   className="w-full pl-2 pr-5 py-1.5 bg-[#0a0c12] border border-[#1e2536] rounded text-[11px] leading-tight font-mono text-emerald-300 placeholder-slate-600 focus:outline-none focus:border-emerald-500/60"
-                />
-                <span className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 text-[10px]">%</span>
-              </div>
-              <div
-                className="relative min-w-0"
-                title="Maximum risk: the stop-loss may be at most this % away from the entry price. Setups with no stop-loss (WAIT) are excluded when this is set."
-              >
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  aria-label="Maximum risk percentage"
-                  value={maxRiskPct}
-                  onChange={(e) => setMaxRiskPct(e.target.value)}
-                  placeholder="Max Risk"
-                  className="w-full pl-2 pr-5 py-1.5 bg-[#0a0c12] border border-[#1e2536] rounded text-[11px] leading-tight font-mono text-rose-300 placeholder-slate-600 focus:outline-none focus:border-rose-500/60"
                 />
                 <span className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 text-[10px]">%</span>
               </div>
@@ -1214,7 +1197,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 ? ` · Vol ${selectedVolRatings.join(',')}/10`
                 : ''}
               {targetProfitPct.trim() ? ` · >= +${targetProfitPct}% Target` : ''}
-              {maxRiskPct.trim() && parseFloat(maxRiskPct) > 0 ? ` · <= ${maxRiskPct}% Risk` : ''}
             </span>
           </div>
 
@@ -1280,6 +1262,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                       tpPct: r.TPPct,
                       tp2Pct: r.TP2Pct,
                       expectedMovePct: r.ExpectedMovePct,
+                      predictedDirection: r.PredictedDirection,
                     });
 
                     return (
@@ -1302,14 +1285,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                             {r.Industry && r.Industry !== 'Unknown' ? r.Industry : r.Sector}
                           </div>
                         </td>
-                        <td className="py-1.5 px-2 text-right text-slate-200 tabular-nums">
-                          {formatPrice(r.Price)}
-                          {typeof r.SLPct === 'number' && r.SLPct > 0 && (
-                            <div className="text-[8.5px] text-rose-300/80 mt-0.5" title="Stop-loss distance from entry (risk %)">
-                              Risk {r.SLPct.toFixed(1)}%
-                            </div>
-                          )}
-                        </td>
+                        <td className="py-1.5 px-2 text-right text-slate-200 tabular-nums">{formatPrice(r.Price)}</td>
                         <td className="py-1.5 px-2 text-center">
                           <span
                             className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold ${
@@ -1568,6 +1544,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     tpPct: selectedRow.TPPct,
                     tp2Pct: selectedRow.TP2Pct,
                     expectedMovePct: selectedRow.ExpectedMovePct,
+                    predictedDirection: selectedRow.PredictedDirection,
                   });
                   return (
                     <strong

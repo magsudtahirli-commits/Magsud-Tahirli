@@ -149,6 +149,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
               tpPct: ev.tpPct,
               tp2Pct: ev.tp2Pct,
               expectedMovePct: ev.probabilities?.expectedMovePct,
+              predictedDirection: ev.probabilities?.predictedDirection,
             }),
             riskReward: ev.riskReward,
             volatilityRating: ev.volatilityRating ?? ev.regimeAnalysis?.volatilityRating,
@@ -415,6 +416,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
         tpPct: data.tpPct,
         tp2Pct: data.tp2Pct,
         expectedMovePct: data.probabilities?.expectedMovePct,
+        predictedDirection: data.probabilities?.predictedDirection,
       })
     : null;
 
@@ -775,7 +777,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                 </div>
 
                 {/* Structural Order, Entry Zone & Projected Move (%) */}
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center min-w-0">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center min-w-0">
                   <div
                     className={`px-2 py-2 bg-[#0d1017] rounded-lg min-w-0 flex flex-col justify-between border ${
                       data.orderExecution?.orderType === 'MARKET'
@@ -859,49 +861,6 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       {projectedMove ? projectedMove.subtext : 'No directional move'}
                     </div>
                   </div>
-
-                  {/* Max Drawdown (walk-forward backtest of this exact setup) */}
-                  {(() => {
-                    const bt = data.backtest;
-                    const isLiveData = data.dataSource === 'live';
-                    const hasTrades = isLiveData && !!bt && bt.tradesCount > 0;
-                    const maxDd = hasTrades ? Math.abs(bt.maxDrawdown ?? 0) : 0;
-                    const typDd = hasTrades ? bt.typicalTradeDrawdownPct ?? 0 : 0;
-                    const badDd = hasTrades ? bt.stressTradeDrawdownPct ?? 0 : 0;
-                    const ddColor =
-                      !hasTrades
-                        ? 'text-slate-400'
-                        : maxDd >= 15
-                        ? 'text-rose-400'
-                        : maxDd >= 7
-                        ? 'text-amber-300'
-                        : 'text-emerald-300';
-                    return (
-                      <div
-                        data-testid="max-drawdown-card"
-                        className="px-2 py-2 bg-[#0d1017] border border-rose-500/25 rounded-lg min-w-0 flex flex-col justify-between"
-                        title={
-                          hasTrades
-                            ? `Walk-forward backtest of the engine's core trend rules (EMA / ADX / MACD / OBV / Supertrend) on this symbol over ${bt.tradesCount} trades. Max drawdown = biggest peak-to-trough drop of the strategy equity, including open trades. Trade dip = how far price typically moved against a single trade before it resolved (median / 90th percentile / worst: ${typDd}% / ${badDd}% / ${bt.worstTradeDrawdownPct ?? 0}%). Past results do not guarantee future results.`
-                            : isLiveData
-                            ? 'Not enough historical trades to estimate drawdown.'
-                            : 'Drawdown is hidden because this analysis uses simulated (offline) prices, not live market data.'
-                        }
-                      >
-                        <div className="text-[9px] font-mono text-rose-400 uppercase whitespace-nowrap">Max Drawdown</div>
-                        <div className={`text-xs sm:text-sm font-bold font-mono mt-0.5 tabular-nums ${ddColor}`}>
-                          {hasTrades ? `${maxDd === 0 ? '' : '-'}${maxDd.toFixed(1)}%` : 'N/A'}
-                        </div>
-                        <div className="text-[9px] text-slate-500 font-mono mt-0.5 truncate tabular-nums">
-                          {hasTrades
-                            ? `Trade dip ~${typDd.toFixed(1)}% · bad ${badDd.toFixed(1)}%`
-                            : isLiveData
-                            ? 'Too few trades'
-                            : 'Simulated data'}
-                        </div>
-                      </div>
-                    );
-                  })()}
                 </div>
               </div>
             </div>

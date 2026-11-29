@@ -294,13 +294,7 @@ export interface BacktestResult {
   scoreThreshold: number;
   winRate: number; // 0-100%
   profitFactor: number; // gross profit / gross loss
-  maxDrawdown: number; // negative percentage e.g. -8.4 (worst mark-to-market equity drop, open trades included)
-  /** Median max-adverse-excursion of past trades, % (positive). Typical dip against you before the trade resolves. */
-  typicalTradeDrawdownPct?: number;
-  /** 90th percentile max-adverse-excursion of past trades, % (positive). A bad-but-plausible dip. */
-  stressTradeDrawdownPct?: number;
-  /** Largest max-adverse-excursion of any past trade, % (positive). */
-  worstTradeDrawdownPct?: number;
+  maxDrawdown: number; // negative percentage e.g. -8.4
   avgRR: number; // realized average R-multiple
   avgWinPct?: number;
   avgLossPct?: number;

@@ -77,6 +77,19 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
   const mlProbPart = ev.probabilities
     ? Math.max(ev.probabilities.buyProbability, ev.probabilities.sellProbability) * 0.35
     : 0;
+  const expectedDirection = isBull ? 'BUY' : isBear ? 'SELL' : 'NO TRADE';
+  const forecastIsAligned = ev.probabilities?.predictedDirection === expectedDirection;
+  const directionalProbability = isBull
+    ? ev.probabilities?.buyProbability ?? 0
+    : isBear
+      ? ev.probabilities?.sellProbability ?? 0
+      : 0;
+  const expectedMove = ev.probabilities?.expectedMovePct;
+  // Modest, bounded contribution from the same cost-adjusted forecast used by Min Gain.
+  // Invalid, neutral, or direction-conflicted forecasts add no ranking credit.
+  const forecastQualityPart = forecastIsAligned && typeof expectedMove === 'number' && Number.isFinite(expectedMove) && expectedMove > 0
+    ? Math.min(8, expectedMove * (directionalProbability / 100) * 0.4)
+    : 0;
   const confluenceBonus = ev.entryConfluence ? 8 : ev.inFib || ev.inVa ? 3 : 0;
   const htfBonus = ev.htfAligned ? 7 : -6;
   const volBonus = ev.relVol >= 1.25 ? 5 : 0;
@@ -132,6 +145,7 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
       dirScore +
       confPart +
       mlProbPart +
+      forecastQualityPart +
       confluenceBonus +
       htfBonus +
       volBonus +
