@@ -33,6 +33,7 @@ import { analyzeMultiTimeframe, resampleCandlesOHLCV } from './mtfAnalyzer';
 import { extractOrthogonalFeaturesAt, runWalkForwardMLPredictor } from './mlPredictor';
 import { evaluateFalseSignalFilter } from './falseSignalFilter';
 import { runInstitutionalBacktest } from './backtester';
+import { getRegimeScoreMultipliers } from './regimeWeighting';
 import {
   DEFAULT_MIN_WIN_RATE,
   hasHardRiskWarnings,
@@ -1415,6 +1416,7 @@ export function computeBarSignalAt(
 
   const reasons: string[] = [];
   const warnings: string[] = [];
+  const regimeMultipliers = getRegimeScoreMultipliers(regimeAnalysis?.weights);
 
   // Build normalized non-overlapping factor contributions scaled to [-7, +7]
   let netEdge = 0;
@@ -1506,7 +1508,7 @@ export function computeBarSignalAt(
     trendSignal += fwTrendDelta;
   }
 
-  netEdge += Math.max(-2.15, Math.min(2.15, trendSignal));
+  netEdge += Math.max(-2.15, Math.min(2.15, trendSignal)) * regimeMultipliers.trend;
 
   // 2. ADX Strength, DI Dominance & Market Structure (BOS / ChoCH / HH-HL / Liquidity Sweeps)
   let structSignal = 0;
@@ -1636,7 +1638,7 @@ export function computeBarSignalAt(
       );
     }
   }
-  netEdge += Math.max(-2.0, Math.min(2.0, structSignal));
+  netEdge += Math.max(-2.0, Math.min(2.0, structSignal)) * regimeMultipliers.structure;
 
   // 3. Momentum Pillar (MACD + RSI + StochRSI + ROC Acceleration + Divergence)
   let momSignal = 0;
@@ -1736,7 +1738,7 @@ export function computeBarSignalAt(
     momSignal -= 0.4;
     reasons.push(`[RSI] Weak downtrend rally rolling over (${rsi.toFixed(1)})`);
   }
-  netEdge += Math.max(-1.6, Math.min(1.6, momSignal));
+  netEdge += Math.max(-1.6, Math.min(1.6, momSignal)) * regimeMultipliers.momentum;
 
   // 4. Smart-Money Volume Flow (strictly skipped on zero-volume Forex feeds)
   let volSignal = 0;
@@ -1759,7 +1761,7 @@ export function computeBarSignalAt(
       }
     }
   }
-  netEdge += Math.max(-1.0, Math.min(1.0, volSignal));
+  netEdge += Math.max(-1.0, Math.min(1.0, volSignal)) * regimeMultipliers.volume;
 
   // 5. Framework Entry -> Fibonacci Retracement + Volume Profile (POC/VAH/VAL) & Zones
   if (inFib) reasons.push('[ENTRY] Price inside 38.2%-61.8% Fibonacci golden pocket');
@@ -1803,12 +1805,12 @@ export function computeBarSignalAt(
     if (bullHoldCandle) {
       fwEntryDelta = nearVal || nearPoc ? 0.7 : 0.55;
       fwEntryBull = true;
-      netEdge += fwEntryDelta;
+      netEdge += fwEntryDelta * regimeMultipliers.meanReversion;
       reasons.push('[FRAMEWORK·ENTRY] Fib golden retracement + Volume Profile Value Area support');
     } else if (bearRejectCandle) {
       fwEntryDelta = nearVah || nearPoc ? -0.65 : -0.45;
       fwEntryBear = true;
-      netEdge += fwEntryDelta;
+      netEdge += fwEntryDelta * regimeMultipliers.meanReversion;
       reasons.push('[FRAMEWORK·ENTRY] Fib golden retracement + Volume Profile Value Area rejection');
     }
   } else if (
@@ -1818,7 +1820,7 @@ export function computeBarSignalAt(
   ) {
     fwEntryDelta = (inFibRetrace && (nearVal || nearPoc)) ? 0.5 : 0.3;
     fwEntryBull = true;
-    netEdge += fwEntryDelta;
+    netEdge += fwEntryDelta * regimeMultipliers.meanReversion;
     reasons.push(
       `[FRAMEWORK·ENTRY] Bullish entry near ${inFibRetrace ? 'Fib retracement' : ''}${
         inFibRetrace && (nearVal || nearPoc) ? ' + ' : ''
@@ -1831,7 +1833,7 @@ export function computeBarSignalAt(
   ) {
     fwEntryDelta = (inFibRetrace && (nearVah || nearPoc)) ? -0.5 : -0.3;
     fwEntryBear = true;
-    netEdge += fwEntryDelta;
+    netEdge += fwEntryDelta * regimeMultipliers.meanReversion;
     reasons.push(
       `[FRAMEWORK·ENTRY] Bearish rejection near ${inFibRetrace ? 'Fib retracement' : ''}${
         inFibRetrace && (nearVah || nearPoc) ? ' + ' : ''
@@ -1915,18 +1917,18 @@ export function computeBarSignalAt(
   let fwRevDelta = 0;
   if (bullRevHits >= 3 && bullRevHits > bearRevHits) {
     fwRevDelta = bullRevHits === 4 ? 0.95 : 0.65;
-    netEdge += fwRevDelta;
+    netEdge += fwRevDelta * regimeMultipliers.meanReversion;
     reasons.push(`[FRAMEWORK·REVERSAL] Bullish Trend Reversal ${bullRevHits}/4 (${bullRevList.join(' + ')})`);
   } else if (bearRevHits >= 3 && bearRevHits > bullRevHits) {
     fwRevDelta = bearRevHits === 4 ? -0.95 : -0.65;
-    netEdge += fwRevDelta;
+    netEdge += fwRevDelta * regimeMultipliers.meanReversion;
     reasons.push(`[FRAMEWORK·REVERSAL] Bearish Trend Reversal ${bearRevHits}/4 (${bearRevList.join(' + ')})`);
   } else if (bullRevHits === 2 && macdBullRev && netEdge > 0) {
     fwRevDelta = 0.25;
-    netEdge += fwRevDelta;
+    netEdge += fwRevDelta * regimeMultipliers.meanReversion;
   } else if (bearRevHits === 2 && macdBearRev && netEdge < 0) {
     fwRevDelta = -0.25;
-    netEdge += fwRevDelta;
+    netEdge += fwRevDelta * regimeMultipliers.meanReversion;
   }
 
   // 6. Framework Pillar 3: Support/Resistance -> EMA200 + RSI + Volatility Control
@@ -2047,7 +2049,7 @@ export function computeBarSignalAt(
   }
 
   // 8. Multi-Timeframe Alignment (with Validated Reversal exception)
-  const htfBoost = isDaytrade ? 0.6 : 0.95;
+  const htfBoost = (isDaytrade ? 0.6 : 0.95) * regimeMultipliers.mtf;
   if (htfBias === 'BULLISH') {
     if (netEdge > 0.5) {
       netEdge += htfBoost;
@@ -2144,11 +2146,22 @@ export function computeBarSignalAt(
     }
   }
 
+  if (regimeMultipliers.noTradeDampener < 0.97) {
+    netEdge *= regimeMultipliers.noTradeDampener;
+    warnings.push('Regime has elevated no-trade bias — directional conviction reduced');
+  }
+
   const clampedRaw = Math.max(-7, Math.min(7, netEdge));
   const score = Math.round(clampedRaw);
 
   // Pillar count summary for agreement tracking
-  const pillars = [trendSignal, structSignal, momSignal, volSignal, htfBias === 'BULLISH' ? 1 : htfBias === 'BEARISH' ? -1 : 0];
+  const pillars = [
+    trendSignal * regimeMultipliers.trend,
+    structSignal * regimeMultipliers.structure,
+    momSignal * regimeMultipliers.momentum,
+    volSignal * regimeMultipliers.volume,
+    htfBias === 'BULLISH' ? regimeMultipliers.mtf : htfBias === 'BEARISH' ? -regimeMultipliers.mtf : 0,
+  ];
   for (const pv of pillars) {
     if (score >= 0) {
       if (pv > 0.25) alignedPillars++;
