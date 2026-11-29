@@ -19,6 +19,7 @@ import {
   MarketStructureAnalysis,
   MTFAnalysis,
   RegimeAnalysis,
+  RegimeWeights,
   SignalProbabilities,
   MLPredictionMetrics,
   FalseSignalReport,
@@ -33,7 +34,6 @@ import { analyzeMultiTimeframe, resampleCandlesOHLCV } from './mtfAnalyzer';
 import { extractOrthogonalFeaturesAt, runWalkForwardMLPredictor } from './mlPredictor';
 import { evaluateFalseSignalFilter } from './falseSignalFilter';
 import { runInstitutionalBacktest } from './backtester';
-import { getRegimeScoreMultipliers } from './regimeWeighting';
 import {
   DEFAULT_MIN_WIN_RATE,
   hasHardRiskWarnings,
@@ -51,6 +51,47 @@ import {
   MarketBenchmarkData,
   RelativeStrengthSnapshot,
 } from './marketContext';
+
+// ---------------------------------------------------------------------------
+// Regime-based score multipliers (kept inside this file so there is no extra
+// module for the dev server to fail to resolve).
+// ---------------------------------------------------------------------------
+export interface RegimeScoreMultipliers {
+  trend: number;
+  momentum: number;
+  volume: number;
+  structure: number;
+  meanReversion: number;
+  mtf: number;
+  noTradeDampener: number;
+}
+
+const clampRegimeValue = (value: number, min: number, max: number): number =>
+  Math.min(max, Math.max(min, Number.isFinite(value) ? value : 1));
+
+/**
+ * Convert the detector's regime weights into conservative score multipliers.
+ * Narrow bounds keep a regime label from overwhelming the evidence.
+ * Weights are relative to a 0.18 reference allocation.
+ */
+export function getRegimeScoreMultipliers(weights?: RegimeWeights | null): RegimeScoreMultipliers {
+  if (!weights) {
+    return { trend: 1, momentum: 1, volume: 1, structure: 1, meanReversion: 1, mtf: 1, noTradeDampener: 1 };
+  }
+  const relative = (weight: number): number => clampRegimeValue(0.75 + (weight / 0.18) * 0.25, 0.75, 1.30);
+  const noTrade = clampRegimeValue(weights.noTradeBias, 0, 0.5);
+  return {
+    trend: relative(weights.trend),
+    momentum: relative(weights.momentum),
+    volume: relative(weights.volume),
+    structure: relative(weights.structure),
+    meanReversion: relative(weights.meanReversion),
+    mtf: relative(weights.mtf),
+    // At most a 15% reduction: uncertainty should favor WAIT, not reverse direction.
+    noTradeDampener: 1 - Math.min(0.15, noTrade * 0.30),
+  };
+}
+
 
 export const CFG = {
   MIN_BARS: 100,
