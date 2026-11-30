@@ -1,0 +1,5308 @@
+
+
+
+
+
+
+
+
+
+
+
+
+# ================================================================
+# UNIFIED MARKET SCREENER + SIGNAL ENGINE
+# STOCKS | CRYPTO | FOREX
+# GOOGLE COLAB READY
+#
+# FEATURES:
+# - Stock, crypto and forex scanning
+# - Market price filter
+# - BUY / SELL / NEUTRAL signal filtering
+# - EMA20 / EMA50 / EMA200
+# - RSI and MACD
+# - VWAP and Supertrend
+# - Donchian channels and breakouts
+# - Volume expansion and momentum
+# - Fibonacci retracement
+# - Volume Profile (POC / VAH / VAL)
+# - Candlestick patterns
+# - Technical indicator scoring
+# - Single-ticker analyzer
+#
+# SCORE:
+# +50 to +100 = STRONG BUY
+# +25 to +49  = BUY
+# -25 to -49  = SELL
+# -50 to -100 = STRONG SELL
+# Other scores = NEUTRAL
+#
+# REMOVED:
+# - TP / SL
+# - Risk per trade
+# - Position sizing
+# - Backtesting
+# - Trend reversal ETA
+# - Estimated bar high / low
+# ================================================================
+
+
+
+
+# ================================================================
+# INSTALL DEPENDENCIES
+# ================================================================
+
+
+import sys
+import subprocess
+import importlib
+
+
+
+
+def ensure_package(package):
+
+
+    try:
+        importlib.import_module(package)
+
+
+    except ImportError:
+
+
+        subprocess.check_call([
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "-q",
+            package
+        ])
+
+
+
+
+for package in (
+    "yfinance",
+    "requests",
+    "numpy",
+    "pandas"
+):
+    ensure_package(package)
+
+
+
+
+import re
+import time
+import warnings
+
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+
+import numpy as np
+import pandas as pd
+import requests
+import yfinance as yf
+
+
+
+
+warnings.filterwarnings("ignore")
+
+
+pd.set_option("display.max_columns", None)
+pd.set_option("display.width", 250)
+
+
+
+
+# ================================================================
+# CONFIGURATION
+# ================================================================
+
+
+CFG = {
+
+
+    "THREADS": 4,
+
+
+    "MIN_BARS": 100,
+
+
+    "MAX_TICKERS": 0,
+
+
+    "REQUEST_TIMEOUT": 15,
+
+
+    "RETRIES": 3,
+
+
+    "BATCH_SIZE": 100,
+
+
+    "TOP_N": 100,
+
+
+    "OUTPUT_FILE": "market_screener_results.csv",
+
+
+    "INCLUDE_ETFS": False,
+
+
+    "CRYPTO_QUOTE": "USDT",
+
+
+    "BUY_THRESHOLD": 25,
+
+
+    "STRONG_THRESHOLD": 50,
+}
+
+
+
+
+# ================================================================
+# INDICATOR SETTINGS
+# ================================================================
+
+
+EMA_FAST = 20
+EMA_MID = 50
+EMA_SLOW = 200
+
+
+RSI_LEN = 14
+ATR_LEN = 14
+
+
+MACD_FAST = 12
+MACD_SLOW = 26
+MACD_SIGNAL = 9
+
+
+DONCHIAN_N = 20
+BREAKOUT_N = 20
+
+
+VOL_MA_LEN = 20
+VWAP_LEN = 50
+
+
+MOM_LEN = 10
+
+
+ST_PERIOD = 10
+ST_MULT = 3.0
+
+
+FIB_LOOKBACK = 60
+
+
+VP_BINS = 24
+VP_LOOKBACK = 90
+
+
+
+
+# ================================================================
+# TIMEFRAMES
+# ================================================================
+
+
+TIMEFRAMES = {
+
+
+    "15m": ("15m", "59d", "15m"),
+
+
+    "1h": ("1h", "700d", "1h"),
+
+
+    "4h": ("1h", "700d", "4h"),
+
+
+    "1d": ("1d", "2y", "1d"),
+}
+
+
+
+
+# ================================================================
+# CONNECTION SETTINGS
+# ================================================================
+
+
+SESSION = requests.Session()
+
+
+SESSION.headers.update({
+    "User-Agent": "Mozilla/5.0"
+})
+
+
+
+
+BINANCE_BASES = [
+
+
+    "https://api.binance.com",
+
+
+    "https://data-api.binance.vision",
+
+
+    "https://api1.binance.com",
+
+
+    "https://api.binance.us",
+]
+
+
+
+
+_BINANCE_BASE = None
+
+
+
+
+STABLES = {
+
+
+    "USDT",
+    "USDC",
+    "BUSD",
+    "TUSD",
+    "FDUSD",
+    "DAI",
+    "USDP",
+    "USDD",
+    "EUR",
+    "EURI",
+    "AEUR",
+    "GBP",
+    "TRY",
+    "BRL",
+    "USD1",
+    "PYUSD",
+    "XUSD",
+}
+
+
+
+
+CRYPTO_QUOTES = (
+
+
+    "USDT",
+    "USDC",
+    "BUSD",
+    "FDUSD",
+    "TUSD",
+    "BTC",
+    "ETH",
+    "BNB",
+)
+
+
+
+
+# ================================================================
+# YAHOO CRYPTO FALLBACK
+# ================================================================
+
+
+YAHOO_CRYPTO = [
+
+
+    "BTC-USD",
+    "ETH-USD",
+    "BNB-USD",
+    "XRP-USD",
+    "SOL-USD",
+    "ADA-USD",
+    "DOGE-USD",
+    "TRX-USD",
+    "AVAX-USD",
+    "LINK-USD",
+    "DOT-USD",
+    "MATIC-USD",
+    "LTC-USD",
+    "BCH-USD",
+    "ATOM-USD",
+    "XLM-USD",
+    "ETC-USD",
+    "FIL-USD",
+    "NEAR-USD",
+    "APT-USD",
+    "ARB-USD",
+    "OP-USD",
+    "INJ-USD",
+    "UNI7083-USD",
+    "AAVE-USD",
+    "ALGO-USD",
+    "VET-USD",
+    "ICP-USD",
+    "HBAR-USD",
+    "SHIB-USD",
+    "SUI20947-USD",
+    "TON11419-USD",
+    "XMR-USD",
+    "EOS-USD",
+    "XTZ-USD",
+    "SAND-USD",
+    "MANA-USD",
+    "AXS-USD",
+    "GRT6719-USD",
+    "RUNE-USD",
+]
+
+
+
+
+# ================================================================
+# FOREX UNIVERSE
+# ================================================================
+
+
+FOREX_PAIRS = [
+
+
+    # Majors
+
+
+    "EURUSD",
+    "GBPUSD",
+    "USDJPY",
+    "USDCHF",
+    "USDCAD",
+    "AUDUSD",
+    "NZDUSD",
+
+
+    # Crosses
+
+
+    "EURGBP",
+    "EURJPY",
+    "EURCHF",
+    "EURCAD",
+    "EURAUD",
+    "EURNZD",
+
+
+    "GBPJPY",
+    "GBPCHF",
+    "GBPCAD",
+    "GBPAUD",
+    "GBPNZD",
+
+
+    "AUDJPY",
+    "AUDCAD",
+    "AUDCHF",
+    "AUDNZD",
+
+
+    "NZDJPY",
+    "NZDCAD",
+    "NZDCHF",
+
+
+    "CADJPY",
+    "CADCHF",
+    "CHFJPY",
+
+
+    # Exotics
+
+
+    "USDMXN",
+    "USDZAR",
+    "USDTRY",
+    "USDSEK",
+    "USDNOK",
+    "USDDKK",
+    "USDPLN",
+    "USDHUF",
+    "USDCZK",
+    "USDILS",
+    "USDSGD",
+    "USDHKD",
+    "USDTHB",
+    "USDINR",
+    "USDKRW",
+    "USDBRL",
+    "USDCNY",
+]
+
+
+
+
+# ================================================================
+# SMALL HELPERS
+# ================================================================
+
+
+def ask(prompt, default=""):
+
+
+    value = input(
+        f"{prompt} [{default}]: "
+    ).strip()
+
+
+    return value if value else default
+
+
+
+
+def choose(title, options, default):
+
+
+    print(
+        f"\n========== {title} =========="
+    )
+
+
+    for key, (label, _) in options.items():
+
+
+        print(
+            f"{key}. {label}"
+        )
+
+
+    while True:
+
+
+        picked = ask(
+            "Select",
+            default
+        )
+
+
+        if picked in options:
+
+
+            return options[picked][1]
+
+
+        print("Invalid selection.")
+
+
+
+
+def fmt(x):
+
+
+    try:
+
+
+        x = float(x)
+
+
+    except (TypeError, ValueError):
+
+
+        return "-"
+
+
+    if not np.isfinite(x):
+
+
+        return "-"
+
+
+    ax = abs(x)
+
+
+    if ax >= 1000:
+
+
+        return f"{x:,.2f}"
+
+
+    if ax >= 1:
+
+
+        return f"{x:.4f}"
+
+
+    if ax >= 0.01:
+
+
+        return f"{x:.5f}"
+
+
+    return f"{x:.8f}"
+
+
+
+
+def is_binance_symbol(symbol, market):
+
+
+    return (
+        market == "crypto"
+        and "-" not in symbol
+    )
+
+
+
+
+# ================================================================
+# USER INPUTS
+# ================================================================
+
+
+def choose_market():
+
+
+    return choose(
+        "MARKET",
+        {
+
+
+            "1": (
+                "Stocks",
+                ["stocks"]
+            ),
+
+
+            "2": (
+                "Crypto",
+                ["crypto"]
+            ),
+
+
+            "3": (
+                "Forex",
+                ["forex"]
+            ),
+
+
+            "4": (
+                "All markets",
+                ["stocks", "crypto", "forex"]
+            ),
+
+
+        },
+        "4"
+    )
+
+
+
+
+def choose_timeframe():
+
+
+    return choose(
+        "TIMEFRAME",
+        {
+
+
+            "1": (
+                "15 minutes",
+                "15m"
+            ),
+
+
+            "2": (
+                "1 hour",
+                "1h"
+            ),
+
+
+            "3": (
+                "4 hours",
+                "4h"
+            ),
+
+
+            "4": (
+                "1 day",
+                "1d"
+            ),
+
+
+        },
+        "2"
+    )
+
+
+
+
+# ================================================================
+# PRICE FILTER
+# ================================================================
+
+
+def get_price_filter():
+
+
+    print(
+        "\n========== PRICE FILTER =========="
+    )
+
+
+    print(
+        "Only tickers inside the price range are analyzed."
+    )
+
+
+    if ask(
+        "Enable price filter? (yes/no)",
+        "yes"
+    ).lower() in ("no", "n"):
+
+
+        return None, None
+
+
+    while True:
+
+
+        try:
+
+
+            minimum = float(
+                ask("Minimum price", "0.10")
+            )
+
+
+            maximum = float(
+                ask("Maximum price", "5.00")
+            )
+
+
+        except ValueError:
+
+
+            print("Enter valid numbers.")
+
+
+            continue
+
+
+        if (
+            minimum < 0
+            or maximum <= 0
+            or minimum > maximum
+        ):
+
+
+            print("Invalid price range.")
+
+
+            continue
+
+
+        print(
+            f"Price range: {minimum} - {maximum}"
+        )
+
+
+        return minimum, maximum
+
+
+
+
+# ================================================================
+# SIGNAL FILTER
+# ================================================================
+
+
+def get_signal_filter():
+
+
+    selected = choose(
+        "SIGNAL FILTER",
+        {
+
+
+            "1": (
+                "BUY signals only",
+                ["BUY"]
+            ),
+
+
+            "2": (
+                "SELL signals only",
+                ["SELL"]
+            ),
+
+
+            "3": (
+                "NEUTRAL signals only",
+                ["NEUTRAL"]
+            ),
+
+
+            "4": (
+                "ALL signals",
+                ["BUY", "SELL", "NEUTRAL"]
+            ),
+
+
+        },
+        "4"
+    )
+
+
+    print(
+        "Selected signals:",
+        ", ".join(selected)
+    )
+
+
+    return selected
+
+
+
+
+# ================================================================
+# LIQUIDITY FILTER
+# ================================================================
+
+
+def get_liquidity_filter():
+
+
+    print(
+        "\n========== LIQUIDITY FILTER =========="
+    )
+
+
+    print(
+        "Minimum average dollar volume per bar (0 = off)."
+    )
+
+
+    print(
+        "Ignored for forex."
+    )
+
+
+    while True:
+
+
+        try:
+
+
+            value = float(
+                ask(
+                    "Min avg $ volume per bar",
+                    "0"
+                )
+            )
+
+
+            if value >= 0:
+
+
+                return value
+
+
+        except ValueError:
+
+
+            pass
+
+
+        print(
+            "Enter a number >= 0."
+        )
+
+
+
+
+# ================================================================
+# BINANCE HTTP
+# ================================================================
+
+
+def binance_get(path, params=None):
+
+
+    global _BINANCE_BASE
+
+
+    bases = (
+        [_BINANCE_BASE]
+        if _BINANCE_BASE
+        else []
+    ) + [
+
+
+        b for b in BINANCE_BASES
+        if b != _BINANCE_BASE
+
+
+    ]
+
+
+    last_error = None
+
+
+    for base in bases:
+
+
+        for _ in range(CFG["RETRIES"]):
+
+
+            try:
+
+
+                response = SESSION.get(
+                    base + path,
+                    params=params,
+                    timeout=CFG["REQUEST_TIMEOUT"]
+                )
+
+
+                code = response.status_code
+
+
+                if code in (418, 429):
+
+
+                    wait = response.headers.get(
+                        "Retry-After",
+                        "2"
+                    )
+
+
+                    try:
+
+
+                        wait = min(
+                            float(wait),
+                            10.0
+                        )
+
+
+                    except ValueError:
+
+
+                        wait = 2.0
+
+
+                    time.sleep(wait)
+
+
+                    last_error = (
+                        f"rate limited ({code})"
+                    )
+
+
+                    continue
+
+
+                if code in (403, 451):
+
+
+                    last_error = (
+                        f"blocked ({code}) at {base}"
+                    )
+
+
+                    break
+
+
+                if code == 400:
+
+
+                    raise ValueError(
+                        f"Bad request: {response.text[:120]}"
+                    )
+
+
+                response.raise_for_status()
+
+
+                _BINANCE_BASE = base
+
+
+                return response.json()
+
+
+            except ValueError:
+
+
+                raise
+
+
+            except Exception as e:
+
+
+                last_error = e
+
+
+                time.sleep(0.5)
+
+
+    raise RuntimeError(
+        f"Binance unavailable: {last_error}"
+    )
+
+
+
+
+# ================================================================
+# STOCK UNIVERSE DISCOVERY
+# ================================================================
+
+
+JUNK_NAME = re.compile(
+    r"\b(warrants?|rights?|units?|preferred|depositary|notes? due|"
+    r"subordinated|debentures?)\b",
+    re.IGNORECASE,
+)
+
+
+STOCK_SYMBOL = re.compile(
+    r"^[A-Z]{1,5}([.\-][A-Z]{1,2})?$"
+)
+
+
+
+
+def parse_listing(text, symbol_col):
+
+
+    lines = [
+        ln for ln in text.splitlines()
+        if ln.strip()
+    ]
+
+
+    if not lines:
+
+
+        return []
+
+
+    header = [
+        h.strip()
+        for h in lines[0].split("|")
+    ]
+
+
+    index = {
+        h: i
+        for i, h in enumerate(header)
+    }
+
+
+    symbols = []
+
+
+    for line in lines[1:]:
+
+
+        if line.startswith("File Creation Time"):
+
+
+            continue
+
+
+        parts = [
+            p.strip()
+            for p in line.split("|")
+        ]
+
+
+        if len(parts) < len(header):
+
+
+            continue
+
+
+        def get(col):
+
+
+            i = index.get(col)
+
+
+            return (
+                parts[i]
+                if i is not None and i < len(parts)
+                else ""
+            )
+
+
+        symbol = get(symbol_col)
+
+
+        if not STOCK_SYMBOL.match(symbol):
+
+
+            continue
+
+
+        if get("Test Issue") == "Y":
+
+
+            continue
+
+
+        if (
+            get("ETF") == "Y"
+            and not CFG["INCLUDE_ETFS"]
+        ):
+
+
+            continue
+
+
+        if get("Financial Status") in ("Q", "H"):
+
+
+            continue
+
+
+        if JUNK_NAME.search(
+            get("Security Name")
+        ):
+
+
+            continue
+
+
+        symbols.append(
+            symbol.replace(".", "-")
+        )
+
+
+    return symbols
+
+
+
+
+def get_stock_universe():
+
+
+    print(
+        "\nDownloading US stock listings..."
+    )
+
+
+    sources = [
+
+
+        (
+            "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
+            "Symbol"
+        ),
+
+
+        (
+            "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
+            "ACT Symbol"
+        ),
+
+
+    ]
+
+
+    symbols = set()
+
+
+    for url, column in sources:
+
+
+        try:
+
+
+            response = SESSION.get(
+                url,
+                timeout=CFG["REQUEST_TIMEOUT"]
+            )
+
+
+            response.raise_for_status()
+
+
+            symbols.update(
+                parse_listing(
+                    response.text,
+                    column
+                )
+            )
+
+
+        except Exception as e:
+
+
+            print(
+                "Stock listing error:",
+                e
+            )
+
+
+    result = sorted(symbols)
+
+
+    print(
+        f"Discovered {len(result)} US stock symbols."
+    )
+
+
+    return result
+
+
+
+
+# ================================================================
+# CRYPTO UNIVERSE DISCOVERY
+# ================================================================
+
+
+def get_crypto_universe():
+
+
+    print(
+        "\nDownloading Binance spot listings..."
+    )
+
+
+    quote = CFG["CRYPTO_QUOTE"]
+
+
+    try:
+
+
+        data = binance_get(
+            "/api/v3/exchangeInfo"
+        )
+
+
+        symbols = []
+
+
+        for item in data.get("symbols", []):
+
+
+            if item.get("status") != "TRADING":
+
+
+                continue
+
+
+            if item.get("quoteAsset") != quote:
+
+
+                continue
+
+
+            if not item.get(
+                "isSpotTradingAllowed",
+                True
+            ):
+
+
+                continue
+
+
+            base = item.get(
+                "baseAsset",
+                ""
+            )
+
+
+            if base in STABLES:
+
+
+                continue
+
+
+            if (
+                re.search(
+                    r"(UP|DOWN|BULL|BEAR)$",
+                    base
+                )
+                and len(base) > 4
+            ):
+
+
+                continue
+
+
+            symbols.append(
+                item["symbol"]
+            )
+
+
+        symbols = sorted(
+            set(symbols)
+        )
+
+
+        print(
+            f"Discovered {len(symbols)} Binance {quote} spot pairs."
+        )
+
+
+        return symbols
+
+
+    except Exception as e:
+
+
+        print(
+            "Binance discovery error:",
+            e
+        )
+
+
+        print(
+            f"Falling back to {len(YAHOO_CRYPTO)} Yahoo crypto tickers."
+        )
+
+
+        return list(YAHOO_CRYPTO)
+
+
+
+
+# ================================================================
+# FOREX UNIVERSE DISCOVERY
+# ================================================================
+
+
+def get_forex_universe():
+
+
+    print(
+        "\nBuilding forex universe..."
+    )
+
+
+    pairs = [
+        f"{p}=X"
+        for p in FOREX_PAIRS
+    ]
+
+
+    print(
+        f"Using {len(pairs)} forex pairs."
+    )
+
+
+    return pairs
+
+
+
+
+# ================================================================
+# BATCH PRICE CHECK
+# ================================================================
+
+
+def batch_last_close(symbols):
+
+
+    prices = {}
+
+
+    size = CFG["BATCH_SIZE"]
+
+
+    total = len(symbols)
+
+
+    for start in range(0, total, size):
+
+
+        chunk = symbols[
+            start:start + size
+        ]
+
+
+        df = None
+
+
+        for attempt in range(2):
+
+
+            try:
+
+
+                df = yf.download(
+                    chunk,
+                    period="5d",
+                    interval="1d",
+                    group_by="ticker",
+                    auto_adjust=True,
+                    progress=False,
+                    threads=True
+                )
+
+
+                break
+
+
+            except Exception:
+
+
+                time.sleep(1)
+
+
+        if df is not None and not df.empty:
+
+
+            if isinstance(
+                df.columns,
+                pd.MultiIndex
+            ):
+
+
+                level0 = set(
+                    df.columns.get_level_values(0)
+                )
+
+
+                for sym in chunk:
+
+
+                    if sym not in level0:
+
+
+                        continue
+
+
+                    try:
+
+
+                        series = pd.to_numeric(
+                            df[sym]["Close"],
+                            errors="coerce"
+                        ).dropna()
+
+
+                        if not series.empty:
+
+
+                            prices[sym] = float(
+                                series.iloc[-1]
+                            )
+
+
+                    except Exception:
+
+
+                        pass
+
+
+            elif (
+                "Close" in df.columns
+                and len(chunk) == 1
+            ):
+
+
+                series = pd.to_numeric(
+                    df["Close"],
+                    errors="coerce"
+                ).dropna()
+
+
+                if not series.empty:
+
+
+                    prices[chunk[0]] = float(
+                        series.iloc[-1]
+                    )
+
+
+        done = min(
+            start + size,
+            total
+        )
+
+
+        print(
+            f"\rPrice checks: {done}/{total}"
+            f" | Priced: {len(prices)}",
+            end="",
+            flush=True
+        )
+
+
+    print()
+
+
+    return prices
+
+
+
+
+# ================================================================
+# PRICE PREFILTER
+# ================================================================
+
+
+def price_prefilter(
+    universe,
+    minimum,
+    maximum
+):
+
+
+    print(
+        "\n========== FAST PRICE FILTER =========="
+    )
+
+
+    if minimum is None:
+
+
+        print(
+            "Price filter disabled."
+        )
+
+
+        return universe
+
+
+    binance_syms = [
+
+
+        s for s, m in universe
+        if is_binance_symbol(s, m)
+
+
+    ]
+
+
+    yahoo_syms = [
+
+
+        s for s, m in universe
+        if not is_binance_symbol(s, m)
+
+
+    ]
+
+
+    binance_prices = {}
+
+
+    binance_failed = False
+
+
+    if binance_syms:
+
+
+        try:
+
+
+            data = binance_get(
+                "/api/v3/ticker/price"
+            )
+
+
+            binance_prices = {
+
+
+                d["symbol"]: float(d["price"])
+
+
+                for d in data
+
+
+            }
+
+
+        except Exception as e:
+
+
+            print(
+                "Binance price check failed:",
+                e
+            )
+
+
+            binance_failed = True
+
+
+    yahoo_prices = (
+        batch_last_close(yahoo_syms)
+        if yahoo_syms
+        else {}
+    )
+
+
+    matching = []
+
+
+    for symbol, market in universe:
+
+
+        if is_binance_symbol(
+            symbol,
+            market
+        ):
+
+
+            if binance_failed:
+
+
+                matching.append(
+                    (symbol, market)
+                )
+
+
+                continue
+
+
+            price = binance_prices.get(
+                symbol
+            )
+
+
+        else:
+
+
+            price = yahoo_prices.get(
+                symbol
+            )
+
+
+        if (
+            price is not None
+            and minimum <= price <= maximum
+        ):
+
+
+            matching.append(
+                (symbol, market)
+            )
+
+
+    print(
+        f"Matching: {len(matching)} of {len(universe)}\n"
+    )
+
+
+    return matching
+
+
+
+
+# ================================================================
+# CLEAN MARKET DATA
+# ================================================================
+
+
+def clean_ohlcv(df):
+
+
+    cols = [
+
+
+        "Open",
+        "High",
+        "Low",
+        "Close",
+        "Volume"
+
+
+    ]
+
+
+    df = df[cols].copy()
+
+
+    for col in cols:
+
+
+        df[col] = pd.to_numeric(
+            df[col],
+            errors="coerce"
+        )
+
+
+    df["Volume"] = df["Volume"].fillna(0.0)
+
+
+    df = df.dropna(
+        subset=[
+            "Open",
+            "High",
+            "Low",
+            "Close"
+        ]
+    )
+
+
+    df = df[
+        df["Close"] > 0
+    ]
+
+
+    df = df[
+        ~df.index.duplicated(
+            keep="last"
+        )
+    ].sort_index()
+
+
+    return df
+
+
+
+
+# ================================================================
+# FETCH BINANCE DATA
+# ================================================================
+
+
+def fetch_binance(
+    symbol,
+    timeframe
+):
+
+
+    interval = TIMEFRAMES[timeframe][2]
+
+
+    rows = binance_get(
+        "/api/v3/klines",
+        {
+            "symbol": symbol,
+            "interval": interval,
+            "limit": 1000
+        }
+    )
+
+
+    if not rows:
+
+
+        return None
+
+
+    df = pd.DataFrame(
+        [r[:6] for r in rows],
+        columns=[
+            "time",
+            "Open",
+            "High",
+            "Low",
+            "Close",
+            "Volume"
+        ]
+    )
+
+
+    df["time"] = pd.to_datetime(
+        df["time"],
+        unit="ms"
+    )
+
+
+    df = df.set_index("time")
+
+
+    return clean_ohlcv(df)
+
+
+
+
+# ================================================================
+# FETCH YAHOO DATA
+# ================================================================
+
+
+def fetch_yahoo(
+    symbol,
+    timeframe,
+    market="stocks"
+):
+
+
+    interval, period, _ = TIMEFRAMES[timeframe]
+
+
+    for attempt in range(CFG["RETRIES"]):
+
+
+        try:
+
+
+            df = yf.download(
+                symbol,
+                period=period,
+                interval=interval,
+                progress=False,
+                auto_adjust=True,
+                threads=False
+            )
+
+
+            if df is None or df.empty:
+
+
+                time.sleep(0.5)
+
+
+                continue
+
+
+            if isinstance(
+                df.columns,
+                pd.MultiIndex
+            ):
+
+
+                df.columns = (
+                    df.columns.get_level_values(0)
+                )
+
+
+            if not all(
+                c in df.columns
+                for c in (
+                    "Open",
+                    "High",
+                    "Low",
+                    "Close",
+                    "Volume"
+                )
+            ):
+
+
+                return None
+
+
+            df = clean_ohlcv(df)
+
+
+            # Build 4-hour candles from 1-hour data.
+
+
+            if timeframe == "4h":
+
+
+                offset = (
+                    "30min"
+                    if market == "stocks"
+                    else "0min"
+                )
+
+
+                df = df.resample(
+                    "4h",
+                    offset=offset
+                ).agg({
+
+
+                    "Open": "first",
+
+
+                    "High": "max",
+
+
+                    "Low": "min",
+
+
+                    "Close": "last",
+
+
+                    "Volume": "sum"
+
+
+                }).dropna(
+                    subset=["Close"]
+                )
+
+
+            return (
+                df
+                if not df.empty
+                else None
+            )
+
+
+        except Exception:
+
+
+            time.sleep(1)
+
+
+    return None
+
+
+
+
+# ================================================================
+# FETCH MARKET DATA
+# ================================================================
+
+
+def fetch_market_data(
+    symbol,
+    market,
+    timeframe
+):
+
+
+    try:
+
+
+        if is_binance_symbol(
+            symbol,
+            market
+        ):
+
+
+            try:
+
+
+                return fetch_binance(
+                    symbol,
+                    timeframe
+                )
+
+
+            except ValueError:
+
+
+                return None
+
+
+            except RuntimeError:
+
+
+                quote = CFG["CRYPTO_QUOTE"]
+
+
+                if (
+                    symbol.endswith(quote)
+                    and len(symbol) > len(quote)
+                ):
+
+
+                    base = symbol[:-len(quote)]
+
+
+                    return fetch_yahoo(
+                        f"{base}-USD",
+                        timeframe,
+                        market
+                    )
+
+
+                return None
+
+
+        return fetch_yahoo(
+            symbol,
+            timeframe,
+            market
+        )
+
+
+    except Exception:
+
+
+        return None
+
+
+
+
+# ================================================================
+# EXPONENTIAL MOVING AVERAGE
+# ================================================================
+
+
+def ema(series, length):
+
+
+    return series.ewm(
+        span=length,
+        adjust=False,
+        min_periods=length
+    ).mean()
+
+
+
+
+# ================================================================
+# WILDER MOVING AVERAGE
+# ================================================================
+
+
+def wilder(series, length):
+
+
+    return series.ewm(
+        alpha=1 / length,
+        adjust=False,
+        min_periods=length
+    ).mean()
+
+
+
+
+# ================================================================
+# RSI
+# ================================================================
+
+
+def calculate_rsi(
+    series,
+    length=RSI_LEN
+):
+
+
+    delta = series.diff()
+
+
+    avg_gain = wilder(
+        delta.clip(lower=0),
+        length
+    )
+
+
+    avg_loss = wilder(
+        -delta.clip(upper=0),
+        length
+    )
+
+
+    rs = avg_gain / avg_loss
+
+
+    out = 100 - (
+        100 / (1 + rs)
+    )
+
+
+    flat_value = np.where(
+        avg_gain > 0,
+        100.0,
+        50.0
+    )
+
+
+    return out.where(
+        avg_loss != 0,
+        flat_value
+    )
+
+
+
+
+# ================================================================
+# ATR
+# ================================================================
+
+
+def calculate_atr(
+    df,
+    length=ATR_LEN
+):
+
+
+    prev_close = df["Close"].shift(1)
+
+
+    true_range = pd.concat([
+
+
+        df["High"] - df["Low"],
+
+
+        (
+            df["High"] - prev_close
+        ).abs(),
+
+
+        (
+            df["Low"] - prev_close
+        ).abs(),
+
+
+    ], axis=1).max(axis=1)
+
+
+    return wilder(
+        true_range,
+        length
+    )
+
+
+
+
+# ================================================================
+# MACD
+# ================================================================
+
+
+def calculate_macd(series):
+
+
+    macd_line = (
+        ema(series, MACD_FAST)
+        - ema(series, MACD_SLOW)
+    )
+
+
+    signal_line = ema(
+        macd_line.dropna(),
+        MACD_SIGNAL
+    ).reindex(series.index)
+
+
+    return (
+        macd_line,
+        signal_line
+    )
+
+
+
+
+# ================================================================
+# VWAP
+# ================================================================
+
+
+def calculate_vwap(
+    df,
+    length=VWAP_LEN
+):
+
+
+    typical = (
+        df["High"]
+        + df["Low"]
+        + df["Close"]
+    ) / 3
+
+
+    volume = df["Volume"]
+
+
+    numerator = (
+        typical * volume
+    ).rolling(
+        length,
+        min_periods=length
+    ).sum()
+
+
+    denominator = volume.rolling(
+        length,
+        min_periods=length
+    ).sum()
+
+
+    return (
+        numerator
+        / denominator.replace(
+            0,
+            np.nan
+        )
+    )
+
+
+
+
+# ================================================================
+# SUPERTREND
+# ================================================================
+
+
+def calculate_supertrend(
+    df,
+    period=ST_PERIOD,
+    multiplier=ST_MULT
+):
+
+
+    n = len(df)
+
+
+    high = df["High"].values
+
+
+    low = df["Low"].values
+
+
+    close = df["Close"].values
+
+
+    atr_v = calculate_atr(
+        df,
+        period
+    ).values
+
+
+    hl2 = (
+        high + low
+    ) / 2
+
+
+    upper = (
+        hl2 + multiplier * atr_v
+    )
+
+
+    lower = (
+        hl2 - multiplier * atr_v
+    )
+
+
+    line = np.full(
+        n,
+        np.nan
+    )
+
+
+    direction = np.zeros(n)
+
+
+    valid = np.where(
+        ~np.isnan(atr_v)
+    )[0]
+
+
+    if len(valid) == 0:
+
+
+        return (
+
+
+            pd.Series(
+                line,
+                index=df.index
+            ),
+
+
+            pd.Series(
+                direction,
+                index=df.index
+            )
+
+
+        )
+
+
+    s = valid[0]
+
+
+    final_upper = np.full(
+        n,
+        np.nan
+    )
+
+
+    final_lower = np.full(
+        n,
+        np.nan
+    )
+
+
+    final_upper[s] = upper[s]
+
+
+    final_lower[s] = lower[s]
+
+
+    trend = (
+        1
+        if close[s] >= hl2[s]
+        else -1
+    )
+
+
+    direction[s] = trend
+
+
+    line[s] = (
+        final_lower[s]
+        if trend == 1
+        else final_upper[s]
+    )
+
+
+    for i in range(s + 1, n):
+
+
+        if (
+            upper[i] < final_upper[i - 1]
+            or close[i - 1] > final_upper[i - 1]
+        ):
+
+
+            final_upper[i] = upper[i]
+
+
+        else:
+
+
+            final_upper[i] = final_upper[i - 1]
+
+
+        if (
+            lower[i] > final_lower[i - 1]
+            or close[i - 1] < final_lower[i - 1]
+        ):
+
+
+            final_lower[i] = lower[i]
+
+
+        else:
+
+
+            final_lower[i] = final_lower[i - 1]
+
+
+        if (
+            trend == 1
+            and close[i] < final_lower[i]
+        ):
+
+
+            trend = -1
+
+
+        elif (
+            trend == -1
+            and close[i] > final_upper[i]
+        ):
+
+
+            trend = 1
+
+
+        direction[i] = trend
+
+
+        line[i] = (
+            final_lower[i]
+            if trend == 1
+            else final_upper[i]
+        )
+
+
+    return (
+
+
+        pd.Series(
+            line,
+            index=df.index
+        ),
+
+
+        pd.Series(
+            direction,
+            index=df.index
+        )
+
+
+    )
+
+
+
+
+# ================================================================
+# CANDLESTICK PATTERNS
+# ================================================================
+
+
+def candlestick_patterns(
+    df,
+    ema_fast
+):
+
+
+    o = df["Open"]
+
+
+    h = df["High"]
+
+
+    l = df["Low"]
+
+
+    c = df["Close"]
+
+
+    body = (
+        c - o
+    ).abs()
+
+
+    rng = (
+        h - l
+    ).replace(
+        0,
+        np.nan
+    )
+
+
+    upper_wick = (
+        h
+        - pd.concat(
+            [o, c],
+            axis=1
+        ).max(axis=1)
+    )
+
+
+    lower_wick = (
+        pd.concat(
+            [o, c],
+            axis=1
+        ).min(axis=1)
+        - l
+    )
+
+
+    prev_o = o.shift(1)
+
+
+    prev_c = c.shift(1)
+
+
+    prev_ema = ema_fast.shift(1)
+
+
+    out = pd.DataFrame(
+        index=df.index
+    )
+
+
+    out["Bullish_Engulfing"] = (
+
+
+        (prev_c < prev_o)
+
+
+        & (c > o)
+
+
+        & (c >= prev_o)
+
+
+        & (o <= prev_c)
+
+
+    )
+
+
+    out["Bearish_Engulfing"] = (
+
+
+        (prev_c > prev_o)
+
+
+        & (c < o)
+
+
+        & (o >= prev_c)
+
+
+        & (c <= prev_o)
+
+
+    )
+
+
+    out["Hammer"] = (
+
+
+        (lower_wick / rng >= 0.6)
+
+
+        & (body / rng <= 0.3)
+
+
+        & (prev_c < prev_ema)
+
+
+    )
+
+
+    out["Shooting_Star"] = (
+
+
+        (upper_wick / rng >= 0.6)
+
+
+        & (body / rng <= 0.3)
+
+
+        & (prev_c > prev_ema)
+
+
+    )
+
+
+    out["Doji"] = (
+        body / rng < 0.1
+    )
+
+
+    return out.fillna(False).astype(bool)
+
+
+
+
+# ================================================================
+# VOLUME CHECK
+# ================================================================
+
+
+def has_volume(df):
+
+
+    tail = df["Volume"].tail(50)
+
+
+    return bool(
+        len(tail) > 0
+        and (tail > 0).mean() >= 0.8
+    )
+
+
+
+
+# ================================================================
+# BUILD ALL INDICATORS
+# ================================================================
+
+
+def build_indicators(
+    df,
+    with_volume
+):
+
+
+    df = df.copy()
+
+
+    close = df["Close"]
+
+
+    # Moving averages
+
+
+    df["EMA20"] = ema(
+        close,
+        EMA_FAST
+    )
+
+
+    df["EMA50"] = ema(
+        close,
+        EMA_MID
+    )
+
+
+    df["EMA200"] = ema(
+        close,
+        EMA_SLOW
+    )
+
+
+    # RSI
+
+
+    df["RSI"] = calculate_rsi(
+        close
+    )
+
+
+    # ATR
+
+
+    df["ATR"] = calculate_atr(
+        df
+    )
+
+
+    # MACD
+
+
+    df["MACD"], df["MACD_SIG"] = calculate_macd(
+        close
+    )
+
+
+    # VWAP
+
+
+    df["VWAP"] = (
+
+
+        calculate_vwap(df)
+
+
+        if with_volume
+
+
+        else np.nan
+
+
+    )
+
+
+    # Supertrend
+
+
+    df["ST"], df["ST_DIR"] = calculate_supertrend(
+        df
+    )
+
+
+    # Donchian channels
+
+
+    df["DON_U"] = df["High"].rolling(
+        DONCHIAN_N,
+        min_periods=DONCHIAN_N
+    ).max()
+
+
+    df["DON_L"] = df["Low"].rolling(
+        DONCHIAN_N,
+        min_periods=DONCHIAN_N
+    ).min()
+
+
+    df["DON_M"] = (
+        df["DON_U"] + df["DON_L"]
+    ) / 2
+
+
+    # Breakout detection
+
+
+    df["BRK_UP"] = (
+        close
+        > df["High"].rolling(
+            BREAKOUT_N
+        ).max().shift(1)
+    )
+
+
+    df["BRK_DN"] = (
+        close
+        < df["Low"].rolling(
+            BREAKOUT_N
+        ).min().shift(1)
+    )
+
+
+    # Volume moving average
+
+
+    df["VOL_MA"] = (
+        df["Volume"]
+        .rolling(VOL_MA_LEN)
+        .mean()
+        .shift(1)
+    )
+
+
+    # Momentum
+
+
+    df["ROC"] = (
+        close / close.shift(MOM_LEN) - 1
+    ) * 100
+
+
+    # ATR percentage
+
+
+    df["ATR_PCT"] = (
+        df["ATR"] / close * 100
+    )
+
+
+    # Candlesticks
+
+
+    patterns = candlestick_patterns(
+        df,
+        df["EMA20"]
+    )
+
+
+    return pd.concat(
+        [
+            df,
+            patterns
+        ],
+        axis=1
+    )
+
+
+
+
+# ================================================================
+# VOLUME PROFILE
+# ================================================================
+
+
+def volume_profile(
+    df,
+    with_volume,
+    lookback=VP_LOOKBACK,
+    bins=VP_BINS
+):
+
+
+    window = df.tail(lookback)
+
+
+    low_p = window["Low"].min()
+
+
+    high_p = window["High"].max()
+
+
+    if not (
+        np.isfinite(low_p)
+        and np.isfinite(high_p)
+        and high_p > low_p
+    ):
+
+
+        return None
+
+
+    edges = np.linspace(
+        low_p,
+        high_p,
+        bins + 1
+    )
+
+
+    left = edges[:-1]
+
+
+    right = edges[1:]
+
+
+    profile = np.zeros(bins)
+
+
+    for lo, hi, cl, vol in zip(
+
+
+        window["Low"].values,
+
+
+        window["High"].values,
+
+
+        window["Close"].values,
+
+
+        window["Volume"].values
+
+
+    ):
+
+
+        weight = (
+            vol
+            if with_volume
+            else 1.0
+        )
+
+
+        if (
+            not np.isfinite(weight)
+            or weight <= 0
+        ):
+
+
+            continue
+
+
+        if hi > lo:
+
+
+            overlap = np.clip(
+
+
+                np.minimum(hi, right)
+                - np.maximum(lo, left),
+
+
+                0,
+
+
+                None
+
+
+            )
+
+
+            total = overlap.sum()
+
+
+            if total > 0:
+
+
+                profile += (
+                    weight * overlap / total
+                )
+
+
+        else:
+
+
+            idx = int(
+                np.searchsorted(
+                    edges,
+                    cl,
+                    side="right"
+                )
+            ) - 1
+
+
+            profile[
+                min(
+                    max(idx, 0),
+                    bins - 1
+                )
+            ] += weight
+
+
+    total_volume = profile.sum()
+
+
+    if total_volume <= 0:
+
+
+        return None
+
+
+    centers = (
+        left + right
+    ) / 2
+
+
+    poc_i = int(
+        np.argmax(profile)
+    )
+
+
+    target = (
+        0.70 * total_volume
+    )
+
+
+    captured = profile[poc_i]
+
+
+    lo_b = poc_i
+
+
+    hi_b = poc_i
+
+
+    while (
+
+
+        captured < target
+
+
+        and (
+            lo_b > 0
+            or hi_b < bins - 1
+        )
+
+
+    ):
+
+
+        down = (
+            profile[lo_b - 1]
+            if lo_b > 0
+            else -1.0
+        )
+
+
+        up = (
+            profile[hi_b + 1]
+            if hi_b < bins - 1
+            else -1.0
+        )
+
+
+        if up >= down:
+
+
+            hi_b += 1
+
+
+            captured += profile[hi_b]
+
+
+        else:
+
+
+            lo_b -= 1
+
+
+            captured += profile[lo_b]
+
+
+    return {
+
+
+        "POC": float(
+            centers[poc_i]
+        ),
+
+
+        "VAH": float(
+            right[hi_b]
+        ),
+
+
+        "VAL": float(
+            left[lo_b]
+        ),
+
+
+    }
+
+
+
+
+# ================================================================
+# FIBONACCI
+# ================================================================
+
+
+def fibonacci_levels(
+    df,
+    lookback=FIB_LOOKBACK
+):
+
+
+    window = df.tail(lookback)
+
+
+    high = float(
+        window["High"].max()
+    )
+
+
+    low = float(
+        window["Low"].min()
+    )
+
+
+    diff = high - low
+
+
+    if (
+        not np.isfinite(diff)
+        or diff <= 0
+    ):
+
+
+        return None
+
+
+    high_pos = int(
+        np.argmax(
+            window["High"].values
+        )
+    )
+
+
+    low_pos = int(
+        np.argmin(
+            window["Low"].values
+        )
+    )
+
+
+    upswing = (
+        low_pos < high_pos
+    )
+
+
+    levels = {}
+
+
+    for ratio in (
+
+
+        0.0,
+        0.236,
+        0.382,
+        0.5,
+        0.618,
+        0.786,
+        1.0
+
+
+    ):
+
+
+        key = (
+            f"{ratio * 100:.1f}"
+        )
+
+
+        levels[key] = (
+
+
+            high - ratio * diff
+
+
+            if upswing
+
+
+            else low + ratio * diff
+
+
+        )
+
+
+    return {
+
+
+        "levels": levels,
+
+
+        "high": high,
+
+
+        "low": low,
+
+
+        "upswing": upswing,
+
+
+    }
+
+
+
+
+# ================================================================
+# SIGNAL REASONS
+# ================================================================
+
+
+REASONS = {
+
+
+    "EMA alignment": (
+
+
+        "Bullish EMA alignment (price > EMA20 > EMA50)",
+
+
+        "Bearish EMA alignment (price < EMA20 < EMA50)"
+
+
+    ),
+
+
+    "EMA200": (
+
+
+        "Above EMA200 (structural support)",
+
+
+        "Below EMA200 (structural resistance)"
+
+
+    ),
+
+
+    "MACD": (
+
+
+        "MACD above signal",
+
+
+        "MACD below signal"
+
+
+    ),
+
+
+    "MACD cross": (
+
+
+        "Fresh bullish MACD cross",
+
+
+        "Fresh bearish MACD cross"
+
+
+    ),
+
+
+    "VWAP": (
+
+
+        "Above VWAP",
+
+
+        "Below VWAP"
+
+
+    ),
+
+
+    "Supertrend": (
+
+
+        "Supertrend bullish",
+
+
+        "Supertrend bearish"
+
+
+    ),
+
+
+    "Donchian mid": (
+
+
+        "Above Donchian midline",
+
+
+        "Below Donchian midline"
+
+
+    ),
+
+
+    "Breakout": (
+
+
+        f"Breakout above {BREAKOUT_N}-bar high",
+
+
+        f"Breakdown below {BREAKOUT_N}-bar low"
+
+
+    ),
+
+
+    "Volume": (
+
+
+        "Bullish volume expansion",
+
+
+        "Bearish volume expansion"
+
+
+    ),
+
+
+    "Momentum": (
+
+
+        "Positive momentum",
+
+
+        "Negative momentum"
+
+
+    ),
+
+
+    "Candles": (
+
+
+        "Bullish candle pattern",
+
+
+        "Bearish candle pattern"
+
+
+    ),
+
+
+    "Fib+VP confluence": (
+
+
+        "Fib 38.2-61.8% zone + Volume Profile value area (pullback support)",
+
+
+        "Fib 38.2-61.8% zone + Volume Profile value area (bounce resistance)"
+
+
+    ),
+
+
+}
+
+
+
+
+# ================================================================
+# SCORE COMPONENTS
+# ================================================================
+
+
+def score_components(
+    df,
+    with_volume
+):
+
+
+    c = df["Close"]
+
+
+    idx = df.index
+
+
+    def series(values):
+
+
+        return pd.Series(
+            np.asarray(
+                values,
+                dtype=float
+            ),
+            index=idx
+        )
+
+
+    comp = {}
+
+
+    # EMA alignment
+
+
+    bull = (
+
+
+        (c > df["EMA20"])
+
+
+        & (df["EMA20"] > df["EMA50"])
+
+
+    )
+
+
+    bear = (
+
+
+        (c < df["EMA20"])
+
+
+        & (df["EMA20"] < df["EMA50"])
+
+
+    )
+
+
+    comp["EMA alignment"] = series(
+        np.where(
+            bull,
+            15,
+            np.where(bear, -15, 0)
+        )
+    )
+
+
+    # EMA200
+
+
+    comp["EMA200"] = series(
+        np.where(
+
+
+            df["EMA200"].isna(),
+
+
+            0,
+
+
+            np.where(
+                c > df["EMA200"],
+                10,
+                -10
+            )
+
+
+        )
+    )
+
+
+    # RSI
+
+
+    rsi = df["RSI"]
+
+
+    comp["RSI"] = series(
+        np.select(
+
+
+            [
+
+
+                rsi > 70,
+
+
+                rsi >= 50,
+
+
+                rsi >= 30,
+
+
+                rsi < 30
+
+
+            ],
+
+
+            [
+
+
+                -5,
+
+
+                10,
+
+
+                -10,
+
+
+                5
+
+
+            ],
+
+
+            default=0
+
+
+        )
+    )
+
+
+    # MACD
+
+
+    valid = (
+
+
+        df["MACD"].notna()
+
+
+        & df["MACD_SIG"].notna()
+
+
+    )
+
+
+    above = (
+        df["MACD"] > df["MACD_SIG"]
+    )
+
+
+    comp["MACD"] = series(
+        np.where(
+
+
+            valid,
+
+
+            np.where(
+                above,
+                10,
+                -10
+            ),
+
+
+            0
+
+
+        )
+    )
+
+
+    # MACD cross
+
+
+    cross_up = (
+
+
+        above
+
+
+        & (
+            df["MACD"].shift(1)
+            <= df["MACD_SIG"].shift(1)
+        )
+
+
+    )
+
+
+    cross_dn = (
+
+
+        ~above
+
+
+        & valid
+
+
+        & (
+            df["MACD"].shift(1)
+            >= df["MACD_SIG"].shift(1)
+        )
+
+
+    )
+
+
+    recent_up = (
+        cross_up.astype(int)
+        .rolling(
+            3,
+            min_periods=1
+        ).max()
+    )
+
+
+    recent_dn = (
+        cross_dn.astype(int)
+        .rolling(
+            3,
+            min_periods=1
+        ).max()
+    )
+
+
+    comp["MACD cross"] = series(
+        5 * recent_up - 5 * recent_dn
+    )
+
+
+    # VWAP
+
+
+    if with_volume:
+
+
+        comp["VWAP"] = series(
+            np.where(
+
+
+                df["VWAP"].isna(),
+
+
+                0,
+
+
+                np.where(
+                    c > df["VWAP"],
+                    5,
+                    -5
+                )
+
+
+            )
+        )
+
+
+    else:
+
+
+        comp["VWAP"] = series(
+            np.zeros(len(df))
+        )
+
+
+    # Supertrend
+
+
+    comp["Supertrend"] = series(
+        df["ST_DIR"].values * 10
+    )
+
+
+    # Donchian
+
+
+    comp["Donchian mid"] = series(
+        np.where(
+
+
+            df["DON_M"].isna(),
+
+
+            0,
+
+
+            np.where(
+                c > df["DON_M"],
+                5,
+                -5
+            )
+
+
+        )
+    )
+
+
+    # Breakout
+
+
+    comp["Breakout"] = series(
+
+
+        10 * df["BRK_UP"].astype(int)
+
+
+        - 10 * df["BRK_DN"].astype(int)
+
+
+    )
+
+
+    # Volume
+
+
+    if with_volume:
+
+
+        spike = (
+            df["Volume"] > 1.5 * df["VOL_MA"]
+        )
+
+
+        up_bar = (
+            c > c.shift(1)
+        )
+
+
+        dn_bar = (
+            c < c.shift(1)
+        )
+
+
+        comp["Volume"] = series(
+
+
+            5 * (
+                spike & up_bar
+            ).astype(int)
+
+
+            - 5 * (
+                spike & dn_bar
+            ).astype(int)
+
+
+        )
+
+
+    else:
+
+
+        comp["Volume"] = series(
+            np.zeros(len(df))
+        )
+
+
+    # Momentum
+
+
+    roc = df["ROC"]
+
+
+    atr_pct = df["ATR_PCT"]
+
+
+    comp["Momentum"] = series(
+        np.where(
+
+
+            roc > atr_pct,
+
+
+            5,
+
+
+            np.where(
+                roc < -atr_pct,
+                -5,
+                0
+            )
+
+
+        )
+    )
+
+
+    # Candlesticks
+
+
+    bull_c = (
+
+
+        df["Bullish_Engulfing"]
+
+
+        | df["Hammer"]
+
+
+    )
+
+
+    bear_c = (
+
+
+        df["Bearish_Engulfing"]
+
+
+        | df["Shooting_Star"]
+
+
+    )
+
+
+    comp["Candles"] = series(
+
+
+        5 * bull_c.astype(int)
+
+
+        - 5 * bear_c.astype(int)
+
+
+    )
+
+
+    return pd.DataFrame(
+        comp
+    ).fillna(0.0)
+
+
+
+
+# ================================================================
+# SIGNAL CLASSIFICATION
+# ================================================================
+
+
+def classify(score):
+
+
+    if score >= CFG["STRONG_THRESHOLD"]:
+
+
+        return "BUY", "STRONG"
+
+
+    if score >= CFG["BUY_THRESHOLD"]:
+
+
+        return "BUY", "NORMAL"
+
+
+    if score <= -CFG["STRONG_THRESHOLD"]:
+
+
+        return "SELL", "STRONG"
+
+
+    if score <= -CFG["BUY_THRESHOLD"]:
+
+
+        return "SELL", "NORMAL"
+
+
+    return "NEUTRAL", ""
+
+
+
+
+# ================================================================
+# EVALUATION
+# ================================================================
+
+
+def evaluate(
+    df,
+    market="stocks"
+):
+
+
+    with_volume = has_volume(df)
+
+
+    # Build indicators
+
+
+    ind = build_indicators(
+        df,
+        with_volume
+    )
+
+
+    # Calculate score components
+
+
+    comps = score_components(
+        ind,
+        with_volume
+    )
+
+
+    base_score = comps.sum(axis=1)
+
+
+    last = ind.iloc[-1]
+
+
+    price = float(
+        last["Close"]
+    )
+
+
+    atr_v = (
+
+
+        float(last["ATR"])
+
+
+        if np.isfinite(last["ATR"])
+
+
+        else np.nan
+
+
+    )
+
+
+    rsi_v = (
+
+
+        float(last["RSI"])
+
+
+        if np.isfinite(last["RSI"])
+
+
+        else np.nan
+
+
+    )
+
+
+    if (
+        not np.isfinite(price)
+        or price <= 0
+    ):
+
+
+        return None
+
+
+    if (
+        not np.isfinite(atr_v)
+        or atr_v <= 0
+        or not np.isfinite(rsi_v)
+    ):
+
+
+        return None
+
+
+    # Latest score breakdown
+
+
+    comps_last = {
+
+
+        k: int(round(v))
+
+
+        for k, v in comps.iloc[-1].items()
+
+
+    }
+
+
+    # Fibonacci
+
+
+    fib = fibonacci_levels(ind)
+
+
+    # Volume Profile
+
+
+    vp = volume_profile(
+        ind,
+        with_volume
+    )
+
+
+    # Fibonacci zone
+
+
+    in_fib = False
+
+
+    if fib is not None:
+
+
+        lo_z = min(
+
+
+            fib["levels"]["38.2"],
+
+
+            fib["levels"]["61.8"]
+
+
+        )
+
+
+        hi_z = max(
+
+
+            fib["levels"]["38.2"],
+
+
+            fib["levels"]["61.8"]
+
+
+        )
+
+
+        in_fib = (
+            lo_z <= price <= hi_z
+        )
+
+
+    # Value area
+
+
+    in_va = bool(
+
+
+        vp is not None
+
+
+        and vp["VAL"] <= price <= vp["VAH"]
+
+
+    )
+
+
+    # Fibonacci + Volume Profile confluence
+
+
+    bias = 0
+
+
+    if in_fib and in_va:
+
+
+        if last["EMA20"] > last["EMA50"]:
+
+
+            bias = 5
+
+
+        elif last["EMA20"] < last["EMA50"]:
+
+
+            bias = -5
+
+
+    comps_last["Fib+VP confluence"] = bias
+
+
+    # Final score
+
+
+    score = int(
+        np.clip(
+
+
+            int(round(base_score.iloc[-1])) + bias,
+
+
+            -100,
+
+
+            100
+
+
+        )
+    )
+
+
+    signal, strength = classify(score)
+
+
+    # ============================================================
+    # SIGNAL REASONS
+    # ============================================================
+
+
+    reasons = []
+
+
+    for name, value in comps_last.items():
+
+
+        if value == 0:
+
+
+            continue
+
+
+        if name == "RSI":
+
+
+            if rsi_v > 70:
+
+
+                text = (
+                    f"RSI overbought ({rsi_v:.1f})"
+                )
+
+
+            elif rsi_v < 30:
+
+
+                text = (
+                    f"RSI oversold ({rsi_v:.1f})"
+                )
+
+
+            elif value > 0:
+
+
+                text = (
+                    f"RSI bullish zone ({rsi_v:.1f})"
+                )
+
+
+            else:
+
+
+                text = (
+                    f"RSI bearish zone ({rsi_v:.1f})"
+                )
+
+
+        else:
+
+
+            text = REASONS[name][
+                0 if value > 0 else 1
+            ]
+
+
+        reasons.append(
+            f"{text} [{value:+d}]"
+        )
+
+
+    if bool(last["Doji"]):
+
+
+        reasons.append(
+            "Doji - indecision"
+        )
+
+
+    if in_fib and not bias:
+
+
+        reasons.append(
+            "Price inside Fib 38.2-61.8% zone"
+        )
+
+
+    if in_va and not bias:
+
+
+        reasons.append(
+            "Price inside Volume Profile value area"
+        )
+
+
+    if (
+        vp is not None
+        and abs(price - vp["POC"]) / price < 0.005
+    ):
+
+
+        reasons.append(
+            "Price near Volume Profile POC"
+        )
+
+
+    if not with_volume:
+
+
+        reasons.append(
+            "No volume data: volume factors skipped, "
+            "time-at-price profile used"
+        )
+
+
+    # Average dollar volume
+
+
+    avg_dollar_vol = (
+
+
+        float(
+
+
+            (
+                ind["Close"] * ind["Volume"]
+            ).tail(VOL_MA_LEN).mean()
+
+
+        )
+
+
+        if with_volume
+
+
+        else np.nan
+
+
+    )
+
+
+    return {
+
+
+        "ind": ind,
+
+
+        "comps": comps,
+
+
+        "base_score": base_score,
+
+
+        "comps_last": comps_last,
+
+
+        "market": market,
+
+
+        "price": price,
+
+
+        "atr": atr_v,
+
+
+        "rsi": rsi_v,
+
+
+        "roc": (
+
+
+            float(last["ROC"])
+
+
+            if np.isfinite(last["ROC"])
+
+
+            else np.nan
+
+
+        ),
+
+
+        "atr_pct": float(
+            last["ATR_PCT"]
+        ),
+
+
+        "score": score,
+
+
+        "signal": signal,
+
+
+        "strength": strength,
+
+
+        "fib": fib,
+
+
+        "vp": vp,
+
+
+        "in_fib": in_fib,
+
+
+        "in_va": in_va,
+
+
+        "reasons": reasons,
+
+
+        "avg_dollar_vol": avg_dollar_vol,
+
+
+        "with_volume": with_volume,
+
+
+    }
+
+
+
+
+# ================================================================
+# SINGLE-TICKER ANALYSIS
+# ================================================================
+
+
+def analyze(
+    symbol,
+    market,
+    timeframe,
+    detail=False
+):
+
+
+    # Fetch data
+
+
+    df = fetch_market_data(
+        symbol,
+        market,
+        timeframe
+    )
+
+
+    if (
+        df is None
+        or len(df) < CFG["MIN_BARS"]
+    ):
+
+
+        return None
+
+
+    # Evaluate
+
+
+    ev = evaluate(
+        df,
+        market
+    )
+
+
+    if ev is None:
+
+
+        return None
+
+
+    vp = ev["vp"] or {}
+
+
+    # Result row
+
+
+    row = {
+
+
+        "Symbol": symbol,
+
+
+        "Market": market.upper(),
+
+
+        "Timeframe": timeframe,
+
+
+        "Price": ev["price"],
+
+
+        "Signal": ev["signal"],
+
+
+        "Strength": ev["strength"],
+
+
+        "Score": ev["score"],
+
+
+        "RSI": round(
+            ev["rsi"],
+            2
+        ),
+
+
+        "Momentum %": (
+
+
+            round(
+                ev["roc"],
+                2
+            )
+
+
+            if np.isfinite(ev["roc"])
+
+
+            else np.nan
+
+
+        ),
+
+
+        "ATR": ev["atr"],
+
+
+        "ATR %": round(
+            ev["atr_pct"],
+            3
+        ),
+
+
+        "In Fib Zone": ev["in_fib"],
+
+
+        "In Value Area": ev["in_va"],
+
+
+        "POC": vp.get(
+            "POC",
+            np.nan
+        ),
+
+
+        "VAH": vp.get(
+            "VAH",
+            np.nan
+        ),
+
+
+        "VAL": vp.get(
+            "VAL",
+            np.nan
+        ),
+
+
+        "Avg $ Volume": ev["avg_dollar_vol"],
+
+
+        "Reasons": "; ".join(
+            ev["reasons"]
+        ),
+
+
+    }
+
+
+    if detail:
+
+
+        return row, ev
+
+
+    return row
+
+
+
+
+# ================================================================
+# MARKET SCREENER
+# ================================================================
+
+
+def run_screener(
+    markets,
+    timeframe
+):
+
+
+    # User filters
+
+
+    minimum, maximum = get_price_filter()
+
+
+    allowed = get_signal_filter()
+
+
+    min_dollar_vol = get_liquidity_filter()
+
+
+    # ============================================================
+    # DISCOVER UNIVERSE
+    # ============================================================
+
+
+    universe = []
+
+
+    for market in markets:
+
+
+        if market == "stocks":
+
+
+            symbols = get_stock_universe()
+
+
+        elif market == "crypto":
+
+
+            symbols = get_crypto_universe()
+
+
+        else:
+
+
+            symbols = get_forex_universe()
+
+
+        universe.extend(
+
+
+            (s, market)
+
+
+            for s in symbols
+
+
+        )
+
+
+    universe = list(
+        dict.fromkeys(universe)
+    )
+
+
+    if CFG["MAX_TICKERS"] > 0:
+
+
+        universe = universe[
+            :CFG["MAX_TICKERS"]
+        ]
+
+
+    print("\n========================================")
+
+
+    print(
+        "TOTAL DISCOVERED:",
+        len(universe)
+    )
+
+
+    print(
+        "TIMEFRAME:",
+        timeframe
+    )
+
+
+    print(
+        "PRICE RANGE:",
+        "off"
+        if minimum is None
+        else f"{minimum} - {maximum}"
+    )
+
+
+    print(
+        "SIGNALS:",
+        ", ".join(allowed)
+    )
+
+
+    print(
+        "MIN $ VOLUME:",
+        min_dollar_vol if min_dollar_vol else "off"
+    )
+
+
+    print("========================================")
+
+
+    if not universe:
+
+
+        print(
+            "No tickers discovered."
+        )
+
+
+        return None
+
+
+    # ============================================================
+    # STAGE 1: PRICE FILTER
+    # ============================================================
+
+
+    candidates = price_prefilter(
+        universe,
+        minimum,
+        maximum
+    )
+
+
+    if not candidates:
+
+
+        print(
+            "No tickers match your price range."
+        )
+
+
+        return None
+
+
+    print(
+        f"Starting full analysis on {len(candidates)} tickers..."
+    )
+
+
+    # ============================================================
+    # STAGE 2: FULL ANALYSIS
+    # ============================================================
+
+
+    results = []
+
+
+    completed = 0
+
+
+    total = len(candidates)
+
+
+    executor = ThreadPoolExecutor(
+        max_workers=CFG["THREADS"]
+    )
+
+
+    futures = [
+
+
+        executor.submit(
+
+
+            analyze,
+
+
+            symbol,
+
+
+            market,
+
+
+            timeframe
+
+
+        )
+
+
+        for symbol, market in candidates
+
+
+    ]
+
+
+    try:
+
+
+        for future in as_completed(futures):
+
+
+            completed += 1
+
+
+            try:
+
+
+                row = future.result()
+
+
+            except Exception:
+
+
+                row = None
+
+
+            if row is not None:
+
+
+                keep = True
+
+
+                # Price filter
+
+
+                if minimum is not None:
+
+
+                    if not (
+                        minimum <= row["Price"] <= maximum
+                    ):
+
+
+                        keep = False
+
+
+                # Signal filter
+
+
+                if row["Signal"] not in allowed:
+
+
+                    keep = False
+
+
+                # Liquidity filter
+
+
+                if (
+                    min_dollar_vol > 0
+                    and row["Market"] != "FOREX"
+                ):
+
+
+                    if not (
+                        row["Avg $ Volume"] >= min_dollar_vol
+                    ):
+
+
+                        keep = False
+
+
+                if keep:
+
+
+                    results.append(row)
+
+
+            # Progress
+
+
+            if (
+                completed % 10 == 0
+                or completed == total
+            ):
+
+
+                print(
+
+
+                    f"\rAnalyzed: {completed}/{total}"
+
+
+                    f" | Matches: {len(results)}",
+
+
+                    end="",
+
+
+                    flush=True
+
+
+                )
+
+
+    except KeyboardInterrupt:
+
+
+        print(
+            "\nInterrupted - showing partial results."
+        )
+
+
+    finally:
+
+
+        executor.shutdown(
+            wait=False,
+            cancel_futures=True
+        )
+
+
+    print(
+        "\n\n========== SCAN COMPLETE =========="
+    )
+
+
+    if not results:
+
+
+        print(
+            "No assets matched your filters."
+        )
+
+
+        return None
+
+
+    # ============================================================
+    # SORT RESULTS
+    # ============================================================
+
+
+    result_df = pd.DataFrame(
+        results
+    )
+
+
+    result_df["_abs"] = (
+        result_df["Score"].abs()
+    )
+
+
+    result_df = (
+
+
+        result_df.sort_values(
+            ["_abs", "Symbol"],
+            ascending=[False, True]
+        )
+
+
+        .drop(
+            columns="_abs"
+        )
+
+
+        .reset_index(
+            drop=True
+        )
+
+
+    )
+
+
+    # ============================================================
+    # SAVE RESULTS LOCALLY
+    # ============================================================
+
+
+    result_df.to_csv(
+        CFG["OUTPUT_FILE"],
+        index=False
+    )
+
+
+    # ============================================================
+    # DISPLAY RESULTS
+    # ============================================================
+
+
+    show = result_df[[
+
+
+        "Symbol",
+
+
+        "Market",
+
+
+        "Price",
+
+
+        "Signal",
+
+
+        "Strength",
+
+
+        "Score",
+
+
+        "RSI",
+
+
+        "Momentum %",
+
+
+        "ATR %",
+
+
+        "In Fib Zone",
+
+
+        "In Value Area",
+
+
+    ]].head(
+        CFG["TOP_N"]
+    ).copy()
+
+
+    show["Price"] = (
+        show["Price"].map(fmt)
+    )
+
+
+    print(
+        "\n========== SCREENER RESULTS ==========\n"
+    )
+
+
+    print(
+        show.to_string(index=False)
+    )
+
+
+    print(
+        f"\n{len(result_df)} matches."
+    )
+
+
+    print(
+        f"Full results saved locally: {CFG['OUTPUT_FILE']}"
+    )
+
+
+    print(
+        "No automatic download to your computer."
+    )
+
+
+    return result_df
+
+
+
+
+# ================================================================
+# NORMALIZE TICKER SYMBOL
+# ================================================================
+
+
+def normalize_symbol(
+    raw,
+    market
+):
+
+
+    symbol = (
+        raw.strip()
+        .upper()
+        .replace(" ", "")
+    )
+
+
+    if market == "stocks":
+
+
+        return symbol.replace(
+            ".",
+            "-"
+        )
+
+
+    if market == "forex":
+
+
+        symbol = (
+            symbol.replace("/", "")
+            .replace("=X", "")
+        )
+
+
+        return symbol + "=X"
+
+
+    # Crypto
+
+
+    symbol = symbol.replace(
+        "/",
+        ""
+    )
+
+
+    if "-" in symbol:
+
+
+        return symbol
+
+
+    for quote in CRYPTO_QUOTES:
+
+
+        if (
+            symbol.endswith(quote)
+            and len(symbol) > len(quote)
+        ):
+
+
+            return symbol
+
+
+    return (
+        symbol + CFG["CRYPTO_QUOTE"]
+    )
+
+
+
+
+# ================================================================
+# PRINT SINGLE-TICKER ANALYSIS
+# ================================================================
+
+
+def print_detail(
+    row,
+    ev,
+    timeframe
+):
+
+
+    price = ev["price"]
+
+
+    if ev["signal"] == "NEUTRAL":
+
+
+        label = "NEUTRAL / WAIT"
+
+
+    elif ev["strength"] == "STRONG":
+
+
+        label = f"STRONG {ev['signal']}"
+
+
+    else:
+
+
+        label = ev["signal"]
+
+
+    print("\n" + "=" * 66)
+
+
+    print(
+
+
+        f"  {row['Symbol']} "
+        f"({row['Market']}, {timeframe}) | "
+        f"Last close: {fmt(price)}"
+
+
+    )
+
+
+    print("=" * 66)
+
+
+    # Current signal
+
+
+    print(
+
+
+        f"  SIGNAL: {label} "
+
+
+        f"(score {ev['score']:+d} / 100)"
+
+
+    )
+
+
+    # RSI and ATR
+
+
+    print(
+
+
+        f"  RSI: {ev['rsi']:.1f} | "
+
+
+        f"ATR: {fmt(ev['atr'])} "
+
+
+        f"({ev['atr_pct']:.2f}%)"
+
+
+    )
+
+
+    print("-" * 66)
+
+
+    # Score breakdown
+
+
+    print(
+        "  SCORE BREAKDOWN:"
+    )
+
+
+    for name, value in ev["comps_last"].items():
+
+
+        if value != 0:
+
+
+            print(
+                f"    {name:<20} {value:+d}"
+            )
+
+
+    print("-" * 66)
+
+
+    # Signal reasons
+
+
+    print(
+        "  SIGNAL REASONS:"
+    )
+
+
+    for reason in ev["reasons"]:
+
+
+        print(
+            f"    - {reason}"
+        )
+
+
+    # Fibonacci
+
+
+    fib = ev["fib"]
+
+
+    if fib is not None:
+
+
+        direction = (
+
+
+            "upswing (pullback levels)"
+
+
+            if fib["upswing"]
+
+
+            else "downswing (bounce levels)"
+
+
+        )
+
+
+        print("-" * 66)
+
+
+        print(
+            f"  FIBONACCI - {direction}"
+        )
+
+
+        print(
+
+
+            f"    Swing high: {fmt(fib['high'])} | "
+
+
+            f"Swing low: {fmt(fib['low'])}"
+
+
+        )
+
+
+        for key, value in fib["levels"].items():
+
+
+            print(
+                f"    {key:>5}%: {fmt(value)}"
+            )
+
+
+    # Volume Profile
+
+
+    vp = ev["vp"]
+
+
+    if vp is not None:
+
+
+        print("-" * 66)
+
+
+        print(
+            "  VOLUME PROFILE"
+        )
+
+
+        print(
+
+
+            f"    POC: {fmt(vp['POC'])} | "
+
+
+            f"VAH: {fmt(vp['VAH'])} | "
+
+
+            f"VAL: {fmt(vp['VAL'])}"
+
+
+        )
+
+
+    print("=" * 66)
+
+
+
+
+# ================================================================
+# SINGLE-TICKER ANALYZER
+# ================================================================
+
+
+def run_analyzer(timeframe):
+
+
+    print(
+        "\n========== TICKER ANALYZER =========="
+    )
+
+
+    market = choose(
+        "MARKET",
+        {
+
+
+            "1": (
+                "Stocks",
+                "stocks"
+            ),
+
+
+            "2": (
+                "Crypto",
+                "crypto"
+            ),
+
+
+            "3": (
+                "Forex",
+                "forex"
+            ),
+
+
+        },
+        "1"
+    )
+
+
+    default = {
+
+
+        "stocks": "AAPL",
+
+
+        "crypto": "BTCUSDT",
+
+
+        "forex": "EURUSD"
+
+
+    }[market]
+
+
+    raw = ask(
+        "Enter ticker or pair",
+        default
+    )
+
+
+    symbol = normalize_symbol(
+        raw,
+        market
+    )
+
+
+    print(
+        f"\nFetching {symbol} ({timeframe})..."
+    )
+
+
+    output = analyze(
+
+
+        symbol,
+
+
+        market,
+
+
+        timeframe,
+
+
+        detail=True
+
+
+    )
+
+
+    if output is None:
+
+
+        print(
+
+
+            "Could not retrieve enough market data "
+
+
+            f"(need at least {CFG['MIN_BARS']} bars). "
+
+
+            "Check the symbol or try another timeframe."
+
+
+        )
+
+
+        return
+
+
+    row, ev = output
+
+
+    print_detail(
+        row,
+        ev,
+        timeframe
+    )
+
+
+
+
+# ================================================================
+# MAIN PROGRAM
+# ================================================================
+
+
+def main():
+
+
+    print("""
+========================================================
+        UNIFIED MARKET SCREENER + SIGNAL ENGINE
+                STOCKS | CRYPTO | FOREX
+========================================================
+
+
+TECHNICAL INDICATORS:
+
+
+EMA20 / EMA50 / EMA200
+RSI
+MACD
+VWAP
+SUPERTREND
+DONCHIAN CHANNELS
+BREAKOUTS
+VOLUME EXPANSION
+MOMENTUM
+FIBONACCI
+VOLUME PROFILE
+CANDLESTICK PATTERNS
+
+
+SIGNAL SCORE:
+
+
++50 to +100 = STRONG BUY
++25 to +49  = BUY
+-25 to -49  = SELL
+-50 to -100 = STRONG SELL
+OTHER SCORES = NEUTRAL
+
+
+========================================================
+
+
+NO BACKTESTING
+NO TP / SL
+NO RISK-PER-TRADE INPUT
+NO POSITION SIZING
+NO REVERSAL ETA
+NO ESTIMATED BAR HIGH / LOW
+
+
+========================================================
+    """)
+
+
+    while True:
+
+
+        try:
+
+
+            mode = choose(
+                "MAIN MENU",
+                {
+
+
+                    "1": (
+
+
+                        "Screener - scan the market",
+
+
+                        "screener"
+
+
+                    ),
+
+
+                    "2": (
+
+
+                        "Analyzer - analyze one ticker",
+
+
+                        "analyzer"
+
+
+                    ),
+
+
+                    "3": (
+
+
+                        "Quit",
+
+
+                        "quit"
+
+
+                    ),
+
+
+                },
+                "1"
+            )
+
+
+        except (
+            KeyboardInterrupt,
+            EOFError
+        ):
+
+
+            print(
+                "\nExiting."
+            )
+
+
+            break
+
+
+        if mode == "quit":
+
+
+            print(
+                "Exiting."
+            )
+
+
+            break
+
+
+        try:
+
+
+            timeframe = choose_timeframe()
+
+
+            if mode == "screener":
+
+
+                markets = choose_market()
+
+
+                run_screener(
+                    markets,
+                    timeframe
+                )
+
+
+            else:
+
+
+                run_analyzer(
+                    timeframe
+                )
+
+
+        except (
+            KeyboardInterrupt,
+            EOFError
+        ):
+
+
+            print(
+                "\nCancelled - back to menu."
+            )
+
+
+        except Exception as e:
+
+
+            print(
+
+
+                f"\nError: {type(e).__name__}: {e}"
+
+
+                "\nBack to menu."
+
+
+            )
+
+
+
+
+# ================================================================
+# START
+# ================================================================
+
+
+if __name__ == "__main__":
+
+
+    main()
+
