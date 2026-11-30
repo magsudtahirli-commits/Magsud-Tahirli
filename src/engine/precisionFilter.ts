@@ -1,4 +1,5 @@
 import { EvaluationResult, PrecisionMode, SniperChecklist, Timeframe, TradeStyle } from '../types/market';
+import { hasCriticalFalseSignalRejection } from './falseSignalFilter';
 
 // Raised from 2: a win rate or expectancy measured on 2-4 trades is noise. Tunable; calibrate with
 // forward-outcome replays (timeTravel.ts) before raising further.
@@ -280,7 +281,11 @@ export function passesPrecisionFilter(
     if (!cl.sniperQualified) {
       return false;
     }
-  } else if (ev.falseSignalReport && !ev.falseSignalReport.passed && ev.signal !== 'NEUTRAL / WAIT') {
+  } else if (
+    ev.falseSignalReport &&
+    ev.signal !== 'NEUTRAL / WAIT' &&
+    hasCriticalFalseSignalRejection(ev.falseSignalReport)
+  ) {
     return false;
   }
 

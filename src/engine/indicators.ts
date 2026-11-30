@@ -31,7 +31,7 @@ import { analyzeMarketStructureAt } from './marketStructure';
 import { detectMarketRegime } from './regimeDetector';
 import { analyzeMultiTimeframe, resampleCandlesOHLCV } from './mtfAnalyzer';
 import { extractOrthogonalFeaturesAt, runWalkForwardMLPredictor } from './mlPredictor';
-import { evaluateFalseSignalFilter } from './falseSignalFilter';
+import { evaluateFalseSignalFilter, hasCriticalFalseSignalRejection } from './falseSignalFilter';
 import { runInstitutionalBacktest } from './backtester';
 import {
   DEFAULT_MIN_WIN_RATE,
@@ -2754,7 +2754,6 @@ export function resolveDefaultHoldDays(timeframe: Timeframe): number {
   if (timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '30m') return 0;
   if (timeframe === '1h') return 1;
   if (timeframe === '4h') return 5;
-  if (timeframe === '1wk') return 30;
   return 14;
 }
 
@@ -2801,8 +2800,6 @@ export function resolveHorizonBars(
       ? market === 'stocks'
         ? 78
         : 288
-      : timeframe === '1wk'
-      ? 0.2
       : market === 'stocks'
       ? 390
       : 1440;
@@ -2834,7 +2831,7 @@ export function computeCausalHorizonExpectedMove(
 
   // 1. EWMA close-to-close volatility (% per bar) over recent window <= lastIdx
   const volLookback = Math.min(60, lastIdx);
-  const decay = timeframe === '1d' || timeframe === '4h' || timeframe === '1wk' ? 0.90 : 0.94;
+  const decay = timeframe === '1d' || timeframe === '4h' ? 0.90 : 0.94;
   let ewmaVar = 0;
   let ewmaWeight = 0;
   const barVols = new Float64Array(lastIdx + 1);
@@ -2957,6 +2954,7 @@ interface ScreenerPreGateCacheRecord {
   bestTargetPct: number;
   initialSlPct: number | null;
   preFalsePassed: boolean | null;
+  preCriticalFalse: boolean;
   preHardWarnings: boolean;
 }
 
@@ -3612,7 +3610,9 @@ function wouldFailCachedPreGate(
   ) {
     return true;
   }
-  if (g.preFalsePassed === false && (isSniper || (wantedCalls && !wantedCalls.has('NEUTRAL / WAIT')))) return true;
+  // Standard mode keeps candidates with advisory-quality failures; only critical traps are cached as rejects.
+  if (isSniper && g.preFalsePassed === false) return true;
+  if (!isSniper && g.preCriticalFalse) return true;
   if (isSniper && g.preHardWarnings) return true;
   void minWinRate;
   return false;
@@ -4021,7 +4021,8 @@ function runEvaluationPipeline(
     bestTp: number,
     initialSlPct: number | null,
     preFalsePassed: boolean | null,
-    preHardWarnings: boolean
+    preHardWarnings: boolean,
+    preCriticalFalse: boolean = false
   ) => {
     if (!screenerCacheKey || rawCandles.length < 30 || cachedEntry?.preGate) return;
     const rawFirst = rawCandles[0];
@@ -4049,6 +4050,7 @@ function runEvaluationPipeline(
         bestTargetPct: bestTp,
         initialSlPct,
         preFalsePassed,
+        preCriticalFalse,
         preHardWarnings,
       },
     });
@@ -4241,8 +4243,9 @@ function runEvaluationPipeline(
       revBearHits: snap.framework.trendReversal.bearComponents,
     });
     const hardPreWarn = hasHardRiskWarnings([...snap.warnings, ...preFalseReport.cautionFlags], preFalseReport);
-    if (!preFalseReport.passed) {
-      savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, initialSlPct, false, hardPreWarn);
+    const criticalPreRejection = hasCriticalFalseSignalRejection(preFalseReport);
+    if (!preFalseReport.passed && (isSniper || criticalPreRejection)) {
+      savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, initialSlPct, false, hardPreWarn, criticalPreRejection);
       return null;
     }
     if (isSniper && hardPreWarn) {
@@ -4305,14 +4308,18 @@ function runEvaluationPipeline(
     }
   }
 
-  // Apply False-Signal Rejection Gate cleanly (AI stays comfortable returning NO TRADE!)
+  // Critical traps block a setup. Softer quality failures remain visible as warnings in
+  // Analysis and Standard Screener mode so the ranking can surface early opportunities.
+  const criticalFalseRejection = hasCriticalFalseSignalRejection(falseSignalReport);
   if (!falseSignalReport.passed) {
+    for (const reason of falseSignalReport.rejectionReasons) {
+      if (!snap.warnings.includes(reason)) snap.warnings.push(reason);
+    }
+  }
+  if (criticalFalseRejection) {
     if (snap.signal !== 'NEUTRAL / WAIT') {
       snap.signal = 'NEUTRAL / WAIT';
       snap.score = 0;
-      for (const r of falseSignalReport.rejectionReasons) {
-        if (!snap.warnings.includes(r)) snap.warnings.push(r);
-      }
     }
     probabilities.predictedDirection = 'NO TRADE';
     probabilities.expectedMovePct = 0;

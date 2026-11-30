@@ -21,10 +21,10 @@ import { compute52wAndMomentumAt } from './marketContext';
  * In particular, several groups deliberately reuse trend and momentum inputs.
  */
 export const FEATURE_NAMES = [
-  'Trend Stack & Supertrend',
+  'Trend Stack, VWAP & Supertrend',
   'ADX Directional Spread',
-  'Momentum & Acceleration',
-  'Volume & OBV Flow',
+  'MACD, Contextual RSI & Acceleration',
+  'Volume Pressure & OBV Flow',
   'Market Structure (BOS/ChoCH)',
   'Multi-Timeframe Alignment',
   'S/R & Fib/VP Location',
@@ -61,6 +61,42 @@ function finiteOr(value: number | null | undefined, fallback: number): number {
 
 function tanhClamp(x: number): number {
   return Math.tanh(clamp(finiteOr(x, 0), -12, 12));
+}
+
+/** RSI is interpreted as a contextual mean-reversion signal at extremes, not a
+ * one-way momentum vote: oversold leans bullish and overbought leans bearish.
+ * MACD / acceleration retain most of the momentum group's directional influence.
+ */
+function contextualRsiSignal(rsiValue: number): number {
+  const rsi = clamp(finiteOr(rsiValue, 50), 0, 100);
+  if (rsi <= 30) return clamp((30 - rsi) / 20, 0, 1);
+  if (rsi >= 70) return -clamp((rsi - 70) / 20, 0, 1);
+  return clamp((50 - rsi) / 80, -0.15, 0.15);
+}
+
+/** Volume pressure combines participation, candle acceptance, and OBV direction.
+ * A raw volume spike is not directional by itself.
+ */
+function volumePressureAt(row: IndicatorRow, prev: IndicatorRow, hasRealVolume: boolean): number {
+  if (!hasRealVolume) return 0;
+  const rv = Math.max(0, finiteOr(row.relVol, 1));
+  const range = Math.max(Math.abs(finiteOr(row.high, row.close) - finiteOr(row.low, row.close)), 1e-8);
+  const closeLocation = clamp(((row.close - row.low) / range) * 2 - 1, -1, 1);
+  const bodyEfficiency = clamp((row.close - row.open) / range, -1, 1);
+  const participation = clamp((rv - 0.75) / 1.25, 0, 1.25);
+  const candlePressure = (closeLocation * 0.65 + bodyEfficiency * 0.35) * participation;
+  const obv = finiteOr(row.obv, NaN);
+  const obvEma = finiteOr(row.obvEma, NaN);
+  const prevObv = finiteOr(prev.obv, NaN);
+  const obvSlope = Number.isFinite(obv) && Number.isFinite(obvEma) ? Math.sign(obv - obvEma) * 0.35 : 0;
+  const obvDirection = Number.isFinite(obv) && Number.isFinite(prevObv) ? Math.sign(obv - prevObv) * 0.15 : 0;
+  return tanhClamp(obvSlope + obvDirection + candlePressure * 0.7);
+}
+
+function vwapTrendContribution(row: IndicatorRow, price: number, atr: number): number {
+  const vwap = finiteOr(row.vwap, NaN);
+  if (!Number.isFinite(vwap) || vwap <= 0 || atr <= 0) return 0;
+  return tanhClamp(((price - vwap) / atr) * 0.35) * 0.18;
 }
 
 function sigmoid(x: number): number {
@@ -139,7 +175,8 @@ export function extractOrthogonalFeaturesAt(
     : 0;
   const sma200 = finiteOr(row.sma200, NaN);
   const smaTerm = Number.isFinite(sma200) ? (price > sma200 ? 0.15 : -0.15) : 0;
-  const trend = tanhClamp(emaSpread * 0.42 + emaSlope * 0.32 + supertrend + donTerm + smaTerm);
+  const vwapTerm = vwapTrendContribution(row, price, safeAtr);
+  const trend = tanhClamp(emaSpread * 0.42 + emaSlope * 0.32 + supertrend + donTerm + smaTerm + vwapTerm);
 
   const adx = finiteOr(row.adx, 20);
   const plus = finiteOr(row.diPlus, 20);
@@ -150,24 +187,14 @@ export function extractOrthogonalFeaturesAt(
 
   const hist = finiteOr(row.macdHist, 0);
   const histNorm = clamp((hist / safeAtr) * 3, -1.5, 1.5);
-  const rsiTerm = clamp((rsi - 50) / 25, -1, 1);
+  const rsiTerm = contextualRsiSignal(rsi);
   const stochCross = clamp((finiteOr(row.stochRsiK, 50) - finiteOr(row.stochRsiD, 50)) / 35, -0.5, 0.5);
   const accel = clamp(finiteOr(row.momAccel, 0) / 4, -0.6, 0.6);
-  const momentum = tanhClamp(histNorm * 0.45 + rsiTerm * 0.35 + stochCross * 0.25 + accel * 0.35);
+  const momentum = tanhClamp(histNorm * 0.50 + rsiTerm * 0.25 + stochCross * 0.20 + accel * 0.35);
 
-  let volume = 0;
-  if (hasRealVolume) {
-    const rv = finiteOr(row.relVol, 1);
-    const candleDir = Math.sign(row.close - row.open);
-    const obv = finiteOr(row.obv, NaN);
-    const obvEma = finiteOr(row.obvEma, NaN);
-    const prevObv = finiteOr(prev.obv, NaN);
-    // Equal OBV and OBV EMA are neutral, not bearish.
-    const obvSlope = Number.isFinite(obv) && Number.isFinite(obvEma) ? Math.sign(obv - obvEma) * 0.55 : 0;
-    const obvDir = Number.isFinite(obv) && Number.isFinite(prevObv) ? Math.sign(obv - prevObv) * 0.25 : 0;
-    const volConfirm = rv > 1.15 ? candleDir * Math.min(0.65, (rv - 1) * 0.45) : 0;
-    volume = tanhClamp(obvSlope + obvDir + volConfirm);
-  }
+  // Reward high participation only when the candle closes with directional pressure;
+  // OBV confirms the flow instead of allowing a high-volume doji to vote direction.
+  const volume = volumePressureAt(row, prev, hasRealVolume);
 
   let structureRaw = 0;
   if (structure.swingTrend === 'BULLISH_HH_HL') structureRaw += 0.4;
@@ -261,17 +288,17 @@ export function extractOrthogonalFeaturesAt(
   const w = regime.weights;
   const weights = [
     w.trend,
-    w.trend * 0.8,
-    w.momentum,
-    hasRealVolume ? w.volume : 0,
+    w.trend * 0.45, // ADX/DI confirms the trend; it should not count as a second full trend vote.
+    w.momentum * 1.10,
+    hasRealVolume ? w.volume * 1.25 : 0,
     w.structure,
     w.mtf,
     w.meanReversion,
-    w.structure * 0.6,
-    w.meanReversion * 0.9,
-    0.12,
-    longMom.distanceFrom52wHigh !== undefined ? 0.10 : 0,
-    longMom.momentum12_1 !== undefined ? 0.12 : 0,
+    w.structure * 0.55,
+    w.meanReversion * 0.75,
+    0.08, // Edge is derived partly from trend/momentum/structure; keep it secondary.
+    longMom.distanceFrom52wHigh !== undefined ? 0.08 : 0,
+    longMom.momentum12_1 !== undefined ? 0.08 : 0,
   ].map(value => Math.max(0, finiteOr(value, 0)));
   let buySum = 0;
   let sellSum = 0;
@@ -350,27 +377,20 @@ function buildModelFeaturesAt(
   const smaTerm = Number.isFinite(sma) ? price > sma ? 0.15 : -0.15 : 0;
   const spread = ((e9 - e21) * 0.4 + (e21 - e50) * 0.35 + (e50 - e200) * 0.25) / atr;
   const slope = (e21 - finiteOr(prev.emaFast, e21)) / atr * 3;
-  const f0 = tanhClamp(spread * 0.42 + slope * 0.32 + st + don + smaTerm);
+  const vwapTerm = vwapTrendContribution(r, price, atr);
+  const f0 = tanhClamp(spread * 0.42 + slope * 0.32 + st + don + smaTerm + vwapTerm);
   const dp = finiteOr(r.diPlus, 20);
   const dm = finiteOr(r.diMinus, 20);
   const f1 = tanhClamp((dp + dm > 0 ? (dp - dm) / (dp + dm) : 0) *
     (0.4 + 0.9 * clamp((finiteOr(r.adx, 20) - 10) / 30, 0, 1)) * 1.6);
   const rsi = finiteOr(r.rsi, 50);
   const hist = finiteOr(r.macdHist, 0);
-  const f2 = tanhClamp(clamp(hist / atr * 3, -1.5, 1.5) * 0.45 +
-    clamp((rsi - 50) / 25, -1, 1) * 0.35 +
-    clamp((finiteOr(r.stochRsiK, 50) - finiteOr(r.stochRsiD, 50)) / 35, -0.5, 0.5) * 0.25 +
+  const f2 = tanhClamp(clamp(hist / atr * 3, -1.5, 1.5) * 0.50 +
+    contextualRsiSignal(rsi) * 0.25 +
+    clamp((finiteOr(r.stochRsiK, 50) - finiteOr(r.stochRsiD, 50)) / 35, -0.5, 0.5) * 0.20 +
     clamp(finiteOr(r.momAccel, 0) / 4, -0.6, 0.6) * 0.35);
   const rv = finiteOr(r.relVol, 1);
-  let f3 = 0;
-  if (hasRealVolume) {
-    const obv = finiteOr(r.obv, NaN);
-    const obvEma = finiteOr(r.obvEma, NaN);
-    const prevObv = finiteOr(prev.obv, NaN);
-    const obvSlope = Number.isFinite(obv) && Number.isFinite(obvEma) ? Math.sign(obv - obvEma) * 0.55 : 0;
-    const obvDir = Number.isFinite(obv) && Number.isFinite(prevObv) ? Math.sign(obv - prevObv) * 0.25 : 0;
-    f3 = tanhClamp(obvSlope + obvDir + (rv > 1.15 ? Math.sign(r.close - r.open) * Math.min(0.65, (rv - 1) * 0.45) : 0));
-  }
+  const f3 = volumePressureAt(r, prev, hasRealVolume);
   let structureRaw = r.brkUp ? 0.55 : r.brkDn ? -0.55 : 0;
   if (Number.isFinite(donM)) structureRaw += Math.sign(price - donM) * 0.25;
   if (i >= 10) {
@@ -801,7 +821,9 @@ export function runWalkForwardMLPredictor(
   // calibrator only once enough chronological OOS predictions are available.
   const rawPred = predictModels(fullModels, currentModelFeatures);
   const [mlBuyProb, mlSellProb, mlNoTradeProb] = roundDistribution(rawPred.pBuy, rawPred.pSell, rawPred.pNoTrade);
-  const authority = overfitRisk === 'HIGH' ? 0.30 : overfitRisk === 'MODERATE' ? 0.50 : 0.65;
+  const riskAuthorityCap = overfitRisk === 'HIGH' ? 0.30 : overfitRisk === 'MODERATE' ? 0.50 : 0.65;
+  const sampleAuthority = clamp(oosTotal / 80, 0.15, 0.65);
+  const authority = Math.min(riskAuthorityCap, sampleAuthority);
   const featTotal = featBuy + featSell + featNoTrade;
   const heuristicBuy = featTotal > 0 ? featBuy / featTotal : 0;
   const heuristicSell = featTotal > 0 ? featSell / featTotal : 0;

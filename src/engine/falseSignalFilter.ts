@@ -104,9 +104,9 @@ export interface FalseSignalContext {
 /**
  * Standard Screener and single-ticker Analysis preserve directional rule setups
  * with explicit warning flags for non-critical edge/R:R/volume warnings, while
- * hard-blocking corrupt data, failed breakouts, falling-knife traps, extreme
- * parabolic overextension, and severe contradictions. Sniper mode enforces the
- * complete false-signal report.
+ * hard-blocking corrupt data, failed breakouts, high-volatility equity traps,
+ * falling knives, extreme parabolic overextension, and severe contradictions.
+ * Sniper mode enforces the complete false-signal report.
  */
 export function hasCriticalFalseSignalRejection(
   report: Pick<FalseSignalReport, 'rejectionReasons'> | null | undefined
@@ -121,6 +121,7 @@ export function hasCriticalFalseSignalRejection(
     /^Strong (?:bearish|bullish) momentum contradicts/i,
     /^Failed bullish breakout:/i,
     /^Failed bearish breakdown:/i,
+    /^High-volatility equity BUY trap\b/i,
     /^Falling knife:/i,
     /^Overextended (?:BUY|SELL)\b/i,
     /^Extreme volatility dislocation\b/i,
