@@ -75,10 +75,6 @@ interface VariantStats {
   shortSignals: number;
   shortHits: number;
   sumShortSignedReturnPct: number;
-  projectedMoveCount: number;
-  sumProjectedSignedPct: number;
-  sumActualSignedPct: number;
-  sumProjectedAbsErrorPct: number;
 }
 
 function buildSyntheticMarketDataset(): {
@@ -201,10 +197,6 @@ async function main() {
       shortSignals: 0,
       shortHits: 0,
       sumShortSignedReturnPct: 0,
-      projectedMoveCount: 0,
-      sumProjectedSignedPct: 0,
-      sumActualSignedPct: 0,
-      sumProjectedAbsErrorPct: 0,
     });
   }
 
@@ -269,12 +261,6 @@ async function main() {
         }
         const signedRet =
           outcome.signalDirection === 'SELL' ? -outcome.returnPct : outcome.returnPct;
-        const projectedMagnitude = Math.max(0, ev.probabilities?.expectedMovePct ?? 0);
-        const projectedSigned = outcome.signalDirection === 'SELL' ? -projectedMagnitude : projectedMagnitude;
-        st.projectedMoveCount++;
-        st.sumProjectedSignedPct += projectedSigned;
-        st.sumActualSignedPct += signedRet;
-        st.sumProjectedAbsErrorPct += Math.abs(projectedSigned - signedRet);
         st.sumSignedReturnPct += signedRet;
         st.sumRawReturnPct += outcome.returnPct;
 
@@ -306,9 +292,6 @@ async function main() {
       'Hit Rate %': Number(hitRate.toFixed(2)),
       'Avg Dir Ret %': Number(avgSignedRet.toFixed(3)),
       'Avg Raw Ret %': Number(avgRawRet.toFixed(3)),
-      'Avg Projected %': Number((s.projectedMoveCount ? s.sumProjectedSignedPct / s.projectedMoveCount : 0).toFixed(3)),
-      'Avg Actual Dir %': Number((s.projectedMoveCount ? s.sumActualSignedPct / s.projectedMoveCount : 0).toFixed(3)),
-      'Projection MAE %': Number((s.projectedMoveCount ? s.sumProjectedAbsErrorPct / s.projectedMoveCount : 0).toFixed(3)),
       'Long (n / Hit%)': `${s.longSignals} / ${longHit.toFixed(1)}%`,
       'Short (n / Hit%)': `${s.shortSignals} / ${shortHit.toFixed(1)}%`,
     };

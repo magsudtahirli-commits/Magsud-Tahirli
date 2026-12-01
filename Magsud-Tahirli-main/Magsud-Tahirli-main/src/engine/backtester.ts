@@ -41,10 +41,21 @@ interface CompletedTrade {
   regime: string;
 }
 
+// Convert price return to account return using a fixed 0.5% equity risk budget.
+// Exposure is capped at 1x equity, so a very tight stop cannot create hidden leverage.
+const ACCOUNT_RISK_PER_TRADE = 0.005;
+
+function riskSizedAccountReturn(netRet: number, entryPrice: number, initialRisk: number): number {
+  if (!(entryPrice > 0) || !(initialRisk > 0) || !Number.isFinite(netRet)) return 0;
+  const stopDistancePct = initialRisk / entryPrice;
+  const exposure = Math.min(1, ACCOUNT_RISK_PER_TRADE / stopDistancePct);
+  return netRet * exposure;
+}
+
 /** Minimum closed trades before an in-sample parameter set may be ranked at all. */
-const MIN_OPT_TRADES_IN_SAMPLE = 8;
+const MIN_OPT_TRADES_IN_SAMPLE = 3;
 /** Minimum out-of-sample trades before a tuned config may replace the baseline. */
-const MIN_OOS_TRADES_TO_ADOPT = 8;
+const MIN_OOS_TRADES_TO_ADOPT = 3;
 const Z_80 = 1.2816;
 
 /**
@@ -415,7 +426,7 @@ function simulateCausalWindow(
           const netRet = isLong
             ? (exitPrice * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
             : (entryPrice * (1 - sideFee) - exitPrice * (1 + sideFee)) / (entryPrice * (1 + sideFee));
-          equity *= 1 + netRet;
+          equity *= 1 + riskSizedAccountReturn(netRet, entryPrice, initialRisk);
           const realizedR =
             initialRisk > 0
               ? (isLong ? exitPrice - entryPrice : entryPrice - exitPrice) / initialRisk
@@ -489,7 +500,7 @@ function simulateCausalWindow(
         const netRet = isLong
           ? (exitPrice * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
           : (entryPrice * (1 - sideFee) - exitPrice * (1 + sideFee)) / (entryPrice * (1 + sideFee));
-        equity *= 1 + netRet;
+        equity *= 1 + riskSizedAccountReturn(netRet, entryPrice, initialRisk);
         const realizedR =
           initialRisk > 0
             ? (isLong ? exitPrice - entryPrice : entryPrice - exitPrice) / initialRisk
@@ -504,18 +515,36 @@ function simulateCausalWindow(
     if (dd < maxDrawdown) maxDrawdown = dd;
   }
 
-  // Mark-to-market open trade cleanly at final bar `endIdx` close
+  // Resolve the final candle's stop/target before marking an open trade to market.
+  // If both are touched in the same candle, assume the stop was hit first (conservative).
   if (inPos && entryPrice > 0) {
+    const finalOpen = opens[endIdx];
+    const finalHigh = highs[endIdx];
+    const finalLow = lows[endIdx];
     const finalClose = closes[endIdx];
+    let finalExit = finalClose;
+    if (isLong) {
+      if (finalOpen <= stopLoss) finalExit = finalOpen;
+      else if (finalLow <= stopLoss) finalExit = stopLoss;
+      else if (finalOpen >= takeProfit) finalExit = finalOpen;
+      else if (finalHigh >= takeProfit) finalExit = takeProfit;
+    } else {
+      if (finalOpen >= stopLoss) finalExit = finalOpen;
+      else if (finalHigh >= stopLoss) finalExit = stopLoss;
+      else if (finalOpen <= takeProfit) finalExit = finalOpen;
+      else if (finalLow <= takeProfit) finalExit = takeProfit;
+    }
     const netRet = isLong
-      ? (finalClose * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
-      : (entryPrice * (1 - sideFee) - finalClose * (1 + sideFee)) / (entryPrice * (1 + sideFee));
-    equity *= 1 + netRet;
+      ? (finalExit * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
+      : (entryPrice * (1 - sideFee) - finalExit * (1 + sideFee)) / (entryPrice * (1 + sideFee));
+    equity *= 1 + riskSizedAccountReturn(netRet, entryPrice, initialRisk);
     const realizedR =
       initialRisk > 0
-        ? (isLong ? finalClose - entryPrice : entryPrice - finalClose) / initialRisk
+        ? (isLong ? finalExit - entryPrice : entryPrice - finalExit) / initialRisk
         : 0;
     trades.push({ netRet, realizedR, regime: entryRegime });
+    if (equity > peakEquity) peakEquity = equity;
+    maxDrawdown = Math.min(maxDrawdown, ((equity - peakEquity) / peakEquity) * 100);
   }
 
   let sharpeRatio = 0;

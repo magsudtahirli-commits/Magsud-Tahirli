@@ -2485,10 +2485,10 @@ export function computeStructuralTradePlan(
       ? Math.max(1.75 * atr, market === 'forex' ? price * 0.0075 : price * 0.022)
       : Math.max(1.35 * atr, market === 'forex' ? price * 0.0035 : price * 0.0085);
     const maxRiskDist = isSwing
-      ? Math.min(price * 0.08, Math.max(2.8 * atr, price * 0.036))
+      ? Math.min(price * 0.06, Math.max(2.8 * atr, price * 0.030))
       : isHighVolDay
-      ? Math.min(price * 0.14, Math.max(3.5 * atr, price * 0.048))
-      : Math.min(price * 0.05, Math.max(2.4 * atr, price * 0.016));
+      ? Math.min(price * 0.08, Math.max(3.5 * atr, price * 0.040))
+      : Math.min(price * 0.04, Math.max(2.4 * atr, price * 0.014));
 
     const minRiskSl = price - minRiskDist;
     const maxRiskSl = price - Math.max(minRiskDist, maxRiskDist);
@@ -2568,10 +2568,10 @@ export function computeStructuralTradePlan(
       ? Math.max(1.75 * atr, market === 'forex' ? price * 0.0075 : price * 0.022)
       : Math.max(1.35 * atr, market === 'forex' ? price * 0.0035 : price * 0.0085);
     const maxRiskDist = isSwing
-      ? Math.min(price * 0.08, Math.max(2.8 * atr, price * 0.036))
+      ? Math.min(price * 0.06, Math.max(2.8 * atr, price * 0.030))
       : isHighVolDay
-      ? Math.min(price * 0.14, Math.max(3.5 * atr, price * 0.048))
-      : Math.min(price * 0.05, Math.max(2.4 * atr, price * 0.016));
+      ? Math.min(price * 0.08, Math.max(3.5 * atr, price * 0.040))
+      : Math.min(price * 0.04, Math.max(2.4 * atr, price * 0.014));
 
     const minRiskSl = price + minRiskDist;
     const maxRiskSl = price + Math.max(minRiskDist, maxRiskDist);

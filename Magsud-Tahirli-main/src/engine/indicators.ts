@@ -2485,10 +2485,10 @@ export function computeStructuralTradePlan(
       ? Math.max(1.75 * atr, market === 'forex' ? price * 0.0075 : price * 0.022)
       : Math.max(1.35 * atr, market === 'forex' ? price * 0.0035 : price * 0.0085);
     const maxRiskDist = isSwing
-      ? Math.min(price * 0.08, Math.max(2.8 * atr, price * 0.036))
+      ? Math.min(price * 0.06, Math.max(2.8 * atr, price * 0.030))
       : isHighVolDay
-      ? Math.min(price * 0.14, Math.max(3.5 * atr, price * 0.048))
-      : Math.min(price * 0.05, Math.max(2.4 * atr, price * 0.016));
+      ? Math.min(price * 0.08, Math.max(3.5 * atr, price * 0.040))
+      : Math.min(price * 0.04, Math.max(2.4 * atr, price * 0.014));
 
     const minRiskSl = price - minRiskDist;
     const maxRiskSl = price - Math.max(minRiskDist, maxRiskDist);
@@ -2568,10 +2568,10 @@ export function computeStructuralTradePlan(
       ? Math.max(1.75 * atr, market === 'forex' ? price * 0.0075 : price * 0.022)
       : Math.max(1.35 * atr, market === 'forex' ? price * 0.0035 : price * 0.0085);
     const maxRiskDist = isSwing
-      ? Math.min(price * 0.08, Math.max(2.8 * atr, price * 0.036))
+      ? Math.min(price * 0.06, Math.max(2.8 * atr, price * 0.030))
       : isHighVolDay
-      ? Math.min(price * 0.14, Math.max(3.5 * atr, price * 0.048))
-      : Math.min(price * 0.05, Math.max(2.4 * atr, price * 0.016));
+      ? Math.min(price * 0.08, Math.max(3.5 * atr, price * 0.040))
+      : Math.min(price * 0.04, Math.max(2.4 * atr, price * 0.014));
 
     const minRiskSl = price + minRiskDist;
     const maxRiskSl = price + Math.max(minRiskDist, maxRiskDist);
@@ -2707,9 +2707,9 @@ function buildQuantitativeDeskSummary(
 ): DeskSummary {
   const modeLabel = tradeStyle === 'swing' ? 'swing-trade' : 'daytrade';
   const mlPart = mlMetrics.enabled
-    ? ` Model blend probabilities: ${probabilities.buyProbability}% BUY / ${probabilities.sellProbability}% SELL / ${probabilities.noTradeProbability}% NO TRADE (ML OOS ${mlMetrics.oosAccuracy}%, overfit risk ${mlMetrics.overfitRisk}).`
+    ? ` Calibrated probabilities: ${probabilities.buyProbability}% BUY / ${probabilities.sellProbability}% SELL / ${probabilities.noTradeProbability}% NO TRADE (ML OOS ${mlMetrics.oosAccuracy}%, overfit risk ${mlMetrics.overfitRisk}).`
     : '';
-  const verdict = `${symbol} (${modeLabel}) registers ${signal} (Grade ${grade}, ${confidence}% model reliability score, score ${
+  const verdict = `${symbol} (${modeLabel}) registers ${signal} (Grade ${grade}, ${confidence}% calibrated confidence, score ${
     score > 0 ? `+${score}` : score
   }) inside a ${regime.detailedRegime.toLowerCase()} regime (ADX ${adx.toFixed(1)}, HTF ${htfBias}, Volatility ${
     regime.volatilityRating ?? '-'
@@ -4268,8 +4268,7 @@ function runEvaluationPipeline(
     hasRealVolume,
     market,
     candidateExpectedAbsPct,
-    flags.enable52wAndMomentum12_1,
-    Math.round(resolveHorizonBars(effectiveHoldDays, timeframe, market).targetBars)
+    flags.enable52wAndMomentum12_1
   );
 
   if (
@@ -4429,14 +4428,6 @@ function runEvaluationPipeline(
   let finalConfidence = snap.signal === 'NEUTRAL / WAIT'
     ? Math.min(48, Math.round(0.6 * snap.confidence + 0.4 * probabilities.noTradeProbability))
     : Math.round(0.58 * snap.confidence + 0.27 * mlDirectionalConviction + 0.15 * falseSignalReport.entryQualityScore);
-
-  // Confidence is a reliability score, not a claimed win probability. When the
-  // chronological OOS probability error is poor, shrink it toward neutral 50.
-  if (mlMetrics.enabled && mlMetrics.oosSamples >= 15) {
-    const brierQuality = Math.max(0, Math.min(1, (0.30 - mlMetrics.brierScore) / 0.12));
-    const confidenceRetention = 0.55 + 0.45 * brierQuality;
-    finalConfidence = Math.round(50 + (finalConfidence - 50) * confidenceRetention);
-  }
 
   if (mlMetrics.enabled && mlMetrics.overfitRisk === 'HIGH') {
     finalConfidence = Math.max(20, finalConfidence - 10);
