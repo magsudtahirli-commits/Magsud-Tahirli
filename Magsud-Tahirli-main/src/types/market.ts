@@ -412,7 +412,7 @@ export interface EvaluationResult {
   signal: SignalType;
   score: number;
   rawScore: number;
-  confidence: number; // 0-100 calibrated certainty / reliability (distinct from raw win rate)
+  confidence: number; // 0-100 model reliability score; not an empirical win probability
   grade: ConvictionGrade;
   regime: MarketRegime;
   detailedRegime?: DetailedMarketRegime;

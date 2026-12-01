@@ -46,9 +46,9 @@ export interface OrthogonalFeatureVector {
   conflictingEvidence: string[];
 }
 
-const HORIZON = 10;
+const DEFAULT_LABEL_HORIZON = 10;
 const EMBARGO = 2;
-const PURGE_GAP = HORIZON + EMBARGO;
+const MAX_LABEL_HORIZON = 250;
 const THRESHOLDS = [-0.45, -0.15, 0.15, 0.45];
 
 function clamp(x: number, min: number, max: number): number {
@@ -455,19 +455,24 @@ function buildCausalSnapshotMatrix(
   hasRealVolume: boolean,
   market: MarketType,
   endIdx: number,
-  enable52wAndMomentum12_1: boolean = true
+  enable52wAndMomentum12_1: boolean = true,
+  labelHorizonBars: number = DEFAULT_LABEL_HORIZON
 ):
-  { X: Float64Array[]; y: Int8Array; labelValid: Uint8Array; validFrom: number } {
+  { X: Float64Array[]; y: Int8Array; labelValid: Uint8Array; forwardReturnPct: Float64Array; validFrom: number } {
   const n = endIdx + 1;
+  const horizon = Math.max(1, Math.min(MAX_LABEL_HORIZON, Math.round(finiteOr(labelHorizonBars, DEFAULT_LABEL_HORIZON))));
+  const barrierScale = Math.sqrt(horizon / DEFAULT_LABEL_HORIZON);
   const validFrom = Math.min(35, Math.max(15, Math.floor(n * 0.15)));
   const X: Float64Array[] = new Array(n);
   const y = new Int8Array(n);
   const labelValid = new Uint8Array(n);
+  const forwardReturnPct = new Float64Array(n);
+  forwardReturnPct.fill(Number.NaN);
   const costFraction = Math.max(0, finiteOr(getRoundTripTransactionCostPct(market), 0)) / 100;
 
   for (let i = 0; i < n; i++) {
     X[i] = buildModelFeaturesAt(i, rows, hasRealVolume, market, candles, enable52wAndMomentum12_1);
-    if (i + HORIZON >= n) continue; // incomplete labels must not be used for training
+    if (i + horizon >= n) continue; // incomplete labels must not be used for training
     const row = rows[i];
     const price = finiteOr(row.close, 0);
     const fallbackAtr = Math.max(finiteOr(row.high, price) - finiteOr(row.low, price), Math.abs(price) * 0.01, 1e-6);
@@ -475,16 +480,20 @@ function buildCausalSnapshotMatrix(
     const atr = atr0 > 0 ? atr0 : fallbackAtr;
     const entry = candles[i + 1].open;
     if (!Number.isFinite(entry) || entry <= 0) continue;
-    const bullTp = entry + 2 * atr;
-    const bullSl = entry - 1.6 * atr;
-    const bearTp = entry - 2 * atr;
-    const bearSl = entry + 1.6 * atr;
+    // Scale ATR barriers with sqrt(time) so a 26-bar forecast is not trained
+    // against the same tiny barrier as a 6-bar forecast.
+    const targetDistance = 2 * atr * barrierScale;
+    const stopDistance = 1.6 * atr * barrierScale;
+    const bullTp = entry + targetDistance;
+    const bullSl = entry - stopDistance;
+    const bearTp = entry - targetDistance;
+    const bearSl = entry + stopDistance;
     let bullHit = 0;
     let bearHit = 0;
     let maxFavLong = 0;
     let maxAdvLong = 0;
     let valid = true;
-    for (let h = 1; h <= HORIZON; h++) {
+    for (let h = 1; h <= horizon; h++) {
       const bar = candles[i + h];
       if (!Number.isFinite(bar.high) || !Number.isFinite(bar.low) || !Number.isFinite(bar.close) || bar.high < bar.low) {
         valid = false;
@@ -504,15 +513,16 @@ function buildCausalSnapshotMatrix(
     if (!valid) continue;
     labelValid[i] = 1;
     // A target hit must cover estimated round-trip transaction costs.
-    if (bullHit === 1 && 2 * atr / entry <= costFraction) bullHit = 0;
-    if (bearHit === 1 && 2 * atr / entry <= costFraction) bearHit = 0;
-    const endPrice = candles[i + HORIZON].close;
-    if (bullHit === 0 && (endPrice - entry) / entry - costFraction > 0.4 * atr / entry && maxFavLong > maxAdvLong) bullHit = 1;
-    if (bearHit === 0 && (entry - endPrice) / entry - costFraction > 0.4 * atr / entry && maxAdvLong > maxFavLong) bearHit = 1;
+    if (bullHit === 1 && targetDistance / entry <= costFraction) bullHit = 0;
+    if (bearHit === 1 && targetDistance / entry <= costFraction) bearHit = 0;
+    const endPrice = candles[i + horizon].close;
+    forwardReturnPct[i] = ((endPrice - entry) / entry) * 100;
+    if (bullHit === 0 && (endPrice - entry) / entry - costFraction > 0.4 * targetDistance / entry && maxFavLong > maxAdvLong) bullHit = 1;
+    if (bearHit === 0 && (entry - endPrice) / entry - costFraction > 0.4 * targetDistance / entry && maxAdvLong > maxFavLong) bearHit = 1;
     if (bullHit === 1 && bearHit !== 1) y[i] = 1;
     else if (bearHit === 1 && bullHit !== 1) y[i] = -1;
   }
-  return { X, y, labelValid, validFrom };
+  return { X, y, labelValid, forwardReturnPct, validFrom };
 }
 
 interface Stump {
@@ -686,10 +696,93 @@ function topFeaturesFor(features: Float64Array, importance: Float64Array): Featu
 }
 
 /**
+ * Estimates the current horizon return from the most similar historical feature
+ * snapshots. Only labels ending before the purged training boundary are eligible.
+ * Returns a signed percentage return (positive = UP), not an absolute volatility.
+ */
+function estimateSimilarSnapshotReturnPct(
+  X: Float64Array[],
+  forwardReturnPct: Float64Array,
+  labelValid: Uint8Array,
+  currentFeatures: Float64Array,
+  trainEnd: number,
+  horizonBars: number
+): number | null {
+  const candidates: Array<{ distance: number; index: number; value: number }> = [];
+  for (let i = 0; i <= trainEnd; i++) {
+    if (!labelValid[i] || !Number.isFinite(forwardReturnPct[i])) continue;
+    let squared = 0;
+    for (let f = 0; f < FEATURE_COUNT; f++) {
+      const delta = clamp(finiteOr(X[i][f], 0), -1, 1) - clamp(finiteOr(currentFeatures[f], 0), -1, 1);
+      squared += delta * delta;
+    }
+    candidates.push({ distance: Math.sqrt(squared / FEATURE_COUNT), index: i, value: forwardReturnPct[i] });
+  }
+  if (candidates.length < 20) return null;
+  candidates.sort((a, b) => a.distance - b.distance);
+  const nearest = candidates.slice(0, Math.min(40, candidates.length));
+  const latestIndex = trainEnd;
+  const halfLife = Math.max(40, horizonBars * 8);
+  const values = nearest.map(x => x.value).sort((a, b) => a - b);
+  const low = values[Math.floor((values.length - 1) * 0.10)];
+  const high = values[Math.ceil((values.length - 1) * 0.90)];
+  let weightedSum = 0;
+  let weightSum = 0;
+  let weightedDistance = 0;
+  for (const item of nearest) {
+    const recency = Math.exp((-Math.LN2 * (latestIndex - item.index)) / halfLife);
+    const similarity = Math.exp(-(item.distance * item.distance) / (2 * 0.45 * 0.45));
+    const weight = recency * similarity;
+    const clippedReturn = clamp(item.value, low, high);
+    weightedSum += clippedReturn * weight;
+    weightedDistance += item.distance * weight;
+    weightSum += weight;
+  }
+  if (weightSum <= 1e-8) return null;
+  const averageDistance = weightedDistance / weightSum;
+  // If even the nearest historical states are unlike the current state, do not
+  // pretend the conditional estimate is reliable; retain the volatility baseline.
+  if (averageDistance > 0.85) return null;
+  return Number((weightedSum / weightSum).toFixed(3));
+}
+
+/**
+ * Converts a volatility magnitude forecast into a conservative directional
+ * expected net move. A raw absolute-volatility estimate is NOT a directional
+ * price target: it must be discounted by both trade probability and directional
+ * advantage. `probabilityShrink` pulls uncalibrated probabilities toward 50%.
+ */
+export function estimateDirectionalExpectedMovePct(input: {
+  buyProbability: number;
+  sellProbability: number;
+  noTradeProbability: number;
+  expectedMoveAbsPct: number;
+  roundTripCostPct: number;
+  probabilityShrink?: number;
+}): number {
+  const buy = Math.max(0, finiteOr(input.buyProbability, 0));
+  const sell = Math.max(0, finiteOr(input.sellProbability, 0));
+  const noTrade = Math.max(0, finiteOr(input.noTradeProbability, 0));
+  const directionalTotal = buy + sell;
+  const total = directionalTotal + noTrade;
+  if (directionalTotal <= 0 || total <= 0) return 0;
+  const absMove = Math.max(0, finiteOr(input.expectedMoveAbsPct, 0));
+  const cost = Math.max(0, finiteOr(input.roundTripCostPct, 0));
+  const shrink = clamp(finiteOr(input.probabilityShrink, 0.55), 0, 1);
+  const directionShare = Math.max(buy, sell) / directionalTotal;
+  const shrunkDirectionShare = 0.5 + (directionShare - 0.5) * shrink;
+  const tradeProbability = directionalTotal / total;
+  const directionalAdvantage = Math.max(0, 2 * shrunkDirectionShare - 1);
+  const expectedGrossEdge = absMove * tradeProbability * directionalAdvantage;
+  return Number(Math.max(0, expectedGrossEdge - cost).toFixed(2));
+}
+
+/**
  * Chronological walk-forward evaluation with a forward-label purge and buffer.
  * OOS accuracy is direction accuracy conditional on an actual +/- label, not
  * the hit rate or profitability of all actionable trading signals. Brier score
- * is averaged over three classes for the unblended, uncalibrated ML prediction.
+ * is averaged over three classes for the unblended ML prediction. Poor OOS Brier
+ * scores reduce model authority rather than being hidden by the heuristic blend.
  *
  * The final ML prediction and historical evaluation use the same causal feature
  * builder. The heuristic blend is NOT itself evaluated by these OOS metrics.
@@ -702,7 +795,8 @@ export function runWalkForwardMLPredictor(
   hasRealVolume: boolean,
   market: MarketType,
   expectedMoveAbsPct: number,
-  enable52wAndMomentum12_1: boolean = true
+  enable52wAndMomentum12_1: boolean = true,
+  labelHorizonBars: number = DEFAULT_LABEL_HORIZON
 ): { mlMetrics: MLPredictionMetrics; probabilities: SignalProbabilities } {
   if (!Number.isInteger(endIdx) || endIdx < 0 || endIdx >= rows.length || endIdx >= candles.length) {
     throw new RangeError('endIdx must reference an existing indicator row and candle');
@@ -710,16 +804,19 @@ export function runWalkForwardMLPredictor(
   if (!Number.isFinite(expectedMoveAbsPct) || expectedMoveAbsPct < 0) {
     throw new RangeError('expectedMoveAbsPct must be finite and non-negative');
   }
-  const { X, y, labelValid, validFrom } = buildCausalSnapshotMatrix(
+  const { X, y, labelValid, forwardReturnPct, validFrom } = buildCausalSnapshotMatrix(
     rows,
     candles,
     hasRealVolume,
     market,
     endIdx,
-    enable52wAndMomentum12_1
+    enable52wAndMomentum12_1,
+    labelHorizonBars
   );
+  const horizon = Math.max(1, Math.min(MAX_LABEL_HORIZON, Math.round(finiteOr(labelHorizonBars, DEFAULT_LABEL_HORIZON))));
+  const purgeGap = horizon + EMBARGO;
   const currentModelFeatures = X[endIdx];
-  const trainMaxIdx = endIdx - PURGE_GAP;
+  const trainMaxIdx = endIdx - purgeGap;
   const trainSpan = Math.max(0, trainMaxIdx - validFrom + 1);
   let availableTrainCount = 0;
   for (let k = validFrom; k <= trainMaxIdx; k++) availableTrainCount += labelValid[k];
@@ -727,18 +824,16 @@ export function runWalkForwardMLPredictor(
   const featSell = Math.max(0, finiteOr(currentOrtho.sellScore, 0));
   const featNoTrade = Math.max(0, finiteOr(currentOrtho.noTradeScore, 0));
 
-  const makeProbabilities = (buy: number, sell: number, noTrade: number, minDifference: number): SignalProbabilities => {
+  const makeProbabilities = (buy: number, sell: number, noTrade: number, minDifference: number, probabilityShrink: number = 0.55): SignalProbabilities => {
     const [buyProbability, sellProbability, noTradeProbability] = roundDistribution(buy, sell, noTrade);
     const predictedDirection: SignalProbabilities['predictedDirection'] =
       noTradeProbability >= Math.max(buyProbability, sellProbability) || Math.abs(buyProbability - sellProbability) < minDifference
         ? 'NO TRADE' : buyProbability > sellProbability ? 'BUY' : 'SELL';
-    const directionProbability = predictedDirection === 'BUY' ? buyProbability : predictedDirection === 'SELL' ? sellProbability : 0;
-    const totalDirProb = Math.max(1, buyProbability + sellProbability);
-    const dirShare = directionProbability / totalDirProb; // conditional P(dir | trade), in [0.5, 1.0]
-    const convictionScale = clamp((100 - noTradeProbability) / 100 * 0.4 + dirShare * 0.72, 0.45, 1.05);
     const cost = Math.max(0, finiteOr(getRoundTripTransactionCostPct(market), 0));
-    const expectedMovePct = predictedDirection === 'NO TRADE' ? 0
-      : Number(Math.max(0, convictionScale * expectedMoveAbsPct - cost).toFixed(2));
+    const expectedMovePct = predictedDirection === 'NO TRADE' ? 0 : estimateDirectionalExpectedMovePct({
+      buyProbability, sellProbability, noTradeProbability, expectedMoveAbsPct,
+      roundTripCostPct: cost, probabilityShrink,
+    });
     return { buyProbability, sellProbability, noTradeProbability, predictedDirection, expectedMovePct,
       signalStrength: Math.round(Math.max(featBuy, featSell)),
       buyScore: currentOrtho.buyScore, sellScore: currentOrtho.sellScore, noTradeScore: currentOrtho.noTradeScore,
@@ -746,7 +841,7 @@ export function runWalkForwardMLPredictor(
   };
 
   const fallback = (): { mlMetrics: MLPredictionMetrics; probabilities: SignalProbabilities } => {
-    const probabilities = makeProbabilities(featBuy, featSell, featNoTrade, 10);
+    const probabilities = makeProbabilities(featBuy, featSell, featNoTrade, 10, 0.40);
     const magnitudes = new Float64Array(FEATURE_COUNT);
     for (let f = 0; f < FEATURE_COUNT; f++) magnitudes[f] = Math.abs(finiteOr(currentOrtho.features[f], 0));
     return {
@@ -771,7 +866,7 @@ export function runWalkForwardMLPredictor(
   for (let fold = 0; fold < foldCount; fold++) {
     const testStart = oosWindowStart + fold * foldLen;
     const testEnd = fold === foldCount - 1 ? trainMaxIdx : Math.min(trainMaxIdx, testStart + foldLen - 1);
-    const purgedTrainEnd = testStart - PURGE_GAP;
+    const purgedTrainEnd = testStart - purgeGap;
     if (purgedTrainEnd - validFrom < 24 || testEnd < testStart) continue;
     const models = fitModels(X, y, labelValid, validFrom, purgedTrainEnd);
     if (fold === foldCount - 1) {
@@ -823,7 +918,8 @@ export function runWalkForwardMLPredictor(
   const [mlBuyProb, mlSellProb, mlNoTradeProb] = roundDistribution(rawPred.pBuy, rawPred.pSell, rawPred.pNoTrade);
   const riskAuthorityCap = overfitRisk === 'HIGH' ? 0.30 : overfitRisk === 'MODERATE' ? 0.50 : 0.65;
   const sampleAuthority = clamp(oosTotal / 80, 0.15, 0.65);
-  const authority = Math.min(riskAuthorityCap, sampleAuthority);
+  const brierReliability = clamp((0.32 - brierScore) / 0.14, 0.15, 1);
+  const authority = Math.min(riskAuthorityCap, sampleAuthority) * brierReliability;
   const featTotal = featBuy + featSell + featNoTrade;
   const heuristicBuy = featTotal > 0 ? featBuy / featTotal : 0;
   const heuristicSell = featTotal > 0 ? featSell / featTotal : 0;
@@ -835,6 +931,20 @@ export function runWalkForwardMLPredictor(
     authority * rawPred.pNoTrade + (1 - authority) * heuristicNoTrade,
     8
   );
+
+  // The volatility baseline estimates movement size, not directional return.
+  // Blend it with a causal nearest-state return estimate built only from past
+  // snapshots whose full outcome horizon ends before the purge boundary.
+  if (probabilities.predictedDirection !== 'NO TRADE') {
+    const similarReturnPct = estimateSimilarSnapshotReturnPct(
+      X, forwardReturnPct, labelValid, currentModelFeatures, trainMaxIdx, horizon
+    );
+    if (similarReturnPct !== null) {
+      const directionSign = probabilities.predictedDirection === 'BUY' ? 1 : -1;
+      const historicalNetEdge = directionSign * similarReturnPct - Math.max(0, finiteOr(getRoundTripTransactionCostPct(market), 0));
+      probabilities.expectedMovePct = Number(Math.max(0, 0.65 * historicalNetEdge + 0.35 * probabilities.expectedMovePct).toFixed(2));
+    }
+  }
 
   // Relative model-weight/split indicator, not causal feature importance.
   const importance = new Float64Array(FEATURE_COUNT);
