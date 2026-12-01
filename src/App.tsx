@@ -393,7 +393,7 @@ export default function App() {
       {/* Main Content Area: Keep all open tabs mounted so switching preserves scans & charts with 0ms delay */}
       <main className="flex-1 max-w-6xl w-full min-w-0 mx-auto px-3 sm:px-5 py-3 sm:py-4">
         {tabs.map((tab) => (
-          <div key={tab.id} className={tab.id === activeTabId ? 'block' : 'hidden'}>
+          <div key={tab.id} className={tab.id === activeTabId ? 'block animate-tab-enter' : 'hidden'}>
             {tab.kind === 'screener' ? (
               <ScreenerView
                 defaultTitle={tab.title.split(' · ')[0].split(' (')[0]}

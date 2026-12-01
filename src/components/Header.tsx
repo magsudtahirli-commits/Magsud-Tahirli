@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Search, LineChart, Bell, Info, Plus, X, History } from 'lucide-react';
 import { WorkspaceTab } from '../types/market';
 import { getAsOfMs } from '../engine/timeTravel';
@@ -26,9 +26,24 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSpecs,
 }) => {
   const [timePanelOpen, setTimePanelOpen] = useState(false);
+  const [pressedKind, setPressedKind] = useState<'screener' | 'analyzer' | 'watchlist' | null>(null);
+  const pressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timeTravel = useTimeTravel();
   const asOfMs = getAsOfMs(timeTravel);
   const isBacktestActive = asOfMs !== null;
+
+  useEffect(() => {
+    return () => {
+      if (pressTimerRef.current) clearTimeout(pressTimerRef.current);
+    };
+  }, []);
+
+  const triggerLauncherPress = (kind: 'screener' | 'analyzer' | 'watchlist') => {
+    if (pressTimerRef.current) clearTimeout(pressTimerRef.current);
+    setPressedKind(kind);
+    pressTimerRef.current = setTimeout(() => setPressedKind(null), 260);
+    onAddTab(kind);
+  };
 
   return (
     <header className="w-full bg-[#0b0d13] border-b border-[#1f2533] relative sm:sticky sm:top-0 z-40 backdrop-blur-md">
@@ -81,26 +96,38 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onAddTab('screener')}
-            className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-cyan-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => triggerLauncherPress('screener')}
+            className={`group flex-1 sm:flex-initial justify-center px-2 py-1 border rounded text-[10px] font-mono inline-flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-95 ${
+              pressedKind === 'screener'
+                ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-100 shadow-[0_0_14px_rgba(16,185,129,0.32)] ring-1 ring-emerald-400/40'
+                : 'bg-[#141722] hover:bg-[#1b2130] border-[#252d3e] hover:border-emerald-500/45 text-slate-200 hover:shadow-[0_0_10px_rgba(16,185,129,0.14)]'
+            }`}
             title="Open a new Screener tab"
           >
-            <Plus className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
+            <Plus className={`w-2.5 h-2.5 text-emerald-400 shrink-0 transition-transform duration-150 ${pressedKind === 'screener' ? 'rotate-90 scale-110' : 'group-hover:rotate-90'}`} />
             <span>Screener</span>
           </button>
           <button
             type="button"
-            onClick={() => onAddTab('analyzer')}
-            className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-cyan-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => triggerLauncherPress('analyzer')}
+            className={`group flex-1 sm:flex-initial justify-center px-2 py-1 border rounded text-[10px] font-mono inline-flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-95 ${
+              pressedKind === 'analyzer'
+                ? 'bg-cyan-500/20 border-cyan-400/70 text-cyan-100 shadow-[0_0_14px_rgba(6,182,212,0.32)] ring-1 ring-cyan-400/40'
+                : 'bg-[#141722] hover:bg-[#1b2130] border-[#252d3e] hover:border-cyan-500/45 text-slate-200 hover:shadow-[0_0_10px_rgba(6,182,212,0.14)]'
+            }`}
             title="Open a new Analyzer tab"
           >
-            <Plus className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
+            <Plus className={`w-2.5 h-2.5 text-cyan-400 shrink-0 transition-transform duration-150 ${pressedKind === 'analyzer' ? 'rotate-90 scale-110' : 'group-hover:rotate-90'}`} />
             <span>Analyzer</span>
           </button>
           <button
             type="button"
-            onClick={() => onAddTab('watchlist')}
-            className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-amber-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => triggerLauncherPress('watchlist')}
+            className={`flex-1 sm:flex-initial justify-center px-2 py-1 border rounded text-[10px] font-mono inline-flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-95 ${
+              pressedKind === 'watchlist'
+                ? 'bg-amber-500/20 border-amber-400/70 text-amber-100 shadow-[0_0_14px_rgba(245,158,11,0.28)] ring-1 ring-amber-400/40'
+                : 'bg-[#141722] hover:bg-[#1b2130] border-[#252d3e] hover:border-amber-500/40 text-slate-200'
+            }`}
             title="Open Watchlist & Signal Change Notifications"
           >
             <Bell className="w-2.5 h-2.5 text-amber-400 shrink-0" />
@@ -146,9 +173,13 @@ export const Header: React.FC<HeaderProps> = ({
             return (
               <div
                 key={tab.id}
-                className={`inline-flex items-center rounded-t rounded-b-sm border transition-colors shrink-0 ${
+                className={`inline-flex items-center rounded-t rounded-b-sm border transition-all duration-150 shrink-0 active:scale-[0.97] ${
                   isActive
-                    ? 'bg-[#141720] border-[#2a3347] border-b-cyan-400 text-white shadow-sm'
+                    ? tab.kind === 'screener'
+                      ? 'bg-[#141720] border-[#2a3347] border-b-emerald-400 text-white shadow-[0_2px_10px_rgba(16,185,129,0.16)]'
+                      : tab.kind === 'watchlist'
+                      ? 'bg-[#141720] border-[#2a3347] border-b-amber-400 text-white shadow-[0_2px_10px_rgba(245,158,11,0.16)]'
+                      : 'bg-[#141720] border-[#2a3347] border-b-cyan-400 text-white shadow-[0_2px_10px_rgba(6,182,212,0.16)]'
                     : 'bg-[#0d1017] border-[#1a1f2d] text-slate-400 hover:text-slate-200 hover:bg-[#121621]'
                 }`}
               >

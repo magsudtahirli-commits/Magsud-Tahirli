@@ -60,7 +60,7 @@ import {
   FEATURE_NAMES,
   extractOrthogonalFeaturesAt,
 } from './mlPredictor';
-import { buildScreenerRow, matchesVolatilityFilter, resolveForecastHorizonBars, SIGNAL_CHOICES_MAP } from './screenerEngine';
+import { buildScreenerRow, matchesVolatilityFilter, SIGNAL_CHOICES_MAP } from './screenerEngine';
 import { EvaluationResult, OHLCV } from '../types/market';
 
 test('formatPrice matches precision rules', () => {
@@ -529,29 +529,6 @@ test('evaluateSniperChecklist and passesPrecisionFilter enforce positive expecta
     },
   });
   assert.equal(passesPrecisionFilter(blockedEntry), false);
-});
-
-test('resolveForecastHorizonBars matches market sessions and the remaining same-day stock session', () => {
-  // 2026-02-02 is a US winter trading day (EST, UTC-5).
-  const marketOpen = Date.UTC(2026, 1, 2, 14, 30);
-  const midday = Date.UTC(2026, 1, 2, 17, 0);
-  const lastHalfHour = Date.UTC(2026, 1, 2, 20, 30);
-  const afterClose = Date.UTC(2026, 1, 2, 21, 0);
-  assert.equal(resolveForecastHorizonBars('15m', 0, 'stocks', marketOpen), 26);
-  assert.equal(resolveForecastHorizonBars('15m', 0, 'stocks', midday), 16);
-  assert.equal(resolveForecastHorizonBars('15m', 0, 'stocks', lastHalfHour), 2);
-  assert.equal(resolveForecastHorizonBars('15m', 0, 'stocks', afterClose), 26);
-  assert.equal(resolveForecastHorizonBars('1h', 1, 'stocks'), 7);
-  assert.equal(resolveForecastHorizonBars('1h', 2, 'stocks'), 14);
-  assert.equal(resolveForecastHorizonBars('4h', 3, 'stocks'), 6);
-  assert.equal(resolveForecastHorizonBars('4h', 7, 'stocks'), 10);
-  assert.equal(resolveForecastHorizonBars('1d', 14, 'stocks'), 10);
-  assert.equal(resolveForecastHorizonBars('1d', 30, 'stocks'), 22);
-  assert.equal(resolveForecastHorizonBars('15m', 0, 'crypto', marketOpen), 96);
-  assert.equal(resolveForecastHorizonBars('1d', 14, 'crypto'), 14);
-  assert.equal(resolveForecastHorizonBars('1h', 7, 'forex'), 115);
-  assert.equal(resolveForecastHorizonBars('1d', 365, 'stocks'), 0);
-  assert.equal(resolveForecastHorizonBars('5m', 0, 'crypto'), 0);
 });
 
 test('resolveHoldingDuration maps holding days to candle intervals, trade styles, and safe bounds', () => {

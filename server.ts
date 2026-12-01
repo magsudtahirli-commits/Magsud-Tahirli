@@ -8,7 +8,7 @@ import { getMarketCandlesWithMeta, fetchMultiTimeframeBundle } from './src/engin
 import { evaluateMarketData } from './src/engine/indicators.ts';
 import { fetchMarketBenchmarkData } from './src/engine/marketContext.ts';
 import { runMarketScreener } from './src/engine/screenerEngine.ts';
-import { DEFAULT_MIN_WIN_RATE, resolveHoldingDuration } from './src/engine/precisionFilter.ts';
+import { resolveHoldingDuration } from './src/engine/precisionFilter.ts';
 import { MarketType, Timeframe, TradeStyle, ScreenerFilterOptions, DeskSummary, WatchlistItem, WatchlistNotification, EvaluationResult } from './src/types/market.ts';
 import { evaluateWatchlistTransition, normalizeWatchlistTriggerMode } from './src/engine/watchlistLogic.ts';
 import {
@@ -147,7 +147,7 @@ function parseScreenerBody(body: any): ScreenerFilterOptions {
     throw new Error(parsedAsOf.error);
   }
 
-  const precisionMode = body?.precisionMode === 'sniper' ? 'sniper' : 'standard';
+  const precisionMode = 'standard' as const;
 
   const rawChunkMs = body?.chunkMs;
   const chunkMs =
@@ -175,8 +175,6 @@ function parseScreenerBody(body: any): ScreenerFilterOptions {
     minWinRate:
       body?.minWinRate !== undefined && body?.minWinRate !== null && isFinite(Number(body.minWinRate))
         ? Math.max(0, Number(body.minWinRate))
-        : precisionMode === 'sniper'
-        ? DEFAULT_MIN_WIN_RATE
         : 0,
     precisionMode,
     targetProfitPct: Math.max(0, Number(body?.targetProfitPct ?? 0) || 0),

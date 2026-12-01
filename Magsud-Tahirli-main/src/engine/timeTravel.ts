@@ -507,6 +507,15 @@ export function computeForwardOutcome(
         break;
       }
     }
+
+    // A historical signal is only actionable at the next available candle open.
+    // Using the signal-time close here would assume a fill before the signal could
+    // have been acted on, overstating backtest returns after gaps and fast moves.
+    if (afterBars.length > 0 && Number.isFinite(afterBars[0].open) && afterBars[0].open > 0) {
+      effectiveEntryPrice = afterBars[0].open;
+    } else {
+      return null;
+    }
   }
 
   if (afterBars.length === 0 || !(effectiveEntryPrice > 0)) return null;
