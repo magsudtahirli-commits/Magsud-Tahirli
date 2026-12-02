@@ -1,0 +1,6 @@
+{
+  "name": "Carbon Signals - Unified Market Screener & AI Engine",
+  "description": "Sleek carbon-themed unified market screener and technical indicator signal engine for Stocks, Crypto, and Forex.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
