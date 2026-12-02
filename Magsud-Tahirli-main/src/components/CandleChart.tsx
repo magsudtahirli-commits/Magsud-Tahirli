@@ -78,7 +78,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     const volumeTop = paddingTop + mainHeight;
 
     // Clear background
-    ctx.fillStyle = '#0d1017';
+    ctx.fillStyle = '#090d14';
     ctx.fillRect(0, 0, width, height);
 
     // Compute min / max prices in visible window
@@ -454,32 +454,32 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const activeBar = hoverIndex !== null ? visibleData[hoverIndex] : visibleData[visibleData.length - 1];
 
   return (
-    <div className="w-full max-w-full min-w-0 flex flex-col bg-[#141720] border border-[#232938] rounded-xl overflow-hidden shadow-lg">
+    <div className="w-full max-w-full min-w-0 flex flex-col bg-[#0d1118] border border-white/[0.08] rounded-xl overflow-hidden">
       {/* Chart Legend & Toggles */}
-      <div className="px-2.5 sm:px-3 py-1.5 bg-[#0f121a] border-b border-[#202534] flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 text-[10px] font-mono min-w-0">
+      <div className="px-4 py-2.5 bg-[#090d14] border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-xs min-w-0">
         {/* Active Bar OHLCV readout */}
         {activeBar && (
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-300 max-w-full text-[10px]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-400 max-w-full text-[11px] font-mono tabular-nums">
             <span>
-              O: <strong className="text-white">{formatPrice(activeBar.open)}</strong>
+              O <strong className="text-slate-100 font-semibold">{formatPrice(activeBar.open)}</strong>
             </span>
             <span>
-              H: <strong className="text-white">{formatPrice(activeBar.high)}</strong>
+              H <strong className="text-slate-100 font-semibold">{formatPrice(activeBar.high)}</strong>
             </span>
             <span>
-              L: <strong className="text-white">{formatPrice(activeBar.low)}</strong>
+              L <strong className="text-slate-100 font-semibold">{formatPrice(activeBar.low)}</strong>
             </span>
             <span>
-              C: <strong className="text-white">{formatPrice(activeBar.close)}</strong>
+              C <strong className="text-slate-100 font-semibold">{formatPrice(activeBar.close)}</strong>
             </span>
             {activeBar.volume > 0 && (
               <span>
-                Vol: <strong className="text-white">{activeBar.volume.toLocaleString()}</strong>
+                Vol <strong className="text-slate-100 font-semibold">{activeBar.volume.toLocaleString()}</strong>
               </span>
             )}
             {activeBar.rsi !== undefined && (
               <span>
-                RSI: <strong className={activeBar.rsi > 70 ? 'text-rose-400' : activeBar.rsi < 30 ? 'text-emerald-400' : 'text-slate-300'}>{activeBar.rsi.toFixed(1)}</strong>
+                RSI <strong className={activeBar.rsi > 70 ? 'text-rose-400' : activeBar.rsi < 30 ? 'text-emerald-400' : 'text-slate-200'}>{activeBar.rsi.toFixed(1)}</strong>
               </span>
             )}
           </div>
@@ -490,43 +490,43 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           <button
             type="button"
             onClick={() => setShowIndicators((p) => ({ ...p, ema: !p.ema }))}
-            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
+            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
               showIndicators.ema
-                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                : 'text-slate-500 hover:text-slate-400'
+                ? 'bg-sky-500/15 text-sky-300 border border-sky-400/30'
+                : 'text-slate-500 hover:text-slate-300 border border-transparent'
             }`}
           >
-            EMA (21/200)
+            EMA 21/200
           </button>
           <button
             type="button"
             onClick={() => setShowIndicators((p) => ({ ...p, bb: !p.bb }))}
-            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
+            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
               showIndicators.bb
-                ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
-                : 'text-slate-500 hover:text-slate-400'
+                ? 'bg-purple-500/15 text-purple-300 border border-purple-400/30'
+                : 'text-slate-500 hover:text-slate-300 border border-transparent'
             }`}
           >
-            BB (20,2)
+            BB 20,2
           </button>
           <button
             type="button"
             onClick={() => setShowIndicators((p) => ({ ...p, donchian: !p.donchian }))}
-            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
+            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
               showIndicators.donchian
-                ? 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
-                : 'text-slate-500 hover:text-slate-400'
+                ? 'bg-blue-500/15 text-blue-300 border border-blue-400/30'
+                : 'text-slate-500 hover:text-slate-300 border border-transparent'
             }`}
           >
-            Donchian (20)
+            Donchian 20
           </button>
           <button
             type="button"
             onClick={() => setShowIndicators((p) => ({ ...p, fib: !p.fib }))}
-            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
+            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
               showIndicators.fib
-                ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
-                : 'text-slate-500 hover:text-slate-400'
+                ? 'bg-purple-500/15 text-purple-300 border border-purple-400/30'
+                : 'text-slate-500 hover:text-slate-300 border border-transparent'
             }`}
           >
             Fibonacci
@@ -534,10 +534,10 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           <button
             type="button"
             onClick={() => setShowIndicators((p) => ({ ...p, vp: !p.vp }))}
-            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
+            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
               showIndicators.vp
-                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                : 'text-slate-500 hover:text-slate-400'
+                ? 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
+                : 'text-slate-500 hover:text-slate-300 border border-transparent'
             }`}
           >
             Volume Profile
@@ -545,10 +545,10 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           <button
             type="button"
             onClick={() => setShowIndicators((p) => ({ ...p, levels: !p.levels }))}
-            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
+            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
               showIndicators.levels
-                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                : 'text-slate-500 hover:text-slate-400'
+                ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-400/30'
+                : 'text-slate-500 hover:text-slate-300 border border-transparent'
             }`}
           >
             Entry Zone
