@@ -180,17 +180,15 @@ export function synthesizeCombinedAnalysis(
   let alignmentSummary = '';
   let actionablePlan = '';
 
-  const execDesc = technical.orderExecution
-    ? `${technical.orderExecution.instruction}${
-        technical.takeProfit != null
-          ? ` toward TP $${technical.takeProfit.toFixed(2)}`
-          : ''
-      }${
-        technical.stopLoss != null
-          ? ` with stop $${technical.stopLoss.toFixed(2)}`
-          : ''
-      }`
-    : `${technical.signal} at $${price.toFixed(2)}`;
+  const execDesc = `${technical.signal} at $${price.toFixed(2)}${
+    technical.takeProfit != null
+      ? ` toward TP $${technical.takeProfit.toFixed(2)}`
+      : ''
+  }${
+    technical.stopLoss != null
+      ? ` with stop $${technical.stopLoss.toFixed(2)}`
+      : ''
+  }`;
 
   switch (alignmentLabel) {
     case 'ALIGNED BULLISH':
@@ -201,7 +199,7 @@ export function synthesizeCombinedAnalysis(
       break;
     case 'ALIGNED BEARISH':
       alignmentSummary = `Dual bearish warning on ${symbol}: technical trend is ${technical.signal} (${technicalScore100}/100) while financial quality scores ${fundamentalScore100}/100 (${fundamental.classification}).`;
-      actionablePlan = `Avoid long exposure for a ${horizon.holdLabel} hold. Existing longs face weak earnings/balance-sheet support alongside downward momentum (${technical.orderExecution?.instruction || technical.signal}).`;
+      actionablePlan = `Avoid long exposure for a ${horizon.holdLabel} hold. Existing longs face weak earnings/balance-sheet support alongside downward momentum (${technical.signal}).`;
       break;
     case 'DIVERGENT (TECH BULL / FUND WEAK)':
       alignmentSummary = `${symbol} displays a short-term bullish technical setup (${technical.signal}, ${technicalScore100}/100) against weaker fundamental quality (${fundamentalScore100}/100, ${fundamental.classification}).`;
@@ -214,12 +212,12 @@ export function synthesizeCombinedAnalysis(
       alignmentSummary = `${symbol} holds strong corporate fundamentals (${fundamentalScore100}/100, ${fundamental.classification}) while technical momentum for ${horizon.holdLabel} is currently ${technical.signal} (${technicalScore100}/100).`;
       actionablePlan =
         horizon.holdDays >= 21
-          ? `Fundamental quality supports multi-week/month accumulation (${horizon.fundWeightPct}% fundamental weight). Consider staged limit entries near ${
+          ? `Fundamental quality supports multi-week/month accumulation (${horizon.fundWeightPct}% fundamental weight). Consider staged entries near ${
               technical.entryZone
                 ? `$${technical.entryZone.low.toFixed(2)}–$${technical.entryZone.high.toFixed(2)}`
                 : 'support'
             } as technical momentum stabilizes.`
-          : `Over a short ${horizon.holdLabel} window, wait for bullish technical confirmation before deploying full size (${technical.orderExecution?.instruction || 'WAIT'}).`;
+          : `Over a short ${horizon.holdLabel} window, wait for bullish technical confirmation before deploying full size (${technical.signal}).`;
       break;
     default:
       alignmentSummary = `${symbol} shows balanced/mixed signals for ${horizon.holdLabel}: technicals read ${technical.signal} (${technicalScore100}/100) and fundamentals score ${fundamentalScore100}/100 (${fundamental.classification}).`;
@@ -469,8 +467,8 @@ export async function runCombinedScreenerChunked(
   }
 
   const benchmarkContext: MarketBenchmarkData = await fetchWithHardCap(
-    fetchMarketBenchmarkData({ abortSignal, timeoutMs: 3200 }),
-    3500,
+    fetchMarketBenchmarkData({ abortSignal, timeoutMs: 2400 }),
+    2700,
     {}
   );
 
@@ -516,14 +514,14 @@ export async function runCombinedScreenerChunked(
   };
 
   let nextIndex = initialOffset;
-  const CONCURRENCY = Math.min(28, Math.max(1, remaining));
+  const CONCURRENCY = Math.min(64, Math.max(1, remaining));
   let pendingBatchRows: CombinedScreenerRow[] = [];
   let lastEmitAt = Date.now();
 
   const flushProgress = (force = false) => {
     if (!onProgress) return;
     const now = Date.now();
-    if (force || pendingBatchRows.length >= 3 || now - lastEmitAt >= 180) {
+    if (force || pendingBatchRows.length >= 3 || now - lastEmitAt >= 140) {
       const batch = pendingBatchRows;
       pendingBatchRows = [];
       lastEmitAt = now;
@@ -546,8 +544,8 @@ export async function runCombinedScreenerChunked(
       const candles = peekCandles !== 'miss'
         ? peekCandles
         : await fetchWithHardCap(
-            getMarketCandlesStrict(sym, 'stocks', horizon.timeframe, minBars, abortSignal, 3000, {}),
-            3400,
+            getMarketCandlesStrict(sym, 'stocks', horizon.timeframe, minBars, abortSignal, 1900, {}),
+            2200,
             null
           );
 
@@ -637,7 +635,7 @@ export async function runCombinedScreenerChunked(
           ? peekFund
           : await fetchWithHardCap(
               fetchFundamentalData(sym, { includeSecEdgar: false, signal: abortSignal }),
-              5500,
+              3500,
               null
             );
 

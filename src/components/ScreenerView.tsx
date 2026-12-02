@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   MarketType,
   ScreenerFilterOptions,
-  ScreenerOrderTypeFilter,
   ScreenerRow,
 } from '../types/market';
 import { formatPrice } from '../engine/indicators';
@@ -73,8 +72,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   const [maxPrice, setMaxPrice] = useState('');
   const [sectorKeyword, setSectorKeyword] = useState('ALL');
   const [signalChoice, setSignalChoice] = useState<'1' | '2' | '3' | '4' | '5' | '6'>('2');
-  const [orderTypeFilter, setOrderTypeFilter] = useState<ScreenerOrderTypeFilter>('all');
-  const [targetLimitPrice, setTargetLimitPrice] = useState('');
   const [minAvgVolume, setMinAvgVolume] = useState('0');
   const [targetProfitPct, setTargetProfitPct] = useState('');
   const [selectedVolRatings, setSelectedVolRatings] = useState<number[]>([]);
@@ -150,10 +147,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
     const pLo = minPrice.trim() ? parseFloat(minPrice) : 0;
     const pHi = maxPrice.trim() ? parseFloat(maxPrice) : Infinity;
     const profitGoal = targetProfitPct.trim() ? parseFloat(targetProfitPct) : 0;
-    const parsedLimit =
-      orderTypeFilter === 'limit' && targetLimitPrice.trim()
-        ? parseFloat(targetLimitPrice)
-        : NaN;
 
     const ttPayload = asOfPayload(timeTravel);
     if (ttPayload.asOf != null && ttPayload.asOf > Date.now()) {
@@ -174,8 +167,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
       maxPrice: isNaN(pHi) ? Infinity : pHi,
       sector: sectorKeyword,
       signalChoice,
-      orderTypeFilter,
-      limitPrice: !isNaN(parsedLimit) && parsedLimit > 0 ? parsedLimit : null,
+      orderTypeFilter: 'all',
+      limitPrice: null,
       minAvgVolume: parseFloat(minAvgVolume) || 0,
       minConfidence: 0,
       minWinRate: 0,
@@ -240,7 +233,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
               asOf: ttPayload.asOf,
               asOfTimezone: ttPayload.asOfTimezone,
               startOffset,
-              chunkMs: 20000,
+              chunkMs: 25000,
               omitDoneRows: true,
               maxPrice: isFinite(filterOptions.maxPrice) ? filterOptions.maxPrice : null,
             }),
@@ -456,9 +449,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
       'SetupType',
       'Price',
       'Signal',
-      'OrderType',
-      'LimitPrice',
-      'OrderInstruction',
       'Score',
       'Confidence',
       'Grade',
@@ -500,9 +490,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         r.SetupType,
         r.Price,
         r.Signal,
-        r.OrderType ?? '',
-        r.LimitPrice ?? '',
-        `"${(r.OrderInstruction || '').replace(/"/g, '""')}"`,
         r.Score,
         r.Confidence,
         r.Grade,
@@ -854,18 +841,14 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             </div>
           </div>
 
-          {/* 3. Signal Desired, Order Type (Market / Limit) & Min Gain */}
+          {/* 3. Signal Desired & Min Gain */}
           <div className="p-4 flex flex-col gap-2.5 min-w-0 border-b border-white/[0.06]">
             <div className="flex items-center justify-between gap-2">
               <label className="text-slate-300 text-xs font-medium">
-                Signal, Order Type &amp; Min Gain
+                Signal &amp; Min Gain
               </label>
-              <span className="text-xs text-cyan-400">
-                {orderTypeFilter === 'limit'
-                  ? 'Limit Order'
-                  : orderTypeFilter === 'market'
-                  ? 'Market Order'
-                  : 'All Orders'}
+              <span className="text-xs text-cyan-400 truncate">
+                {SIGNAL_CHOICES_MAP[signalChoice]?.label}
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_110px] gap-2 min-w-0">
@@ -898,110 +881,9 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-mono">%</span>
               </div>
             </div>
-
-            {/* Order Type Segmented Control */}
-            <div
-              role="group"
-              aria-label="Order type"
-              className="flex items-center gap-1 p-1 bg-[#06080d] border border-white/[0.07] rounded-lg"
-            >
-              <button
-                type="button"
-                aria-pressed={orderTypeFilter === 'all'}
-                onClick={() => setOrderTypeFilter('all')}
-                className={`flex-1 py-1.5 text-center rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                  orderTypeFilter === 'all'
-                    ? 'bg-white/[0.09] text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                All Orders
-              </button>
-              <button
-                type="button"
-                aria-pressed={orderTypeFilter === 'market'}
-                onClick={() => setOrderTypeFilter('market')}
-                className={`flex-1 py-1.5 text-center rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                  orderTypeFilter === 'market'
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Market Order
-              </button>
-              <button
-                type="button"
-                aria-pressed={orderTypeFilter === 'limit'}
-                onClick={() => setOrderTypeFilter('limit')}
-                className={`flex-1 py-1.5 text-center rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                  orderTypeFilter === 'limit'
-                    ? 'bg-cyan-500/20 text-cyan-300'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Limit Order
-              </button>
-            </div>
-
-            {orderTypeFilter === 'limit' ? (
-              <div className="flex flex-col gap-1.5 pt-0.5">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-[11px] text-cyan-300 whitespace-nowrap shrink-0 font-medium">
-                    {signalChoice === '1'
-                      ? 'STRONG BUY at'
-                      : signalChoice === '2'
-                      ? 'BUY at'
-                      : signalChoice === '3'
-                      ? 'SELL at'
-                      : signalChoice === '4'
-                      ? 'STRONG SELL at'
-                      : 'ANY SIGNAL at'}
-                  </span>
-                  <div className="relative flex-1 min-w-0">
-                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-mono">$</span>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      aria-label="Target limit price"
-                      value={targetLimitPrice}
-                      onChange={(e) => setTargetLimitPrice(e.target.value)}
-                      placeholder="Certain price (optional, e.g. 150)"
-                      className="w-full h-8 pl-6 pr-2.5 bg-[#06080d] border border-cyan-400/30 rounded-lg text-xs font-mono text-cyan-200 placeholder-slate-600 focus:outline-none focus:border-cyan-400 tabular-nums"
-                    />
-                  </div>
-                  {targetLimitPrice.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => setTargetLimitPrice('')}
-                      className="text-[11px] text-slate-400 hover:text-cyan-300 cursor-pointer shrink-0"
-                    >
-                      Auto
-                    </button>
-                  )}
-                </div>
-                <span className="text-[11px] text-slate-400">
-                  {targetLimitPrice.trim() && !isNaN(parseFloat(targetLimitPrice)) && parseFloat(targetLimitPrice) > 0
-                    ? `${
-                        signalChoice === '1'
-                          ? 'STRONG BUY'
-                          : signalChoice === '2'
-                          ? 'BUY'
-                          : signalChoice === '3'
-                          ? 'SELL'
-                          : signalChoice === '4'
-                          ? 'STRONG SELL'
-                          : 'Any signal'
-                      } Limit Order at $${parseFloat(targetLimitPrice).toFixed(2)}`
-                    : 'Leave blank to calculate each stock’s pullback Limit Order price automatically.'}
-                </span>
-              </div>
-            ) : (
-              <span className="text-[11px] text-slate-500">
-                {orderTypeFilter === 'market'
-                  ? 'Only setups ready for immediate Market Order execution at current price.'
-                  : 'Includes both immediate Market Order breakouts and pullback Limit Order entries.'}
-              </span>
-            )}
+            <span className="text-[11px] text-slate-500">
+              Displays qualifying setups directly by their quantitative Signal classification.
+            </span>
           </div>
 
           {/* 4. Holding Duration (Days) & Liquidity (US Stocks) */}
@@ -1173,14 +1055,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             </h3>
             <span className="text-xs text-slate-400 tabular-nums">
               {holdHorizon.shortLabel} · {SIGNAL_CHOICES_MAP[signalChoice]?.label} ·{' '}
-              {orderTypeFilter === 'limit'
-                ? targetLimitPrice.trim()
-                  ? `Limit @ $${targetLimitPrice.trim()}`
-                  : 'Limit Order'
-                : orderTypeFilter === 'market'
-                ? 'Market Order'
-                : 'All Orders'}{' '}
-              · {results.length.toLocaleString()} match{results.length === 1 ? '' : 'es'}
+              {results.length.toLocaleString()} match{results.length === 1 ? '' : 'es'}
               {selectedVolRatings.length > 0 ? ` · Vol ${selectedVolRatings.join(',')}/10` : ''}
               {targetProfitPct.trim() ? ` · ≥ +${targetProfitPct}% Target` : ''}
             </span>
@@ -1436,7 +1311,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     <th className="py-2.5 px-3">Company &amp; Industry</th>
                     <th className="py-2.5 px-3 text-right">Price</th>
                     <th className="py-2.5 px-3 text-center">Signal</th>
-                    <th className="py-2.5 px-3 text-center">Order / Entry</th>
                     <th className="py-2.5 px-3 text-right">Score</th>
                     <th className="py-2.5 px-3 text-center">Conf / Grade</th>
                     <th className="py-2.5 px-3 text-right">RSI</th>
@@ -1501,25 +1375,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                           >
                             {r.Signal}
                           </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-center whitespace-nowrap font-mono tabular-nums" title={r.OrderReason || ''}>
-                          <div
-                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-medium border ${
-                              r.OrderType === 'LIMIT'
-                                ? 'bg-cyan-500/10 text-cyan-300 border-cyan-400/25'
-                                : r.OrderType === 'MARKET'
-                                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-400/25'
-                                : 'bg-white/[0.04] text-slate-400 border-white/[0.08]'
-                            }`}
-                          >
-                            {r.OrderInstruction || (r.OrderType === 'LIMIT' ? `LIMIT @ ${formatPrice(r.LimitPrice)}` : `MARKET @ ${formatPrice(r.Price)}`)}
-                          </div>
-                          {typeof r.LimitDistancePct === 'number' && r.LimitDistancePct !== 0 && (
-                            <div className="text-[10px] text-slate-500 mt-0.5">
-                              {r.LimitDistancePct > 0 ? '+' : ''}
-                              {r.LimitDistancePct}% vs mkt
-                            </div>
-                          )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">
                           <span
@@ -1704,9 +1559,17 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 py-1 text-xs text-slate-400">
               <div>
-                Order Plan:{' '}
-                <strong className={`font-mono ${selectedRow.OrderType === 'LIMIT' ? 'text-cyan-300' : 'text-emerald-300'}`}>
-                  {selectedRow.OrderInstruction || selectedRow.OrderType || '-'}
+                Signal:{' '}
+                <strong
+                  className={`font-mono ${
+                    selectedRow.Signal.includes('BUY')
+                      ? 'text-emerald-300'
+                      : selectedRow.Signal.includes('SELL')
+                      ? 'text-rose-300'
+                      : 'text-amber-300'
+                  }`}
+                >
+                  {selectedRow.Signal}
                 </strong>
               </div>
               <div>
@@ -1747,7 +1610,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
               </div>
             </div>
             <p className="text-slate-400 text-xs leading-relaxed pt-2 border-t border-white/[0.06]">
-              {selectedRow.OrderReason ? `${selectedRow.OrderReason} · ` : ''}
               {selectedRow.Reasons}
             </p>
           </div>

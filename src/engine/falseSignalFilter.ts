@@ -2,6 +2,7 @@ import {
   DataIntegrityReport,
   FalseSignalReport,
   IndicatorRow,
+  MarketContext,
   MarketStructureAnalysis,
   MarketType,
   MTFAnalysis,
@@ -99,6 +100,9 @@ export interface FalseSignalContext {
   setupType?: SetupType;
   revBullHits?: number;
   revBearHits?: number;
+  uptrendPullbackSetup?: boolean;
+  bearBounceShortSetup?: boolean;
+  marketContext?: MarketContext;
 }
 
 /**
@@ -149,6 +153,9 @@ export function evaluateFalseSignalFilter(
     setupType,
     revBullHits,
     revBearHits,
+    uptrendPullbackSetup = false,
+    bearBounceShortSetup = false,
+    marketContext,
   } = ctx;
 
   const isBuy =
@@ -497,6 +504,7 @@ export function evaluateFalseSignalFilter(
       (bbZ > 2.9 && rsi >= 80);
 
     const fallingKnife =
+      !uptrendPullbackSetup &&
       rsi < 34 &&
       distEma21Atr < -0.6 &&
       price < emaMid;
@@ -509,6 +517,7 @@ export function evaluateFalseSignalFilter(
       (structure.bos === 'BULLISH' && !matchingConfirmedPattern);
 
     const highVolLongTrap =
+      !uptrendPullbackSetup &&
       !isDaytrade &&
       market === 'stocks' &&
       dataIntegrity.hasRealVolume &&
@@ -547,6 +556,9 @@ export function evaluateFalseSignalFilter(
         `High-volatility equity BUY trap (volatility ${volRating}/10)`,
         28
       );
+    } else if (uptrendPullbackSetup) {
+      entryTimingLabel = 'OPTIMAL PULLBACK';
+      entryQualityScore += SCORE.OPTIMAL_PULLBACK;
     } else if (unconfirmedCounterReversal) {
       reject(
         `Unconfirmed counter-trend BUY reversal (${revBullHits}/4 confirmations)`,
@@ -592,12 +604,28 @@ export function evaluateFalseSignalFilter(
       (distEma21Atr < -(maxStretchAtr + 0.4) && rsi <= 22) ||
       (bbZ < -2.9 && rsi <= 20);
 
+    const oversoldEquityShortTrap =
+      !isDaytrade &&
+      market === 'stocks' &&
+      !bearBounceShortSetup &&
+      ((rsi <= 33 && distEma21Atr < -0.9) ||
+        (row.emaSlow !== undefined && distEma200Atr < -2.4 && rsi < 42));
+
+    const panicWashoutShortTrap =
+      !isDaytrade &&
+      market === 'stocks' &&
+      !bearBounceShortSetup &&
+      marketContext !== undefined &&
+      ((marketContext.spyRsi5 !== undefined && marketContext.spyRsi5 < 34) ||
+        (marketContext.vixSpikeRatio !== undefined && marketContext.vixSpikeRatio >= 1.15));
+
     // Mirror of the buy-side parabolic check: selling after a
     // stretched rally is chasing, not a fresh edge.
     const overboughtChase =
-      (distEma21Atr > maxStretchAtr + 0.3 && rsi >= 78) ||
-      (distEma21Atr > 3.9 && rsi >= 74) ||
-      (bbZ > 2.9 && rsi >= 80);
+      !bearBounceShortSetup &&
+      ((distEma21Atr > maxStretchAtr + 0.3 && rsi >= 78) ||
+        (distEma21Atr > 3.9 && rsi >= 74) ||
+        (bbZ > 2.9 && rsi >= 80));
 
     const unconfirmedBearReversal =
       setupType === 'REVERSAL' &&
@@ -612,12 +640,27 @@ export function evaluateFalseSignalFilter(
         35
       );
       entryTimingLabel = 'EXTENDED / LATE';
+    } else if (oversoldEquityShortTrap) {
+      reject(
+        `Overextended SELL (oversold ${distEma200Atr.toFixed(1)} ATR from EMA200, RSI ${rsi.toFixed(0)})`,
+        30
+      );
+      entryTimingLabel = 'EXTENDED / LATE';
+    } else if (panicWashoutShortTrap) {
+      reject(
+        'Overextended SELL: broad market panic washout favors snapback bounce',
+        30
+      );
+      entryTimingLabel = 'EXTENDED / LATE';
     } else if (overboughtChase) {
       reject(
         `Overextended SELL (chasing a stretched rally, +${distEma21Atr.toFixed(1)} ATR from EMA21, RSI ${rsi.toFixed(0)})`,
         35
       );
       entryTimingLabel = 'EXTENDED / LATE';
+    } else if (bearBounceShortSetup) {
+      entryTimingLabel = 'OPTIMAL PULLBACK';
+      entryQualityScore += SCORE.OPTIMAL_PULLBACK;
     } else if (unconfirmedBearReversal) {
       reject(
         `Unconfirmed counter-trend SELL reversal (${revBearHits}/4 confirmations)`,

@@ -518,21 +518,6 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                     <BadgeIcon className="w-3.5 h-3.5" />
                     <span>{badge?.label}</span>
                   </span>
-                  {data.orderExecution && (
-                    <span
-                      data-testid="analyzer-order-badge"
-                      title={data.orderExecution.reason}
-                      className={`px-2.5 py-1 rounded-md text-xs font-mono font-semibold border ${
-                        data.orderExecution.orderType === 'MARKET'
-                          ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300'
-                          : data.orderExecution.orderType === 'LIMIT'
-                          ? 'bg-cyan-500/15 border-cyan-400/30 text-cyan-300'
-                          : 'bg-white/[0.04] border-white/[0.08] text-slate-300'
-                      }`}
-                    >
-                      {data.orderExecution.label}
-                    </span>
-                  )}
                 </div>
 
                 {/* Unboxed Static Metadata */}
@@ -712,32 +697,23 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                 </div>
               </div>
 
-              {/* Structural Order, Entry Zone & Projected Move (%) */}
+              {/* Signal, Est. High, Entry Zone & Projected Move (%) */}
               <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.06] text-center min-w-0">
-                <div
-                  className="px-3 py-4 min-w-0 flex flex-col justify-between"
-                  title={data.orderExecution?.reason || ''}
-                >
-                  <div className="text-[11px] text-slate-400 whitespace-nowrap">Order Type</div>
+                <div className="px-3 py-4 min-w-0 flex flex-col justify-between">
+                  <div className="text-[11px] text-slate-400 whitespace-nowrap">Signal</div>
                   <div
-                    className={`text-sm font-bold font-mono mt-1 whitespace-nowrap ${
-                      data.orderExecution?.orderType === 'MARKET'
+                    className={`text-sm font-bold font-mono mt-1 whitespace-nowrap truncate ${
+                      data.signal.includes('BUY')
                         ? 'text-emerald-300'
-                        : data.orderExecution?.orderType === 'LIMIT'
-                        ? 'text-cyan-300'
-                        : 'text-slate-300'
+                        : data.signal.includes('SELL')
+                        ? 'text-rose-300'
+                        : 'text-amber-300'
                     }`}
                   >
-                    {data.orderExecution ? data.orderExecution.label : 'MARKET ORDER'}
+                    {data.signal}
                   </div>
                   <div className="text-[11px] text-slate-400 font-mono mt-1 truncate tabular-nums">
-                    {data.orderExecution && data.orderExecution.executionPrice !== null
-                      ? data.orderExecution.orderType === 'LIMIT'
-                        ? `@ ${formatPrice(data.orderExecution.executionPrice)} (${
-                            data.orderExecution.distancePct !== null && data.orderExecution.distancePct > 0 ? '+' : ''
-                          }${data.orderExecution.distancePct ?? 0}%)`
-                        : `@ ${formatPrice(data.orderExecution.executionPrice)} (Now)`
-                      : 'Stand Aside'}
+                    {data.setupType} · Grade {data.grade}
                   </div>
                 </div>
 

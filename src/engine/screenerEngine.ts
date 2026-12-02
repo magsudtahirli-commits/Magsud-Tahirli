@@ -72,7 +72,8 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
   const isNeutral = signalChoice === '5';
   const isBull = ev.score > 0;
   const isBear = ev.score < 0;
-  const dirScore = isNeutral ? 0 : Math.abs(ev.score) * 10;
+  const isStrongSig = ev.signal === 'STRONG BUY' || ev.signal === 'STRONG SELL';
+  const dirScore = isNeutral ? 0 : Math.abs(ev.score) * 10 + (isStrongSig ? 14 : 0);
   const confPart = ev.confidence * 0.65;
   const mlProbPart = ev.probabilities
     ? Math.max(ev.probabilities.buyProbability, ev.probabilities.sellProbability) * 0.35
@@ -89,19 +90,40 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
   const diSpread = (lastRow?.diPlus ?? 20) - (lastRow?.diMinus ?? 20);
   const volRating = ev.volatilityRating ?? 5;
 
+  const hasFrameworkPullback = ev.reasons.some((r) => r.includes('[FRAMEWORK·PULLBACK]'));
+  const pullbackBonus = hasFrameworkPullback ? 12 : 0;
+
+  let btQualityAdj = 0;
+  if (ev.backtest && ev.backtest.tradesCount >= 5) {
+    if (ev.backtest.profitFactor >= 1.4 && ev.backtest.winRate >= 55) btQualityAdj += 8;
+    else if (ev.backtest.profitFactor >= 1.15 && ev.backtest.winRate >= 50) btQualityAdj += 3;
+    else if (ev.backtest.profitFactor < 1.0) btQualityAdj -= 8;
+  }
+
+  let marketRegimeAdj = 0;
+  if (ev.marketContext) {
+    if (isBull && ev.marketContext.regime === 'RISK_ON') marketRegimeAdj += 4;
+    else if (isBear && ev.marketContext.regime === 'RISK_OFF' && (ev.marketContext.spyRsi5 ?? 50) >= 34) {
+      marketRegimeAdj += 4;
+    }
+  }
+
   let alphaQualityAdj = 0;
   if (isBull) {
-    if (volRating <= 5) alphaQualityAdj += 7;
-    else if (volRating >= 8) alphaQualityAdj -= 7;
+    if (volRating <= 4) alphaQualityAdj += 8;
+    else if (volRating === 5) alphaQualityAdj += 4;
+    else if (volRating >= 7 && !hasFrameworkPullback) alphaQualityAdj -= 8;
     if (emaSlow !== undefined) {
-      if (dist200Atr >= -0.8 && dist200Atr <= 2.9) alphaQualityAdj += 7;
-      else if (dist200Atr > 3.8) alphaQualityAdj -= 6;
+      if (dist200Atr >= -0.2 && dist200Atr <= 2.6) alphaQualityAdj += 7;
+      else if (dist200Atr > 3.5) alphaQualityAdj -= 7;
     }
     if (diSpread >= 10) alphaQualityAdj += 5;
   } else if (isBear) {
+    if (volRating <= 5) alphaQualityAdj += 5;
+    else if (volRating >= 7) alphaQualityAdj -= 6;
     if (emaSlow !== undefined) {
-      if (dist200Atr >= -2.7 && dist200Atr <= 0.3) alphaQualityAdj += 6;
-      else if (dist200Atr < -3.4) alphaQualityAdj -= 5;
+      if (dist200Atr >= -2.3 && dist200Atr <= 0.3) alphaQualityAdj += 6;
+      else if (dist200Atr < -2.8) alphaQualityAdj -= 8;
     }
     if (diSpread <= -10) alphaQualityAdj += 5;
   }
@@ -135,6 +157,9 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
       confluenceBonus +
       htfBonus +
       volBonus +
+      pullbackBonus +
+      btQualityAdj +
+      marketRegimeAdj +
       alphaQualityAdj +
       liquidityAdj +
       entryQualBonus +
@@ -364,14 +389,14 @@ export async function runMarketScreener(
   // Fetch SPY & ^VIX benchmarks ONCE per screener run when scanning stocks (cached & reused for all symbols)
   const benchmarkContext: MarketBenchmarkData = markets.includes('stocks')
     ? await fetchWithHardCap(
-        fetchMarketBenchmarkData({ asOfMs, abortSignal, timeoutMs: 3200 }),
-        3500,
+        fetchMarketBenchmarkData({ asOfMs, abortSignal, timeoutMs: 2400 }),
+        2700,
         {}
       )
     : {};
 
-  // Optimal sliding worker pool: 64 concurrent TLS sockets avoids Yahoo 429 burst timeouts and delivers ~99% hit rate
-  const CONCURRENCY = Math.min(64, Math.max(1, remainingCount));
+  // High-throughput sliding worker pool across query1 + query2 endpoints
+  const CONCURRENCY = Math.min(128, Math.max(1, remainingCount));
   let nextIndex = initialOffset;
   let pendingBatchRows: ScreenerRow[] = [];
   let lastEmitAt = Date.now();
@@ -379,7 +404,7 @@ export async function runMarketScreener(
   const flushProgress = (force = false) => {
     if (!onProgress) return;
     const now = Date.now();
-    if (force || pendingBatchRows.length > 0 || now - lastEmitAt >= 150) {
+    if (force || pendingBatchRows.length > 0 || now - lastEmitAt >= 120) {
       const batch = pendingBatchRows;
       pendingBatchRows = [];
       lastEmitAt = now;
@@ -401,8 +426,8 @@ export async function runMarketScreener(
       const fullCandles = wasSync
         ? peeked
         : await fetchWithHardCap(
-            getMarketCandlesStrict(symbol, market, timeframe, minBars, abortSignal, 3000, { asOfMs }),
-            3400,
+            getMarketCandlesStrict(symbol, market, timeframe, minBars, abortSignal, 1600, { asOfMs }),
+            1850,
             null
           );
       if (!fullCandles || fullCandles.length < minBars) return { row: null, wasSync };
@@ -516,7 +541,7 @@ export async function runMarketScreener(
         pendingBatchRows.push(row);
       }
 
-      if (pendingBatchRows.length >= 6 || completed % 64 === 0 || Date.now() - lastEmitAt >= 150) {
+      if (pendingBatchRows.length >= 6 || completed % 96 === 0 || Date.now() - lastEmitAt >= 120) {
         flushProgress(false);
       }
 

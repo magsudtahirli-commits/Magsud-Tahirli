@@ -250,8 +250,14 @@ export function passesPrecisionFilter(
   }
 
   if (targetProfitPct > 0) {
-    const bestTargetPct = Math.max(ev.tpPct ?? 0, ev.tp2Pct ?? 0);
-    if (bestTargetPct < targetProfitPct) {
+    const signalDir = ev.score > 0 ? 'BUY' : ev.score < 0 ? 'SELL' : 'NO TRADE';
+    const predDir = ev.probabilities?.predictedDirection;
+    const dirMatches =
+      predDir !== undefined &&
+      predDir !== 'NO TRADE' &&
+      (signalDir === 'NO TRADE' || predDir === signalDir);
+    const mlProjectedPct = dirMatches ? (ev.probabilities?.expectedMovePct ?? 0) : 0;
+    if (mlProjectedPct < targetProfitPct) {
       return false;
     }
   }

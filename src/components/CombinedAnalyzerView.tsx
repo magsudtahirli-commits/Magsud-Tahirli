@@ -505,9 +505,9 @@ export const CombinedAnalyzerView: React.FC<CombinedAnalyzerViewProps> = ({
                   </div>
                 </div>
                 <div className="bg-[#0a0c10] border border-[#1e2330] rounded-lg p-2.5">
-                  <div className="text-[10px] text-slate-500">ORDER ACTION</div>
-                  <div className="text-cyan-300 font-bold mt-0.5 truncate" title={tech.orderExecution?.instruction}>
-                    {tech.orderExecution?.instruction || tech.signal}
+                  <div className="text-[10px] text-slate-500">SIGNAL</div>
+                  <div className="text-cyan-300 font-bold mt-0.5 truncate" title={tech.signal}>
+                    {tech.signal}
                   </div>
                 </div>
                 <div className="bg-[#0a0c10] border border-[#1e2330] rounded-lg p-2.5">

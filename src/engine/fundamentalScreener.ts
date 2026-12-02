@@ -519,14 +519,14 @@ export async function runFundamentalScreenerChunked(
   }
 
   let nextIndex = initialOffset;
-  const CONCURRENCY = Math.min(20, Math.max(1, remaining));
+  const CONCURRENCY = Math.min(48, Math.max(1, remaining));
   let pendingBatchRows: FundamentalScreenerRow[] = [];
   let lastEmitAt = Date.now();
 
   const flushProgress = (force = false) => {
     if (!onProgress) return;
     const now = Date.now();
-    if (force || pendingBatchRows.length >= 4 || now - lastEmitAt >= 180) {
+    if (force || pendingBatchRows.length >= 4 || now - lastEmitAt >= 140) {
       const batch = pendingBatchRows;
       pendingBatchRows = [];
       lastEmitAt = now;
@@ -555,7 +555,7 @@ export async function runFundamentalScreenerChunked(
               ? peeked
               : await fetchWithHardCap(
                   fetchFundamentalData(sym, { includeSecEdgar: false, signal }),
-                  6000,
+                  3500,
                   null
                 );
 

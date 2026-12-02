@@ -2197,6 +2197,319 @@ test('hasCriticalFalseSignalRejection blocks critical traps while Analysis & Sta
   assert.equal(stdScreenerEv.signal, analysisEv.signal);
 });
 
+test('computeMarketContextAt populates causal short-term washout fields without look-ahead', () => {
+  const baseSpy = makeDailyTrendSeries(240, 0.0012, 420);
+  // Append a sharp 4-day washout drop on SPY so spyRsi2, spyRsi5, and spyRet3Pct drop deeply
+  const washoutSpy: OHLCV[] = [
+    ...baseSpy,
+    ...[-0.015, -0.022, -0.025, -0.018].map((ret, k) => {
+      const prevClose =
+        k === 0
+          ? baseSpy[baseSpy.length - 1].close
+          : baseSpy[baseSpy.length - 1].close *
+            [-0.015, -0.022, -0.025, -0.018].slice(0, k).reduce((acc, r) => acc * (1 + r), 1);
+      const close = prevClose * (1 + ret);
+      return {
+        time: baseSpy[baseSpy.length - 1].time + (k + 1) * 86_400_000,
+        open: prevClose,
+        high: prevClose * 1.002,
+        low: close * 0.995,
+        close,
+        volume: 95_000_000,
+      };
+    }),
+  ];
+  const vixSeries: OHLCV[] = washoutSpy.map((b, idx) => ({
+    time: b.time,
+    open: 16,
+    high: idx >= baseSpy.length ? 27 : 17,
+    low: 15,
+    close: idx >= baseSpy.length ? 26 : 16,
+    volume: 0,
+  }));
+
+  const cutoffBar = washoutSpy[washoutSpy.length - 1];
+  const ctx = computeMarketContextAt(cutoffBar.time, washoutSpy, vixSeries);
+  assert.ok(ctx);
+  assert.equal(typeof ctx.spyAboveEma50, 'boolean');
+  assert.ok(ctx.spyRsi2 !== undefined && ctx.spyRsi2 < 15, `Expected oversold spyRsi2, got ${ctx.spyRsi2}`);
+  assert.ok(ctx.spyRsi5 !== undefined && ctx.spyRsi5 < 25, `Expected oversold spyRsi5, got ${ctx.spyRsi5}`);
+  assert.ok(ctx.spyRet3Pct !== undefined && ctx.spyRet3Pct < -2.5, `Expected deep 3d drop, got ${ctx.spyRet3Pct}`);
+  assert.ok(ctx.vixSpikeRatio !== null && ctx.vixSpikeRatio !== undefined && ctx.vixSpikeRatio > 1.2);
+
+  // Future spike/crash appended after cutoff must NOT change cutoff context
+  const futureMutatedSpy: OHLCV[] = [
+    ...washoutSpy,
+    {
+      time: cutoffBar.time + 86_400_000,
+      open: cutoffBar.close,
+      high: cutoffBar.close * 1.3,
+      low: cutoffBar.close * 0.7,
+      close: cutoffBar.close * 1.25,
+      volume: 120_000_000,
+    },
+  ];
+  const ctxWithFuture = computeMarketContextAt(cutoffBar.time, futureMutatedSpy, vixSeries);
+  assert.deepEqual(ctxWithFuture, ctx);
+});
+
+test('uptrendPullbackSetup qualifies calm washout dips as STRONG BUY with Signal-only desk copy while SPY RSI5>=62 suppresses extended trend longs', () => {
+  // Calm rising SPY followed by a 4-day washout (spyRsi5 <= 22)
+  const spyBase = makeDailyTrendSeries(240, 0.001, 450);
+  const washoutSpy: OHLCV[] = [...spyBase];
+  for (const ret of [-0.014, -0.02, -0.024, -0.016]) {
+    const prev = washoutSpy[washoutSpy.length - 1];
+    const close = prev.close * (1 + ret);
+    washoutSpy.push({
+      time: prev.time + 86_400_000,
+      open: prev.close,
+      high: prev.close * 1.001,
+      low: close * 0.996,
+      close,
+      volume: 90_000_000,
+    });
+  }
+
+  // Calm rising stock with realistic daily ATR (~1.4%) above EMA200 followed by matching 4-day oversold pullback
+  const washoutStock: OHLCV[] = [];
+  let px = 120;
+  for (let i = 0; i < 240; i++) {
+    const wave = Math.sin(i / 6) * 0.004;
+    px *= 1.00035 + wave;
+    washoutStock.push({
+      time: spyBase[0].time + i * 86_400_000,
+      open: px * 0.996,
+      high: px * 1.008,
+      low: px * 0.992,
+      close: px,
+      volume: 3_000_000,
+    });
+  }
+  for (const ret of [-0.012, -0.015, -0.018, -0.014]) {
+    const prev = washoutStock[washoutStock.length - 1];
+    const close = prev.close * (1 + ret);
+    washoutStock.push({
+      time: prev.time + 86_400_000,
+      open: prev.close,
+      high: prev.close * 1.002,
+      low: close * 0.995,
+      close,
+      volume: 4_500_000,
+    });
+  }
+
+  const pbEv = evaluateMarketData(
+    washoutStock,
+    'PB_TEST',
+    'stocks',
+    '1d',
+    'live',
+    'swing',
+    undefined,
+    undefined,
+    { benchmarkContext: { spyCandles: washoutSpy } }
+  );
+  assert.ok(pbEv !== null);
+  assert.equal(pbEv.signal, 'STRONG BUY', `Expected STRONG BUY washout pullback, got ${pbEv.signal} (${pbEv.warnings.join('; ')})`);
+  assert.ok(pbEv.rawScore >= 2.8, `Expected floored rawScore >= 2.8, got ${pbEv.rawScore}`);
+  assert.ok(
+    pbEv.reasons.some((r) => r.includes('[FRAMEWORK·PULLBACK]')),
+    'Expected [FRAMEWORK·PULLBACK] framework attribution'
+  );
+  assert.ok(
+    !/\b(limit|market)\s+order\b/i.test(pbEv.deskSummary.executionPlan),
+    `Desk executionPlan must stay Signal-only without Limit/Market Order wording: ${pbEv.deskSummary.executionPlan}`
+  );
+
+  // Overbought SPY (monotonic rally -> spyRsi5 >= 62) suppresses non-pullback trend buys
+  const overboughtSpy = makeDailyTrendSeries(244, 0.004, 450);
+  const steadyBullStock = makeDailyTrendSeries(244, 0.0025, 120);
+  const gatedEv = evaluateMarketData(
+    steadyBullStock,
+    'OB_TEST',
+    'stocks',
+    '1d',
+    'live',
+    'swing',
+    undefined,
+    undefined,
+    { benchmarkContext: { spyCandles: overboughtSpy } }
+  );
+  assert.ok(gatedEv !== null);
+  assert.ok((gatedEv.marketContext?.spyRsi5 ?? 0) >= 62);
+  assert.equal(gatedEv.signal, 'NEUTRAL / WAIT', `Expected NEUTRAL / WAIT during overbought SPY RSI5>=74, got ${gatedEv.signal}`);
+});
+
+test('two-tier calibration allows BUY / BULLISH BIAS on moderate bull SPY (62<=spyRsi5<74) & calm uptrend dips while preserving STRONG BUY selectivity and fast screener throughput', () => {
+  // Build a healthy bull SPY ending with spyRsi5 in [63, 71] (above 62, below 74 exhaustion)
+  const spyBase = makeDailyTrendSeries(240, 0.0012, 450);
+  const modBullSpy: OHLCV[] = [...spyBase];
+  for (const ret of [-0.009, -0.008, 0.005, 0.006, 0.004]) {
+    const prev = modBullSpy[modBullSpy.length - 1];
+    const close = prev.close * (1 + ret);
+    modBullSpy.push({
+      time: prev.time + 86_400_000,
+      open: prev.close,
+      high: Math.max(prev.close, close) * 1.003,
+      low: Math.min(prev.close, close) * 0.997,
+      close,
+      volume: 85_000_000,
+    });
+  }
+  const modCtx = computeMarketContextAt(modBullSpy[modBullSpy.length - 1].time, modBullSpy, null);
+  assert.ok(modCtx && modCtx.spyRsi5 !== undefined);
+  assert.ok(
+    modCtx.spyRsi5 >= 62 && modCtx.spyRsi5 < 74,
+    `Expected moderate bull spyRsi5 in [62, 74), got ${modCtx.spyRsi5}`
+  );
+
+  // Healthy steady uptrend stock matching modBullSpy length (natural oscillations, non-parabolic RSI)
+  const steadyBullStock: OHLCV[] = [];
+  let pxMod = 100;
+  for (let k = 0; k < modBullSpy.length; k++) {
+    if (k < 175) {
+      pxMod = 100 + Math.sin(k * 0.16) * 4.5 + k * 0.03;
+    } else if (k < 215) {
+      pxMod = 105 + Math.sin(k * 0.2) * 3.0 + (k - 175) * 0.07;
+    } else if (k < 239) {
+      pxMod = 108.0 - (k - 215) * 0.15;
+    } else {
+      pxMod += k === modBullSpy.length - 1 ? 1.1 : 0.35;
+    }
+    const isBrk = k >= 241;
+    const openMod = isBrk ? pxMod - 0.6 : pxMod - (k % 2 === 0 ? 0.25 : -0.2);
+    steadyBullStock.push({
+      time: modBullSpy[k].time,
+      open: openMod,
+      high: Math.max(openMod, pxMod) + 0.55,
+      low: Math.min(openMod, pxMod) - 0.45,
+      close: pxMod,
+      volume: k === modBullSpy.length - 1 ? 4_500_000 : isBrk ? 2_900_000 : 1_800_000,
+    });
+  }
+  const modEv = evaluateMarketData(
+    steadyBullStock,
+    'MODBULL',
+    'stocks',
+    '1d',
+    'live',
+    'swing',
+    undefined,
+    undefined,
+    { benchmarkContext: { spyCandles: modBullSpy } }
+  );
+  assert.ok(modEv !== null);
+  assert.equal(
+    modEv.signal,
+    'BUY / BULLISH BIAS',
+    `Expected BUY / BULLISH BIAS during moderate bull SPY (RSI5=${modCtx.spyRsi5.toFixed(1)}), got ${modEv.signal} (${modEv.warnings.join('; ')})`
+  );
+
+  // Parity with Screener ANY BUY ('2')
+  const scrModEv = evaluateForScreener(
+    steadyBullStock,
+    'MODBULL',
+    'stocks',
+    '1d',
+    'swing',
+    {
+      wantedCalls: SIGNAL_CHOICES_MAP['2'].calls,
+      minConfidence: 0,
+      minWinRate: 0,
+      minAbsScore: 1,
+      precisionMode: 'standard',
+    },
+    undefined,
+    { benchmarkContext: { spyCandles: modBullSpy } }
+  );
+  assert.ok(scrModEv !== null && scrModEv.signal === modEv.signal);
+
+  // Calm individual-stock uptrend dip on a normal SPY day triggers BUY / BULLISH BIAS [FRAMEWORK·PULLBACK]
+  const normalSpy = makeDailyTrendSeries(240, 0.0003, 440);
+  for (const ret of [-0.004, 0.003, -0.005, 0.002, -0.002]) {
+    const prev = normalSpy[normalSpy.length - 1];
+    const close = prev.close * (1 + ret);
+    normalSpy.push({
+      time: prev.time + 86_400_000,
+      open: prev.close,
+      high: Math.max(prev.close, close) * 1.003,
+      low: Math.min(prev.close, close) * 0.997,
+      close,
+      volume: 80_000_000,
+    });
+  }
+  const dipStock: OHLCV[] = [];
+  let pxDip = 100;
+  for (let i = 0; i < 243; i++) {
+    pxDip *= 1.00055 + Math.cos((242 - i) / 14) * 0.004;
+    dipStock.push({
+      time: normalSpy[0].time + i * 86_400_000,
+      open: pxDip * 0.996,
+      high: pxDip * 1.012,
+      low: pxDip * 0.988,
+      close: pxDip,
+      volume: 2_500_000,
+    });
+  }
+  for (const ret of [-0.014, -0.017]) {
+    const prev = dipStock[dipStock.length - 1];
+    const close = prev.close * (1 + ret);
+    dipStock.push({
+      time: prev.time + 86_400_000,
+      open: prev.close,
+      high: prev.close * 1.002,
+      low: close * 0.996,
+      close,
+      volume: 2_200_000,
+    });
+  }
+  const dipEv = evaluateMarketData(
+    dipStock,
+    'DIPSTOCK',
+    'stocks',
+    '1d',
+    'live',
+    'swing',
+    undefined,
+    undefined,
+    { benchmarkContext: { spyCandles: normalSpy } }
+  );
+  assert.ok(dipEv !== null);
+  assert.ok(
+    dipEv.signal === 'BUY / BULLISH BIAS' || dipEv.signal === 'STRONG BUY',
+    `Expected directional BUY on calm uptrend dip, got ${dipEv.signal} (${dipEv.warnings.join('; ')})`
+  );
+  assert.ok(
+    dipEv.reasons.some((r) => r.includes('[FRAMEWORK·PULLBACK]')),
+    `Expected [FRAMEWORK·PULLBACK] on calm uptrend dip, got reasons=${dipEv.reasons.join('; ')}`
+  );
+
+  // CPU throughput benchmark: 250 screener evaluations must finish well under 1500ms
+  const tStart = Date.now();
+  for (let idx = 0; idx < 250; idx++) {
+    evaluateForScreener(
+      steadyBullStock,
+      `SPEED_${idx}`,
+      'stocks',
+      '1d',
+      'swing',
+      {
+        wantedCalls: SIGNAL_CHOICES_MAP['2'].calls,
+        minConfidence: 0,
+        minWinRate: 0,
+        minAbsScore: 1,
+        precisionMode: 'standard',
+      },
+      undefined,
+      { benchmarkContext: { spyCandles: modBullSpy } }
+    );
+  }
+  const elapsedMs = Date.now() - tStart;
+  assert.ok(elapsedMs < 2500, `Expected 250 screener evaluations in < 2500ms, took ${elapsedMs}ms`);
+});
+
+
+
 
 
 

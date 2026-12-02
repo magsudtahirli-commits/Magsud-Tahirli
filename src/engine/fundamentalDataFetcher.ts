@@ -176,7 +176,7 @@ async function fetchYahooQuoteSummary(
         continue;
       }
       if (res.status === 429) {
-        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
         continue;
       }
       if (!res.ok) {
@@ -252,7 +252,7 @@ async function fetchYahooTimeseries(
         signal: combinedSig,
       });
       if (res.status === 429) {
-        await new Promise((r) => setTimeout(r, 300));
+        await new Promise((r) => setTimeout(r, 120));
         continue;
       }
       if (!res.ok) continue;

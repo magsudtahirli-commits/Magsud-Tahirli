@@ -5,7 +5,6 @@ import {
   CombinedSortBy,
 } from '../types/combined';
 import { FundamentalQualityFilter, MarketCapBucket } from '../types/fundamental';
-import { ScreenerOrderTypeFilter } from '../types/market';
 import { formatCompactCurrency } from '../engine/fundamentalEngine';
 import { formatPrice } from '../engine/indicators';
 import { resolveHoldingDuration } from '../engine/precisionFilter';
@@ -110,8 +109,6 @@ export const CombinedScreenerView: React.FC<CombinedScreenerViewProps> = ({
   const [holdDaysInput, setHoldDaysInput] = useState<string>('14');
   // Regular (Technical) Controls
   const [signalChoice, setSignalChoice] = useState<'1' | '2' | '3' | '4' | '5' | '6' | '7'>('2');
-  const [orderTypeFilter, setOrderTypeFilter] = useState<ScreenerOrderTypeFilter>('all');
-  const [limitPriceInput, setLimitPriceInput] = useState<string>('');
   const [minPrice, setMinPrice] = useState<string>('');
   const [maxPrice, setMaxPrice] = useState<string>('');
   const [minAvgVolume, setMinAvgVolume] = useState<string>('0');
@@ -174,8 +171,6 @@ export const CombinedScreenerView: React.FC<CombinedScreenerViewProps> = ({
   const handleResetFilters = () => {
     setHoldDaysInput('14');
     setSignalChoice('2');
-    setOrderTypeFilter('all');
-    setLimitPriceInput('');
     setMinPrice('');
     setMaxPrice('');
     setMinAvgVolume('0');
@@ -214,10 +209,6 @@ export const CombinedScreenerView: React.FC<CombinedScreenerViewProps> = ({
 
     const pLo = minPrice.trim() ? parseFloat(minPrice) : 0;
     const pHi = maxPrice.trim() ? parseFloat(maxPrice) : Infinity;
-    const parsedLim =
-      orderTypeFilter === 'limit' && limitPriceInput.trim()
-        ? parseFloat(limitPriceInput)
-        : NaN;
 
     const basePayload: CombinedScreenerFilters = {
       holdDays: holdHorizon.holdDays,
@@ -226,8 +217,8 @@ export const CombinedScreenerView: React.FC<CombinedScreenerViewProps> = ({
       maxPrice: isNaN(pHi) ? Infinity : pHi,
       sector,
       signalChoice,
-      orderTypeFilter,
-      limitPrice: !isNaN(parsedLim) && parsedLim > 0 ? parsedLim : null,
+      orderTypeFilter: 'all',
+      limitPrice: null,
       minAvgVolume: parseFloat(minAvgVolume) || 0,
       targetProfitPct: Math.max(0, parseFloat(targetProfitPct) || 0),
       volatilityRatings: selectedVolRatings.length > 0 ? selectedVolRatings : undefined,
@@ -591,49 +582,18 @@ export const CombinedScreenerView: React.FC<CombinedScreenerViewProps> = ({
             </select>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="text-[10px] font-mono text-slate-400 block mb-1">
-                Order Type
-              </label>
-              <select
-                value={orderTypeFilter}
-                onChange={(e) => setOrderTypeFilter(e.target.value as ScreenerOrderTypeFilter)}
-                className="w-full px-2 py-1.5 bg-[#0a0c10] border border-[#252b3b] rounded-lg text-xs font-mono text-slate-200"
-              >
-                <option value="all">All Orders</option>
-                <option value="market">Market Only</option>
-                <option value="limit">Limit Only</option>
-              </select>
-            </div>
-            <div>
-              <label className="text-[10px] font-mono text-slate-400 block mb-1">
-                Target Gain %
-              </label>
-              <input
-                type="number"
-                value={targetProfitPct}
-                onChange={(e) => setTargetProfitPct(e.target.value)}
-                placeholder="e.g. 5"
-                className="w-full px-2 py-1.5 bg-[#0a0c10] border border-[#252b3b] rounded-lg text-xs font-mono text-white"
-              />
-            </div>
+          <div>
+            <label className="text-[10px] font-mono text-slate-400 block mb-1">
+              Target Gain %
+            </label>
+            <input
+              type="number"
+              value={targetProfitPct}
+              onChange={(e) => setTargetProfitPct(e.target.value)}
+              placeholder="e.g. 5"
+              className="w-full px-2 py-1.5 bg-[#0a0c10] border border-[#252b3b] rounded-lg text-xs font-mono text-white"
+            />
           </div>
-
-          {orderTypeFilter === 'limit' && (
-            <div>
-              <label className="text-[10px] font-mono text-slate-400 block mb-1">
-                Max/Target Limit Price ($)
-              </label>
-              <input
-                type="number"
-                value={limitPriceInput}
-                onChange={(e) => setLimitPriceInput(e.target.value)}
-                placeholder="Optional limit price"
-                className="w-full px-2 py-1.5 bg-[#0a0c10] border border-[#252b3b] rounded-lg text-xs font-mono text-white"
-              />
-            </div>
-          )}
 
           <div className="grid grid-cols-3 gap-1.5">
             <div>
@@ -936,7 +896,7 @@ export const CombinedScreenerView: React.FC<CombinedScreenerViewProps> = ({
                   <th className="py-2 pr-3">Price</th>
                   <th className="py-2 pr-3">Combined</th>
                   <th className="py-2 pr-3">Tech Signal</th>
-                  <th className="py-2 pr-3">Order / R:R</th>
+                  <th className="py-2 pr-3">Targets / R:R</th>
                   <th className="py-2 pr-3">Fund Score</th>
                   <th className="py-2 pr-3">P/E · ROIC · Gr</th>
                   <th className="py-2 pr-3">Alignment</th>
@@ -988,11 +948,12 @@ export const CombinedScreenerView: React.FC<CombinedScreenerViewProps> = ({
                     </td>
                     <td className="py-2.5 pr-3 text-slate-300">
                       <div className="truncate max-w-[140px]">
-                        {row.orderInstruction || row.orderType || '—'}
+                        TP {row.tpPct != null ? `+${row.tpPct.toFixed(1)}%` : '—'} · SL{' '}
+                        <span className="text-rose-400">{row.slPct != null ? `-${row.slPct.toFixed(1)}%` : '—'}</span>
                       </div>
                       <div className="text-[10px] text-slate-400">
-                        TP {row.tpPct != null ? `+${row.tpPct.toFixed(1)}%` : '—'} · R:R{' '}
-                        {row.riskReward != null ? `${row.riskReward.toFixed(1)}:1` : '—'}
+                        R:R {row.riskReward != null ? `${row.riskReward.toFixed(1)}:1` : '—'} ·{' '}
+                        {row.setupType}
                       </div>
                     </td>
                     <td className="py-2.5 pr-3">

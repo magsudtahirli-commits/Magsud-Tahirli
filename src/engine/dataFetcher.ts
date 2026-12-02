@@ -148,14 +148,14 @@ async function fetchYahooChartInternal(
   let sawTransient = false;
 
   const minCooldown = Math.min(yahooHostCooldowns[0], yahooHostCooldowns[1]) - nowStart;
-  if (minCooldown > 15 && minCooldown < Math.max(0, deadline - nowStart - 400)) {
-    await sleepAbortable(minCooldown, externalSignal);
+  if (minCooldown > 15 && minCooldown < Math.max(0, deadline - nowStart - 300)) {
+    await sleepAbortable(Math.min(80, minCooldown), externalSignal);
   }
 
   for (let attempt = 0; attempt < 2; attempt++) {
     if (externalSignal?.aborted) return { candles: null, transient: true };
     const remaining = deadline - Date.now();
-    if (remaining < 320) return { candles: null, transient: true };
+    if (remaining < 240) return { candles: null, transient: true };
 
     const hostIdx = (startIdx + attempt) % 2;
     const host = hosts[hostIdx];
@@ -179,13 +179,13 @@ async function fetchYahooChartInternal(
       }
       if (res.status === 429) {
         sawTransient = true;
-        yahooHostCooldowns[hostIdx] = Math.max(yahooHostCooldowns[hostIdx], Date.now() + 260);
+        yahooHostCooldowns[hostIdx] = Math.max(yahooHostCooldowns[hostIdx], Date.now() + 90);
         if (attempt === 0) {
           // Immediately fail over to the alternate Yahoo host if it is not cooled down
           const altCooldown = yahooHostCooldowns[(hostIdx + 1) % 2] - Date.now();
           if (altCooldown > 15) {
-            const jitter = Math.min(85, Math.max(0, deadline - Date.now() - 320));
-            if (jitter > 20) await sleepAbortable(jitter, externalSignal);
+            const jitter = Math.min(45, Math.max(0, deadline - Date.now() - 250));
+            if (jitter > 15) await sleepAbortable(jitter, externalSignal);
           }
           continue;
         }

@@ -386,13 +386,18 @@ export type MarketRegimeState = 'RISK_ON' | 'NEUTRAL' | 'RISK_OFF';
 export interface MarketContext {
   regime: MarketRegimeState;
   spyAboveEma200: boolean | null;
+  spyAboveEma50?: boolean | null;
   spyEma50Rising: boolean | null;
   vixAboveAvg20: boolean | null;
   spyClose?: number;
   spyEma200?: number;
   spyEma50?: number;
+  spyRsi2?: number;
+  spyRsi5?: number;
+  spyRet3Pct?: number;
   vixClose?: number;
   vixAvg20?: number;
+  vixSpikeRatio?: number;
   asOfTime?: number;
 }
 
