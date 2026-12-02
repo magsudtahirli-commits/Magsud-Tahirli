@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   MarketType,
   ScreenerFilterOptions,
@@ -24,17 +24,13 @@ import {
   Globe,
   AlertTriangle,
   Clock,
-  Bell,
   History,
+  CheckCircle2,
+  XCircle,
 } from 'lucide-react';
 
 interface ScreenerViewProps {
   onAnalyzeTicker: (
-    symbol: string,
-    market: MarketType,
-    holdDays: number
-  ) => void;
-  onAddToWatchlist?: (
     symbol: string,
     market: MarketType,
     holdDays: number
@@ -68,11 +64,9 @@ function sortScreenerRows(rows: ScreenerRow[]): ScreenerRow[] {
 
 export const ScreenerView: React.FC<ScreenerViewProps> = ({
   onAnalyzeTicker,
-  onAddToWatchlist,
   onUpdateTabTitle,
   defaultTitle = 'Screener',
 }) => {
-  const [selectedMarkets, setSelectedMarkets] = useState<MarketType[]>(['stocks']);
   const [holdDaysInput, setHoldDaysInput] = useState<string>('14');
   const [priceFilterEnabled, setPriceFilterEnabled] = useState(false);
   const [minPrice, setMinPrice] = useState('');
@@ -98,6 +92,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   const [progress, setProgress] = useState({ analyzed: 0, total: 0, matches: 0 });
   const [results, setResults] = useState<ScreenerRow[]>([]);
   const [tableSearch, setTableSearch] = useState('');
+  const [backtestOutcomeFilter, setBacktestOutcomeFilter] = useState<'all' | 'true' | 'false'>('all');
   const [visibleLimit, setVisibleLimit] = useState(200);
   const [selectedRow, setSelectedRow] = useState<ScreenerRow | null>(null);
 
@@ -126,16 +121,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
     };
   }, []);
 
-  const toggleMarket = (m: MarketType) => {
-    setSelectedMarkets((prev) => {
-      if (prev.includes(m)) {
-        if (prev.length === 1) return prev;
-        return prev.filter((item) => item !== m);
-      }
-      return [...prev, m];
-    });
-  };
-
   const handleStopScan = () => {
     if (abortRef.current) {
       abortRef.current.abort();
@@ -155,6 +140,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
     setScanning(true);
     setScanError(null);
     setResults([]);
+    setBacktestOutcomeFilter('all');
     setVisibleLimit(200);
     setSelectedRow(null);
     setProgress({ analyzed: 0, total: 0, matches: 0 });
@@ -178,7 +164,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
 
     const filterOptions: ScreenerFilterOptions = {
       universeScope: 'whole_market',
-      markets: selectedMarkets,
+      markets: ['stocks'],
       timeframe: holdHorizon.timeframe,
       holdDays: holdHorizon.holdDays,
       tradeStyle: holdHorizon.tradeStyle,
@@ -537,7 +523,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         r.BacktestTrades ?? 0,
         r.EstHigh,
         r.ActualReturnPct ?? '',
-        r.ActualHit === true ? 'HIT' : r.ActualHit === false ? 'MISS' : '',
+        r.ActualHit === true ? 'TRUE' : r.ActualHit === false ? 'FALSE' : '',
         r.Confluence ? 'Y' : '',
         `"${r.Reasons.replace(/"/g, '""')}"`,
       ];
@@ -555,7 +541,77 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const hasBacktestResults = useMemo(
+    () =>
+      results.some(
+        (row) =>
+          row.AsOfTime != null ||
+          row.ActualHit !== undefined ||
+          typeof row.ActualReturnPct === 'number'
+      ),
+    [results]
+  );
+
+  const isBacktestMode = activeAsOfMs != null || hasBacktestResults;
+
+  const backtestSummary = useMemo(() => {
+    let trueCount = 0;
+    let falseCount = 0;
+    let unverifiedCount = 0;
+    let trueReturnSum = 0;
+    let trueReturnN = 0;
+    let falseReturnSum = 0;
+    let falseReturnN = 0;
+    let allReturnSum = 0;
+    let allReturnN = 0;
+
+    for (const r of results) {
+      const hasRet = typeof r.ActualReturnPct === 'number' && Number.isFinite(r.ActualReturnPct);
+      if (hasRet) {
+        allReturnSum += r.ActualReturnPct as number;
+        allReturnN++;
+      }
+      if (r.ActualHit === true) {
+        trueCount++;
+        if (hasRet) {
+          trueReturnSum += r.ActualReturnPct as number;
+          trueReturnN++;
+        }
+      } else if (r.ActualHit === false) {
+        falseCount++;
+        if (hasRet) {
+          falseReturnSum += r.ActualReturnPct as number;
+          falseReturnN++;
+        }
+      } else {
+        unverifiedCount++;
+      }
+    }
+
+    const verifiedTotal = trueCount + falseCount;
+    const trueRatePct = verifiedTotal > 0 ? (trueCount / verifiedTotal) * 100 : null;
+    const falseRatePct = verifiedTotal > 0 ? (falseCount / verifiedTotal) * 100 : null;
+
+    return {
+      trueCount,
+      falseCount,
+      unverifiedCount,
+      verifiedTotal,
+      trueRatePct,
+      falseRatePct,
+      avgTrueReturnPct: trueReturnN > 0 ? trueReturnSum / trueReturnN : null,
+      avgFalseReturnPct: falseReturnN > 0 ? falseReturnSum / falseReturnN : null,
+      avgAllReturnPct: allReturnN > 0 ? allReturnSum / allReturnN : null,
+    };
+  }, [results]);
+
   const filteredResults = results.filter((r) => {
+    if (isBacktestMode && backtestOutcomeFilter === 'true' && r.ActualHit !== true) {
+      return false;
+    }
+    if (isBacktestMode && backtestOutcomeFilter === 'false' && r.ActualHit !== false) {
+      return false;
+    }
     if (!tableSearch) return true;
     const q = tableSearch.toLowerCase();
     return (
@@ -588,73 +644,73 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
     : 'Loading full US stock market directory...';
 
   return (
-    <div className="w-full min-w-0 flex flex-col gap-3.5 sm:gap-4">
+    <div className="w-full min-w-0 flex flex-col gap-5">
       {/* Whole-Market Screener Control Console */}
-      <div className="p-3 sm:p-4 bg-[#141720] border border-[#ffffff] rounded-xl flex flex-col gap-3 shadow-md min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#202534]">
-          <div className="flex flex-col gap-0.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span className="text-xs font-semibold text-slate-100 font-mono tracking-wide">
-                WHOLE MARKET SCREENER
-              </span>
+      <section className="p-4 sm:p-5 bg-[#0d1118] border border-white/[0.08] rounded-xl flex flex-col gap-4 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-white/[0.06]">
+          <div className="flex flex-col gap-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <SlidersHorizontal className="w-4 h-4 text-cyan-400 shrink-0" />
+              <h2 className="text-base font-semibold text-white tracking-tight">
+                Whole Market Screener
+              </h2>
               {activeAsOfMs != null && (
                 <span
                   data-testid="screener-asof-badge"
-                  className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[9.5px] font-mono font-bold inline-flex items-center gap-1"
+                  className="inline-flex items-center gap-1.5 text-xs font-mono font-medium text-amber-300"
                 >
-                  <History className="w-2.5 h-2.5 text-amber-300" />
-                  BACKTEST AS OF {timeTravel.date} {timeTravel.time} ({activeAsOfTz})
+                  <History className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Backtest As Of {timeTravel.date} {timeTravel.time} ({activeAsOfTz})</span>
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-400">
-              <Globe className="w-3 h-3 text-emerald-400 shrink-0" />
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <Globe className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span>{stockUniverseCountText}</span>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {results.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportCSV}
+                className="px-3.5 py-2 bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-slate-200 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Export results to CSV"
+              >
+                <Download className="w-3.5 h-3.5 text-slate-400" />
+                <span>Export CSV</span>
+              </button>
+            )}
+
             {scanning ? (
               <button
                 type="button"
                 onClick={handleStopScan}
-                className="px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 text-[11px] font-semibold rounded-lg flex items-center gap-1.5 transition-all cursor-pointer"
+                className="px-4 py-2 bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-200 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Square className="w-3 h-3 fill-current" />
+                <Square className="w-3.5 h-3.5 fill-current" />
                 <span>Stop Scan</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={handleStartScan}
-                className="px-3.5 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-[11px] font-semibold rounded-lg flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
+                className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-all shadow-sm active:scale-[0.99] whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Play className="w-3 h-3 fill-current" />
+                <Play className="w-3.5 h-3.5 fill-current" />
                 <span>Scan Whole Market</span>
-              </button>
-            )}
-
-            {results.length > 0 && (
-              <button
-                type="button"
-                onClick={handleExportCSV}
-                className="px-2.5 py-1.5 bg-[#1b212f] hover:bg-[#252d40] border border-[#2a3449] text-slate-200 text-[11px] font-medium rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
-                title="Export results to CSV"
-              >
-                <Download className="w-3 h-3 text-slate-400" />
-                <span>Export CSV</span>
               </button>
             )}
           </div>
         </div>
 
-        {/* Preferences Grid: Compact 2x2 Sub-Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3 text-[11px] font-mono min-w-0">
+        {/* Hairline-divided 2x2 Filter Workbench (Single-Elevation, Zero Nested Card Clutter) */}
+        <div className="rounded-xl border border-white/[0.07] bg-[#090d14] overflow-hidden grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-white/[0.06] text-xs min-w-0">
           {/* 1. Price Range */}
-          <div className="p-2.5 sm:p-3 bg-[#0e111a] border border-[#1d2332] rounded-lg flex flex-col gap-2 min-w-0">
-            <div className="flex items-center justify-between">
-              <label className="text-slate-400 text-[9.5px] uppercase tracking-wider">Price Range ($)</label>
+          <div className="p-4 flex flex-col gap-2.5 min-w-0 border-b border-white/[0.06]">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-slate-300 text-xs font-medium">Price Range ($)</label>
               {(minPrice || maxPrice || priceFilterEnabled) && (
                 <button
                   type="button"
@@ -663,15 +719,15 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     setMaxPrice('');
                     setPriceFilterEnabled(false);
                   }}
-                  className="text-[9.5px] text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                  className="text-xs text-cyan-400 hover:text-cyan-300 transition-colors cursor-pointer"
                 >
                   Clear
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <div className="relative flex-1 min-w-0">
-                <span className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500 text-[10px]">$</span>
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-mono">$</span>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -682,12 +738,12 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     setPriceFilterEnabled(Boolean(e.target.value.trim() || maxPrice.trim()));
                   }}
                   placeholder="Min (0)"
-                  className="w-full pl-5 pr-2 py-1.5 bg-[#0a0c12] border border-[#1e2536] rounded text-[11px] leading-tight font-mono text-slate-100 placeholder-slate-600 focus:outline-none focus:border-cyan-500/60"
+                  className="w-full h-9 pl-7 pr-2.5 bg-[#06080d] border border-white/[0.08] rounded-lg text-xs font-mono tabular-nums text-slate-100 placeholder-slate-600 focus:outline-none focus:border-cyan-400/50"
                 />
               </div>
-              <span className="text-slate-600 font-bold text-[10px]">–</span>
+              <span className="text-slate-600 text-xs">–</span>
               <div className="relative flex-1 min-w-0">
-                <span className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500 text-[10px]">$</span>
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-mono">$</span>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -698,12 +754,12 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     setPriceFilterEnabled(Boolean(minPrice.trim() || e.target.value.trim()));
                   }}
                   placeholder="Max"
-                  className="w-full pl-5 pr-2 py-1.5 bg-[#0a0c12] border border-[#1e2536] rounded text-[11px] leading-tight font-mono text-slate-100 placeholder-slate-600 focus:outline-none focus:border-cyan-500/60"
+                  className="w-full h-9 pl-7 pr-2.5 bg-[#06080d] border border-white/[0.08] rounded-lg text-xs font-mono tabular-nums text-slate-100 placeholder-slate-600 focus:outline-none focus:border-cyan-400/50"
                 />
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               {[
                 { label: '<$15', min: '0', max: '15' },
                 { label: '$15-$50', min: '15', max: '50' },
@@ -718,7 +774,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     setMaxPrice(preset.max);
                     setPriceFilterEnabled(true);
                   }}
-                  className="px-1.5 py-0.5 rounded bg-[#131722] hover:bg-[#1c2232] text-slate-400 hover:text-cyan-300 border border-[#22293b] cursor-pointer"
+                  className="px-2 py-1 rounded-md bg-white/[0.03] hover:bg-white/[0.08] text-slate-400 hover:text-cyan-300 border border-white/[0.06] font-mono tabular-nums transition-colors cursor-pointer"
                 >
                   {preset.label}
                 </button>
@@ -727,14 +783,14 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           </div>
 
           {/* 2. Industry / Sector Preference */}
-          <div className="p-2.5 sm:p-3 bg-[#0e111a] border border-[#1d2332] rounded-lg flex flex-col gap-2 min-w-0">
+          <div className="p-4 flex flex-col gap-2.5 min-w-0 border-b border-white/[0.06]">
             <div className="flex items-center justify-between gap-2 min-w-0">
-              <label className="text-slate-400 text-[9.5px] uppercase tracking-wider">Industry / Sector</label>
-              <span className="text-[10px] text-cyan-400 font-mono truncate max-w-[140px]">
+              <label className="text-slate-300 text-xs font-medium">Industry &amp; Sector</label>
+              <span className="text-xs text-cyan-400 truncate max-w-[180px]">
                 {sectorKeyword === 'ALL' ? 'Whole Market' : sectorKeyword}
               </span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 min-w-0">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
               <div className="relative min-w-0">
                 <select
                   aria-label="Select sector"
@@ -750,7 +806,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                       setSectorKeyword(e.target.value);
                     }
                   }}
-                  className="w-full px-2 py-1.5 bg-[#0a0c12] border border-[#1e2536] rounded text-[11px] leading-tight font-mono text-slate-100 focus:outline-none focus:border-cyan-500/60 appearance-none cursor-pointer pr-6"
+                  className="w-full h-9 px-3 bg-[#06080d] border border-white/[0.08] rounded-lg text-xs text-slate-100 focus:outline-none focus:border-cyan-400/50 appearance-none cursor-pointer pr-7"
                 >
                   <option value="ALL">All Sectors</option>
                   {knownSectors.map((sec) => (
@@ -760,7 +816,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   ))}
                   <option value="__CUSTOM__">Custom Keyword</option>
                 </select>
-                <ChevronDown className="w-3 h-3 text-slate-500 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
               <input
                 type="text"
@@ -768,10 +824,10 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 value={sectorKeyword === 'ALL' ? '' : sectorKeyword}
                 onChange={(e) => setSectorKeyword(e.target.value.trim() ? e.target.value : 'ALL')}
                 placeholder="Keyword (e.g. bank)"
-                className="w-full px-2 py-1.5 bg-[#0a0c12] border border-[#1e2536] rounded text-[11px] leading-tight font-mono text-slate-100 placeholder-slate-600 focus:outline-none focus:border-cyan-500/60"
+                className="w-full h-9 px-3 bg-[#06080d] border border-white/[0.08] rounded-lg text-xs text-slate-100 placeholder-slate-600 focus:outline-none focus:border-cyan-400/50"
               />
             </div>
-            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               {[
                 { label: 'All', val: 'ALL' },
                 { label: 'Semis', val: 'semiconductor' },
@@ -785,10 +841,10 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     key={chip.val}
                     type="button"
                     onClick={() => setSectorKeyword(chip.val)}
-                    className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`px-2 py-1 rounded-md transition-colors whitespace-nowrap cursor-pointer border ${
                       isActive
-                        ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                        : 'bg-[#131722] hover:bg-[#1c2232] text-slate-400 hover:text-slate-200 border border-[#22293b]'
+                        ? 'bg-cyan-500/15 text-cyan-200 border-cyan-400/35 font-medium'
+                        : 'bg-white/[0.03] hover:bg-white/[0.08] text-slate-400 hover:text-slate-200 border-white/[0.06]'
                     }`}
                   >
                     {chip.label}
@@ -799,12 +855,12 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           </div>
 
           {/* 3. Signal Desired, Order Type (Market / Limit) & Min Gain */}
-          <div className="p-2.5 sm:p-3 bg-[#0e111a] border border-[#1d2332] rounded-lg flex flex-col gap-2 min-w-0">
-            <div className="flex items-center justify-between gap-1.5">
-              <label className="text-slate-400 text-[9.5px] uppercase tracking-wider">
+          <div className="p-4 flex flex-col gap-2.5 min-w-0 border-b border-white/[0.06]">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-slate-300 text-xs font-medium">
                 Signal, Order Type &amp; Min Gain
               </label>
-              <span className="text-[9.5px] text-cyan-400 font-mono">
+              <span className="text-xs text-cyan-400">
                 {orderTypeFilter === 'limit'
                   ? 'Limit Order'
                   : orderTypeFilter === 'market'
@@ -812,13 +868,13 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   : 'All Orders'}
               </span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-[1fr_92px] gap-1.5 min-w-0">
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_110px] gap-2 min-w-0">
               <div className="relative min-w-0">
                 <select
                   aria-label="Signal filter"
                   value={signalChoice}
                   onChange={(e) => setSignalChoice(e.target.value as any)}
-                  className="w-full px-2 py-1.5 bg-[#0a0c12] border border-[#1e2536] rounded text-[11px] leading-tight font-mono text-slate-100 focus:outline-none focus:border-cyan-500/60 appearance-none cursor-pointer pr-6"
+                  className="w-full h-9 px-3 bg-[#06080d] border border-white/[0.08] rounded-lg text-xs text-slate-100 focus:outline-none focus:border-cyan-400/50 appearance-none cursor-pointer pr-7"
                 >
                   <option value="1">1) STRONG BUY</option>
                   <option value="2">2) ANY BUY</option>
@@ -827,12 +883,9 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   <option value="5">5) NEUTRAL / WAIT</option>
                   <option value="6">6) ALL signals</option>
                 </select>
-                <ChevronDown className="w-3 h-3 text-slate-500 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
-              <div
-                className="relative min-w-0"
-                title="Minimum projected % move"
-              >
+              <div className="relative min-w-0" title="Minimum projected % move">
                 <input
                   type="text"
                   inputMode="decimal"
@@ -840,25 +893,25 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   value={targetProfitPct}
                   onChange={(e) => setTargetProfitPct(e.target.value)}
                   placeholder="Min Gain"
-                  className="w-full pl-2 pr-5 py-1.5 bg-[#0a0c12] border border-[#1e2536] rounded text-[11px] leading-tight font-mono text-emerald-300 placeholder-slate-600 focus:outline-none focus:border-emerald-500/60"
+                  className="w-full h-9 pl-3 pr-6 bg-[#06080d] border border-white/[0.08] rounded-lg text-xs font-mono tabular-nums text-emerald-300 placeholder-slate-600 focus:outline-none focus:border-emerald-400/50"
                 />
-                <span className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 text-[10px]">%</span>
+                <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-mono">%</span>
               </div>
             </div>
 
-            {/* Order Type Option: All Orders vs Market Order vs Limit Order */}
+            {/* Order Type Segmented Control */}
             <div
               role="group"
               aria-label="Order type"
-              className="flex items-center gap-1 p-0.5 bg-[#0a0c12] border border-[#1e2536] rounded-lg"
+              className="flex items-center gap-1 p-1 bg-[#06080d] border border-white/[0.07] rounded-lg"
             >
               <button
                 type="button"
                 aria-pressed={orderTypeFilter === 'all'}
                 onClick={() => setOrderTypeFilter('all')}
-                className={`flex-1 py-1 text-center rounded text-[10px] font-medium transition-colors cursor-pointer ${
+                className={`flex-1 py-1.5 text-center rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   orderTypeFilter === 'all'
-                    ? 'bg-[#1c2436] text-slate-100 border border-[#313e5c] shadow-sm'
+                    ? 'bg-white/[0.09] text-white'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -868,9 +921,9 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 type="button"
                 aria-pressed={orderTypeFilter === 'market'}
                 onClick={() => setOrderTypeFilter('market')}
-                className={`flex-1 py-1 text-center rounded text-[10px] font-medium transition-colors cursor-pointer ${
+                className={`flex-1 py-1.5 text-center rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   orderTypeFilter === 'market'
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm'
+                    ? 'bg-emerald-500/20 text-emerald-300'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -880,9 +933,9 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 type="button"
                 aria-pressed={orderTypeFilter === 'limit'}
                 onClick={() => setOrderTypeFilter('limit')}
-                className={`flex-1 py-1 text-center rounded text-[10px] font-medium transition-colors cursor-pointer ${
+                className={`flex-1 py-1.5 text-center rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   orderTypeFilter === 'limit'
-                    ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
+                    ? 'bg-cyan-500/20 text-cyan-300'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -891,9 +944,9 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             </div>
 
             {orderTypeFilter === 'limit' ? (
-              <div className="flex flex-col gap-1 pt-0.5">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-[10px] text-cyan-300 whitespace-nowrap shrink-0 font-semibold">
+              <div className="flex flex-col gap-1.5 pt-0.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[11px] text-cyan-300 whitespace-nowrap shrink-0 font-medium">
                     {signalChoice === '1'
                       ? 'STRONG BUY at'
                       : signalChoice === '2'
@@ -905,7 +958,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                       : 'ANY SIGNAL at'}
                   </span>
                   <div className="relative flex-1 min-w-0">
-                    <span className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500 text-[10px]">$</span>
+                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-mono">$</span>
                     <input
                       type="text"
                       inputMode="decimal"
@@ -913,20 +966,20 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                       value={targetLimitPrice}
                       onChange={(e) => setTargetLimitPrice(e.target.value)}
                       placeholder="Certain price (optional, e.g. 150)"
-                      className="w-full pl-5 pr-2 py-1 bg-[#0a0c12] border border-cyan-500/35 rounded text-[11px] leading-tight font-mono text-cyan-200 placeholder-slate-600 focus:outline-none focus:border-cyan-400 tabular-nums"
+                      className="w-full h-8 pl-6 pr-2.5 bg-[#06080d] border border-cyan-400/30 rounded-lg text-xs font-mono text-cyan-200 placeholder-slate-600 focus:outline-none focus:border-cyan-400 tabular-nums"
                     />
                   </div>
                   {targetLimitPrice.trim() && (
                     <button
                       type="button"
                       onClick={() => setTargetLimitPrice('')}
-                      className="text-[9.5px] text-slate-400 hover:text-cyan-300 cursor-pointer shrink-0"
+                      className="text-[11px] text-slate-400 hover:text-cyan-300 cursor-pointer shrink-0"
                     >
                       Auto
                     </button>
                   )}
                 </div>
-                <span className="text-[9.5px] text-slate-400">
+                <span className="text-[11px] text-slate-400">
                   {targetLimitPrice.trim() && !isNaN(parseFloat(targetLimitPrice)) && parseFloat(targetLimitPrice) > 0
                     ? `${
                         signalChoice === '1'
@@ -943,7 +996,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 </span>
               </div>
             ) : (
-              <span className="text-[9.5px] text-slate-500">
+              <span className="text-[11px] text-slate-500">
                 {orderTypeFilter === 'market'
                   ? 'Only setups ready for immediate Market Order execution at current price.'
                   : 'Includes both immediate Market Order breakouts and pullback Limit Order entries.'}
@@ -951,48 +1004,30 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             )}
           </div>
 
-          {/* 4. Asset Classes, Holding Duration (Days) & Liquidity */}
-          <div className="p-2.5 sm:p-3 bg-[#0e111a] border border-[#1d2332] rounded-lg flex flex-col gap-2 min-w-0">
+          {/* 4. Holding Duration (Days) & Liquidity (US Stocks) */}
+          <div className="p-4 flex flex-col gap-2.5 min-w-0 border-b border-white/[0.06]">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-400 text-[9.5px] uppercase tracking-wider">Markets · Hold Position · Liquidity</span>
-              <span className="text-[10px] text-emerald-400 font-mono truncate">{holdHorizon.label}</span>
+              <span className="text-slate-300 text-xs font-medium">Hold Duration &amp; Liquidity</span>
+              <span className="text-xs text-emerald-400 truncate">{holdHorizon.label}</span>
             </div>
 
-            <div className="flex items-center gap-1 p-0.5 bg-[#0a0c12] border border-[#1e2536] rounded-lg">
-              {(['stocks', 'crypto', 'forex'] as MarketType[]).map((m) => {
-                const active = selectedMarkets.includes(m);
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => toggleMarket(m)}
-                    className={`flex-1 py-1 text-center rounded text-[10px] font-medium transition-colors cursor-pointer ${
-                      active ? 'bg-[#232938] text-white shadow-sm' : 'text-slate-500 hover:text-slate-300'
-                    }`}
-                  >
-                    {m.toUpperCase()}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-[1fr_112px] gap-1.5 text-[11px]">
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_120px] gap-2">
               <div className="relative min-w-0">
                 <select
                   aria-label="Minimum average volume"
                   value={minAvgVolume}
                   onChange={(e) => setMinAvgVolume(e.target.value)}
-                  className="w-full px-2 py-1.5 bg-[#0a0c12] border border-[#1e2536] rounded text-[11px] leading-tight font-mono text-slate-300 focus:outline-none focus:border-cyan-500/60 appearance-none cursor-pointer pr-6"
+                  className="w-full h-9 px-3 bg-[#06080d] border border-white/[0.08] rounded-lg text-xs text-slate-200 focus:outline-none focus:border-cyan-400/50 appearance-none cursor-pointer pr-7"
                 >
                   <option value="0">Vol: Any</option>
                   <option value="100000">Vol: 100K+</option>
                   <option value="500000">Vol: 500K+</option>
                   <option value="1000000">Vol: 1M+</option>
                 </select>
-                <ChevronDown className="w-3 h-3 text-slate-500 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
               <div className="relative min-w-0" title="How many days you plan to hold your position">
-                <Clock className="w-3 h-3 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Clock className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   inputMode="numeric"
@@ -1000,15 +1035,15 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   value={holdDaysInput}
                   onChange={(e) => setHoldDaysInput(e.target.value.replace(/[^\d]/g, ''))}
                   placeholder="14"
-                  className="w-full pl-6 pr-8 py-1.5 bg-[#0a0c12] border border-[#1e2536] rounded text-[11px] leading-tight font-mono text-cyan-300 placeholder-slate-600 focus:outline-none focus:border-cyan-500/60 tabular-nums"
+                  className="w-full h-9 pl-7 pr-9 bg-[#06080d] border border-white/[0.08] rounded-lg text-xs font-mono text-cyan-300 placeholder-slate-600 focus:outline-none focus:border-cyan-400/50 tabular-nums"
                 />
-                <span className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 text-[10px]">
+                <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 text-[11px]">
                   {parsedHoldDays === 1 ? 'day' : 'days'}
                 </span>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               {HOLD_DAY_PRESETS.map((preset) => {
                 const isSelected = parsedHoldDays === preset.days;
                 return (
@@ -1016,10 +1051,10 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     key={preset.label}
                     type="button"
                     onClick={() => setHoldDaysInput(String(preset.days))}
-                    className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`px-2 py-1 rounded-md transition-colors whitespace-nowrap cursor-pointer border ${
                       isSelected
-                        ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                        : 'bg-[#131722] hover:bg-[#1c2232] text-slate-400 border border-[#22293b]'
+                        ? 'bg-cyan-500/15 text-cyan-200 border-cyan-400/35 font-medium'
+                        : 'bg-white/[0.03] hover:bg-white/[0.08] text-slate-400 border-white/[0.06]'
                     }`}
                   >
                     {preset.label}
@@ -1030,18 +1065,18 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           </div>
 
           {/* 5. Volatility Rating Filter (1–10 Multi-Select) */}
-          <div className="md:col-span-2 p-2.5 sm:p-3 bg-[#0e111a] border border-[#1d2332] rounded-lg flex flex-col gap-2 min-w-0">
+          <div className="md:col-span-2 p-4 flex flex-col gap-2.5 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-slate-400 text-[9.5px] uppercase tracking-wider">
+              <div className="flex items-center gap-2.5">
+                <span className="text-slate-300 text-xs font-medium">
                   Volatility Filter (1–10 Scale)
                 </span>
                 <span
                   data-testid="volatility-filter-summary"
-                  className="text-[10px] font-mono text-cyan-300 font-semibold"
+                  className="text-xs font-mono text-cyan-300 font-medium"
                 >
                   {selectedVolRatings.length === 0
-                    ? 'Any (none selected)'
+                    ? 'Any'
                     : `Selected: ${selectedVolRatings.join(', ')}/10`}
                 </span>
               </div>
@@ -1049,22 +1084,22 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedVolRatings([])}
-                  className="text-[9.5px] text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                  className="text-xs text-cyan-400 hover:text-cyan-300 cursor-pointer"
                 >
                   Clear (Any)
                 </button>
               ) : (
-                <span className="text-[9.5px] text-slate-500">
-                  None selected = Any · click numbers to select multiple
+                <span className="text-[11px] text-slate-500">
+                  Select multiple volatility ratings or leave empty for any
                 </span>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div
                 role="group"
                 aria-label="Volatility rating 1 to 10"
-                className="flex flex-wrap items-center gap-1"
+                className="flex flex-wrap items-center gap-1.5"
               >
                 {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((lvl) => {
                   const isSelected = selectedVolRatings.includes(lvl);
@@ -1075,14 +1110,14 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                       data-testid={`vol-rating-${lvl}`}
                       aria-pressed={isSelected}
                       onClick={() => toggleVolRating(lvl)}
-                      className={`w-7 h-7 rounded text-[10.5px] font-bold tabular-nums transition-colors cursor-pointer border ${
+                      className={`w-8 h-8 rounded-lg text-xs font-mono font-semibold tabular-nums transition-colors cursor-pointer border ${
                         isSelected
                           ? lvl >= 8
-                            ? 'bg-rose-500/25 border-rose-400 text-rose-200 shadow-sm'
+                            ? 'bg-rose-500/20 border-rose-400/50 text-rose-200'
                             : lvl >= 5
-                            ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200 shadow-sm'
-                            : 'bg-emerald-500/25 border-emerald-400 text-emerald-200 shadow-sm'
-                          : 'bg-[#0a0c12] border-[#1e2536] text-slate-400 hover:text-slate-200 hover:border-[#2e3852]'
+                            ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                            : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                          : 'bg-[#06080d] border-white/[0.08] text-slate-400 hover:text-slate-200 hover:border-white/[0.2]'
                       }`}
                     >
                       {lvl}
@@ -1090,35 +1125,29 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   );
                 })}
               </div>
-              <span className="text-[9.5px] text-slate-500">
+              <span className="text-[11px] text-slate-500">
                 1–2 Calm · 3–4 Steady · 5–6 Moderate · 7–8 High · 9–10 Explosive
               </span>
             </div>
           </div>
         </div>
 
-        <div className="px-3 py-1.5 bg-emerald-500/10 border border-emerald-500/30 rounded-lg text-[10px] font-mono text-emerald-300 leading-snug">
-          <span>
-            Standard Precision Gate Active: includes all setups matching your signal passing 4-Pillar Framework validation, False-Signal Filtering &amp; Volume Anti-Fakeout checks.
-          </span>
-        </div>
-
         {/* Live Progress Bar while scanning */}
         {(scanning || (progress.total > 0 && scanStatus)) && (
-          <div className="flex flex-col gap-1 pt-1.5 border-t border-[#202534] text-[10px] font-mono text-slate-400">
-            <div className="flex items-center justify-between text-[10px]">
-              <span className="flex items-center gap-1.5">
-                {scanning && <RefreshCw className="w-2.5 h-2.5 text-cyan-400 animate-spin" />}
+          <div className="flex flex-col gap-1.5 pt-2 border-t border-white/[0.06] text-xs text-slate-400">
+            <div className="flex items-center justify-between gap-3">
+              <span className="flex items-center gap-2">
+                {scanning && <RefreshCw className="w-3.5 h-3.5 text-cyan-400 animate-spin" />}
                 <span>{scanStatus}</span>
               </span>
-              <span className="tabular-nums">
+              <span className="font-mono tabular-nums text-[11px]">
                 {progress.total > 0 ? `${Math.min(100, Math.round((progress.analyzed / progress.total) * 100))}% · ` : ''}
                 {progress.analyzed.toLocaleString()} / {progress.total.toLocaleString()} analyzed · {progress.matches.toLocaleString()} matches
               </span>
             </div>
-            <div className="w-full h-1 bg-[#0c0e14] rounded overflow-hidden">
+            <div className="w-full h-1.5 bg-[#06080d] rounded-full overflow-hidden">
               <div
-                className="h-full bg-gradient-to-r from-cyan-500 to-emerald-500 transition-all duration-200"
+                className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-200"
                 style={{
                   width: `${progress.total > 0 ? Math.min(100, (progress.analyzed / progress.total) * 100) : 0}%`,
                 }}
@@ -1128,90 +1157,300 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         )}
 
         {scanError && (
-          <div className="p-2 bg-rose-500/10 border border-rose-500/30 rounded text-rose-300 text-[10.5px] font-mono flex items-center gap-1.5">
-            <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+          <div className="p-3 bg-rose-500/10 border border-rose-400/25 rounded-lg text-rose-300 text-xs flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>{scanError}</span>
           </div>
         )}
-      </div>
+      </section>
 
       {/* Screener Results Section */}
-      <div className="p-3 sm:p-4 bg-[#141720] border border-[#232938] rounded-xl flex flex-col gap-3 min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <h3 className="text-xs font-semibold text-slate-100 font-mono tracking-wide">
-              SCAN RESULTS ({holdHorizon.shortLabel.toUpperCase()} · {SIGNAL_CHOICES_MAP[signalChoice]?.label} ·{' '}
+      <section className="p-4 sm:p-5 bg-[#0d1118] border border-white/[0.08] rounded-xl flex flex-col gap-4 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-baseline gap-2.5 min-w-0">
+            <h3 className="text-sm font-semibold text-white tracking-tight">
+              Scan Results
+            </h3>
+            <span className="text-xs text-slate-400 tabular-nums">
+              {holdHorizon.shortLabel} · {SIGNAL_CHOICES_MAP[signalChoice]?.label} ·{' '}
               {orderTypeFilter === 'limit'
                 ? targetLimitPrice.trim()
-                  ? `LIMIT @ $${targetLimitPrice.trim()}`
-                  : 'LIMIT ORDER'
+                  ? `Limit @ $${targetLimitPrice.trim()}`
+                  : 'Limit Order'
                 : orderTypeFilter === 'market'
-                ? 'MARKET ORDER'
-                : 'ALL ORDERS'}
-              )
-            </h3>
-            <span className="text-[10px] font-mono text-slate-400 tabular-nums">
-              {results.length} match(es)
-              {selectedVolRatings.length > 0
-                ? ` · Vol ${selectedVolRatings.join(',')}/10`
-                : ''}
-              {targetProfitPct.trim() ? ` · >= +${targetProfitPct}% Target` : ''}
+                ? 'Market Order'
+                : 'All Orders'}{' '}
+              · {results.length.toLocaleString()} match{results.length === 1 ? '' : 'es'}
+              {selectedVolRatings.length > 0 ? ` · Vol ${selectedVolRatings.join(',')}/10` : ''}
+              {targetProfitPct.trim() ? ` · ≥ +${targetProfitPct}% Target` : ''}
             </span>
           </div>
 
-          <div className="relative w-full sm:w-56">
-            <Search className="w-3 h-3 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <div className="relative w-full sm:w-64">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={tableSearch}
               onChange={(e) => setTableSearch(e.target.value)}
               placeholder="Search ticker, industry, name..."
-              className="w-full pl-7 pr-2.5 py-1.5 bg-[#0c0e14] border border-[#1e2330] rounded-lg text-[11px] leading-tight text-slate-200 placeholder-slate-500 font-mono focus:outline-none focus:border-cyan-500/50"
+              className="w-full h-9 pl-8 pr-3 bg-[#080b10] border border-white/[0.08] rounded-lg text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-400/50"
             />
           </div>
         </div>
 
+        {isBacktestMode && results.length > 0 && (
+          <div
+            data-testid="backtest-outcome-summary"
+            className="p-4 rounded-xl border border-white/[0.08] bg-[#090d14] flex flex-col gap-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <History className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="text-xs font-semibold text-white tracking-tight">
+                  Backtest Outcome Verification
+                </span>
+                <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                  {backtestSummary.verifiedTotal.toLocaleString()} evaluated
+                  {backtestSummary.unverifiedCount > 0
+                    ? ` · ${backtestSummary.unverifiedCount.toLocaleString()} neutral/unverified`
+                    : ''}
+                </span>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Filter backtest outcomes"
+                className="flex items-center gap-1 p-1 rounded-lg bg-[#06080d] border border-white/[0.07]"
+              >
+                <button
+                  type="button"
+                  data-testid="backtest-filter-all"
+                  aria-pressed={backtestOutcomeFilter === 'all'}
+                  onClick={() => {
+                    setBacktestOutcomeFilter('all');
+                    setVisibleLimit(200);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium font-mono tabular-nums transition-colors cursor-pointer ${
+                    backtestOutcomeFilter === 'all'
+                      ? 'bg-white/[0.1] text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  All ({results.length.toLocaleString()})
+                </button>
+                <button
+                  type="button"
+                  data-testid="backtest-filter-true"
+                  aria-pressed={backtestOutcomeFilter === 'true'}
+                  onClick={() => {
+                    setBacktestOutcomeFilter('true');
+                    setVisibleLimit(200);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium font-mono tabular-nums transition-colors cursor-pointer ${
+                    backtestOutcomeFilter === 'true'
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
+                      : 'text-slate-400 hover:text-emerald-300'
+                  }`}
+                >
+                  True ({backtestSummary.trueCount.toLocaleString()})
+                </button>
+                <button
+                  type="button"
+                  data-testid="backtest-filter-false"
+                  aria-pressed={backtestOutcomeFilter === 'false'}
+                  onClick={() => {
+                    setBacktestOutcomeFilter('false');
+                    setVisibleLimit(200);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium font-mono tabular-nums transition-colors cursor-pointer ${
+                    backtestOutcomeFilter === 'false'
+                      ? 'bg-rose-500/20 text-rose-300 border border-rose-400/30'
+                      : 'text-slate-400 hover:text-rose-300'
+                  }`}
+                >
+                  False ({backtestSummary.falseCount.toLocaleString()})
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="p-3 rounded-lg bg-[#06080d] border border-emerald-500/20 flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <span>True (Correct)</span>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                </div>
+                <div
+                  data-testid="backtest-true-count"
+                  className="text-xl font-bold font-mono tabular-nums text-emerald-400"
+                >
+                  {backtestSummary.trueCount.toLocaleString()}
+                </div>
+                <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                  {backtestSummary.trueRatePct !== null
+                    ? `${backtestSummary.trueRatePct.toFixed(1)}% of evaluated`
+                    : 'Awaiting forward data'}
+                  {backtestSummary.avgTrueReturnPct !== null
+                    ? ` · Avg ${backtestSummary.avgTrueReturnPct > 0 ? '+' : ''}${backtestSummary.avgTrueReturnPct.toFixed(2)}%`
+                    : ''}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-[#06080d] border border-rose-500/20 flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <span>False (Wrong)</span>
+                  <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                </div>
+                <div
+                  data-testid="backtest-false-count"
+                  className="text-xl font-bold font-mono tabular-nums text-rose-400"
+                >
+                  {backtestSummary.falseCount.toLocaleString()}
+                </div>
+                <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                  {backtestSummary.falseRatePct !== null
+                    ? `${backtestSummary.falseRatePct.toFixed(1)}% of evaluated`
+                    : 'Awaiting forward data'}
+                  {backtestSummary.avgFalseReturnPct !== null
+                    ? ` · Avg ${backtestSummary.avgFalseReturnPct > 0 ? '+' : ''}${backtestSummary.avgFalseReturnPct.toFixed(2)}%`
+                    : ''}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-[#06080d] border border-white/[0.07] flex flex-col gap-1">
+                <div className="text-[11px] text-slate-400">True Accuracy Rate</div>
+                <div
+                  data-testid="backtest-accuracy-rate"
+                  className={`text-xl font-bold font-mono tabular-nums ${
+                    backtestSummary.trueRatePct === null
+                      ? 'text-slate-400'
+                      : backtestSummary.trueRatePct >= 50
+                      ? 'text-emerald-300'
+                      : 'text-rose-300'
+                  }`}
+                >
+                  {backtestSummary.trueRatePct !== null
+                    ? `${backtestSummary.trueRatePct.toFixed(1)}%`
+                    : '—'}
+                </div>
+                <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                  {backtestSummary.trueCount.toLocaleString()} True /{' '}
+                  {backtestSummary.falseCount.toLocaleString()} False
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-[#06080d] border border-white/[0.07] flex flex-col gap-1">
+                <div className="text-[11px] text-slate-400">Avg Forward Return</div>
+                <div
+                  className={`text-xl font-bold font-mono tabular-nums ${
+                    backtestSummary.avgAllReturnPct === null
+                      ? 'text-slate-400'
+                      : backtestSummary.avgAllReturnPct > 0
+                      ? 'text-emerald-400'
+                      : backtestSummary.avgAllReturnPct < 0
+                      ? 'text-rose-400'
+                      : 'text-slate-200'
+                  }`}
+                >
+                  {backtestSummary.avgAllReturnPct !== null
+                    ? `${backtestSummary.avgAllReturnPct > 0 ? '+' : ''}${backtestSummary.avgAllReturnPct.toFixed(2)}%`
+                    : '—'}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  {parsedHoldDays === 0 ? 'Same-day Open→Close' : `${parsedHoldDays}-day forward window`}
+                </div>
+              </div>
+            </div>
+
+            {backtestSummary.verifiedTotal > 0 && (
+              <div className="flex flex-col gap-1.5">
+                <div className="w-full h-2 bg-[#06080d] rounded-full overflow-hidden flex border border-white/[0.06]">
+                  <div
+                    className="h-full bg-emerald-500 transition-all duration-300"
+                    style={{ width: `${backtestSummary.trueRatePct ?? 0}%` }}
+                  />
+                  <div
+                    className="h-full bg-rose-500 transition-all duration-300"
+                    style={{ width: `${backtestSummary.falseRatePct ?? 0}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
+                  <span className="text-emerald-300">
+                    True: {backtestSummary.trueCount.toLocaleString()} ({(backtestSummary.trueRatePct ?? 0).toFixed(1)}%)
+                  </span>
+                  <span className="text-rose-300">
+                    False: {backtestSummary.falseCount.toLocaleString()} ({(backtestSummary.falseRatePct ?? 0).toFixed(1)}%)
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {results.length === 0 ? (
-          <div className="p-6 flex flex-col items-center justify-center gap-2 text-slate-500 font-mono text-[10.5px] text-center">
+          <div className="py-12 px-4 flex flex-col items-center justify-center gap-3 text-slate-400 text-xs text-center border border-dashed border-white/[0.08] rounded-xl bg-[#090d14]">
             {scanning ? (
               <>
                 <RefreshCw className="w-5 h-5 text-cyan-400 animate-spin" />
-                <span>Evaluating live market data across US exchanges... Matches appear here in real time.</span>
+                <span>
+                  {activeAsOfMs != null
+                    ? 'Evaluating historical market setups... True vs False backtest counts will appear here as matches arrive.'
+                    : 'Evaluating live market data across US exchanges... Matches appear here in real time.'}
+                </span>
               </>
             ) : (
               <>
-                <Filter className="w-5 h-5 text-slate-600" />
-                <span>
-                  Choose how many days you want to hold, set your price range, industry, volatility (1–10) &amp; desired profit %, then click &quot;Scan Whole Market&quot;.
+                <Filter className="w-5 h-5 text-slate-500" />
+                <span className="max-w-lg leading-relaxed">
+                  Choose your holding duration, price range, sector, volatility rating (1–10), and minimum gain, then click &quot;Scan Whole Market&quot;.
                 </span>
               </>
             )}
           </div>
+        ) : filteredResults.length === 0 ? (
+          <div className="py-10 px-4 flex flex-col items-center justify-center gap-3 text-slate-400 text-xs text-center border border-dashed border-white/[0.08] rounded-xl bg-[#090d14]">
+            <span>
+              No matches found for the current filter
+              {backtestOutcomeFilter !== 'all'
+                ? ` (${backtestOutcomeFilter === 'true' ? 'True only' : 'False only'})`
+                : ''}
+              {tableSearch.trim() ? ` matching "${tableSearch.trim()}"` : ''}.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setBacktestOutcomeFilter('all');
+                setTableSearch('');
+              }}
+              className="px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+            >
+              Show All {results.length.toLocaleString()} Matches
+            </button>
+          </div>
         ) : (
           <>
-            <div className="overflow-x-auto rounded-lg border border-[#202534] max-h-[420px] overflow-y-auto">
-              <table className="w-full text-left text-[10.5px] font-mono divide-y divide-[#202534]">
-                <thead className="bg-[#0f121a] text-slate-400 text-[9.5px] uppercase tracking-wider sticky top-0 z-10">
+            <div className="overflow-x-auto rounded-xl border border-white/[0.07] max-h-[500px] overflow-y-auto bg-[#090d14]">
+              <table className="w-full text-left text-xs divide-y divide-white/[0.06]">
+                <thead className="bg-[#0b1018] text-slate-400 text-[11px] font-medium sticky top-0 z-10 border-b border-white/[0.07]">
                   <tr>
-                    <th className="py-2 px-2.5">Ticker</th>
-                    <th className="py-2 px-2.5">Company / Industry</th>
-                    <th className="py-2 px-2.5 text-right">Price</th>
-                    <th className="py-2 px-2.5 text-center">Signal</th>
-                    <th className="py-2 px-2.5 text-center">Order / Entry</th>
-                    <th className="py-2 px-2.5 text-right">Score</th>
-                    <th className="py-2 px-2.5 text-center">Conf / Grade</th>
-                    <th className="py-2 px-2.5 text-right">RSI</th>
-                    <th className="py-2 px-2.5 text-center">Vol (1-10)</th>
-                    <th className="py-2 px-2.5 text-right">Proj. Move %</th>
-                    {(activeAsOfMs != null || results.some((row) => row.AsOfTime != null)) && (
-                      <th className="py-2 px-2.5 text-right">
+                    <th className="py-2.5 px-3">Ticker</th>
+                    <th className="py-2.5 px-3">Company &amp; Industry</th>
+                    <th className="py-2.5 px-3 text-right">Price</th>
+                    <th className="py-2.5 px-3 text-center">Signal</th>
+                    <th className="py-2.5 px-3 text-center">Order / Entry</th>
+                    <th className="py-2.5 px-3 text-right">Score</th>
+                    <th className="py-2.5 px-3 text-center">Conf / Grade</th>
+                    <th className="py-2.5 px-3 text-right">RSI</th>
+                    <th className="py-2.5 px-3 text-center">Vol</th>
+                    <th className="py-2.5 px-3 text-right">Proj. Move</th>
+                    {isBacktestMode && (
+                      <th className="py-2.5 px-3 text-right">
                         {parsedHoldDays === 0 ? 'Actual (Open→Close)' : 'Actual'}
                       </th>
                     )}
-                    <th className="py-2 px-2.5 text-right">Action</th>
+                    <th className="py-2.5 px-3 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#181d29] bg-[#0c0e14]">
+                <tbody className="divide-y divide-white/[0.05]">
                   {filteredResults.slice(0, visibleLimit).map((r) => {
                     const isBuy = r.Signal === 'STRONG BUY' || r.Signal === 'BUY / BULLISH BIAS';
                     const isSell = r.Signal === 'STRONG SELL' || r.Signal === 'SELL / BEARISH BIAS';
@@ -1227,33 +1466,35 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                       <tr
                         key={r.Ticker}
                         onClick={() => setSelectedRow(r)}
-                        className={`hover:bg-[#151924] cursor-pointer transition-colors ${
-                          selectedRow?.Ticker === r.Ticker ? 'bg-[#181e2b]' : ''
+                        className={`hover:bg-white/[0.04] cursor-pointer transition-colors ${
+                          selectedRow?.Ticker === r.Ticker ? 'bg-cyan-500/[0.06]' : ''
                         }`}
                       >
-                        <td className="py-1.5 px-2.5 font-bold text-white">
-                          <div>{r.Ticker}</div>
-                          <div className="text-[8.5px] text-cyan-400 font-normal">
-                            {r.Confluence ? '★ Fib+VP' : r.SetupType}
+                        <td className="py-2.5 px-3">
+                          <div className="font-mono font-bold text-white">{r.Ticker}</div>
+                          <div className="text-[10.5px] text-cyan-400/90">
+                            {r.Confluence ? '★ Fib + VP' : r.SetupType}
                           </div>
                         </td>
-                        <td className="py-1.5 px-2.5 max-w-[165px]" title={`${r.Name} · ${r.Sector} - ${r.Industry}`}>
-                          <div className="text-slate-200 truncate">{r.Name || r.Ticker}</div>
-                          <div className="text-[9px] text-slate-500 truncate">
+                        <td className="py-2.5 px-3 max-w-[180px]" title={`${r.Name} · ${r.Sector} - ${r.Industry}`}>
+                          <div className="text-slate-200 font-medium truncate">{r.Name || r.Ticker}</div>
+                          <div className="text-[11px] text-slate-500 truncate">
                             {r.Industry && r.Industry !== 'Unknown' ? r.Industry : r.Sector}
                           </div>
                         </td>
-                        <td className="py-1.5 px-2 text-right text-slate-200 tabular-nums">{formatPrice(r.Price)}</td>
-                        <td className="py-1.5 px-2 text-center">
+                        <td className="py-2.5 px-3 text-right font-mono text-slate-200 tabular-nums whitespace-nowrap">
+                          {formatPrice(r.Price)}
+                        </td>
+                        <td className="py-2.5 px-3 text-center whitespace-nowrap">
                           <span
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-mono font-semibold ${
                               isBuy
                                 ? isStrong
-                                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/30'
                                   : 'bg-emerald-500/10 text-emerald-300'
                                 : isSell
                                 ? isStrong
-                                  ? 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
+                                  ? 'bg-rose-500/15 text-rose-300 border border-rose-400/30'
                                   : 'bg-rose-500/10 text-rose-300'
                                 : 'bg-amber-500/10 text-amber-300'
                             }`}
@@ -1261,26 +1502,26 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                             {r.Signal}
                           </span>
                         </td>
-                        <td className="py-1.5 px-2 text-center whitespace-nowrap tabular-nums" title={r.OrderReason || ''}>
+                        <td className="py-2.5 px-3 text-center whitespace-nowrap font-mono tabular-nums" title={r.OrderReason || ''}>
                           <div
-                            className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-medium border ${
                               r.OrderType === 'LIMIT'
-                                ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35'
+                                ? 'bg-cyan-500/10 text-cyan-300 border-cyan-400/25'
                                 : r.OrderType === 'MARKET'
-                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
-                                : 'bg-slate-800 text-slate-400 border-slate-700'
+                                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-400/25'
+                                : 'bg-white/[0.04] text-slate-400 border-white/[0.08]'
                             }`}
                           >
                             {r.OrderInstruction || (r.OrderType === 'LIMIT' ? `LIMIT @ ${formatPrice(r.LimitPrice)}` : `MARKET @ ${formatPrice(r.Price)}`)}
                           </div>
                           {typeof r.LimitDistancePct === 'number' && r.LimitDistancePct !== 0 && (
-                            <div className="text-[8.5px] text-slate-400 mt-0.5">
+                            <div className="text-[10px] text-slate-500 mt-0.5">
                               {r.LimitDistancePct > 0 ? '+' : ''}
                               {r.LimitDistancePct}% vs mkt
                             </div>
                           )}
                         </td>
-                        <td className="py-1.5 px-2 text-right tabular-nums">
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
                           <span
                             className={`font-bold ${
                               r.Score >= 3
@@ -1297,13 +1538,13 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                             {r.Score > 0 ? `+${r.Score}` : r.Score}
                           </span>
                         </td>
-                        <td className="py-1.5 px-2 text-center tabular-nums">
+                        <td className="py-2.5 px-3 text-center font-mono tabular-nums whitespace-nowrap">
                           <span
-                            className={`px-1 py-0.5 rounded text-[9px] font-bold ${
+                            className={`text-[11px] font-semibold ${
                               r.Confidence >= 75
-                                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                                ? 'text-cyan-300'
                                 : r.Confidence >= 60
-                                ? 'bg-slate-800 text-slate-200 border border-slate-700'
+                                ? 'text-slate-200'
                                 : 'text-slate-400'
                             }`}
                           >
@@ -1311,26 +1552,26 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                           </span>
                         </td>
                         <td
-                          className={`py-1.5 px-2 text-right tabular-nums ${
+                          className={`py-2.5 px-3 text-right font-mono tabular-nums ${
                             r.RSI > 70 ? 'text-rose-400' : r.RSI < 30 ? 'text-emerald-400' : 'text-slate-300'
                           }`}
                         >
                           {r.RSI.toFixed(1)}
                         </td>
-                        <td className="py-1.5 px-2 text-center tabular-nums">
+                        <td className="py-2.5 px-3 text-center font-mono tabular-nums whitespace-nowrap">
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                            className={`text-[11px] font-semibold ${
                               (r.VolatilityRating ?? 5) >= 8
-                                ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                                ? 'text-rose-300'
                                 : (r.VolatilityRating ?? 5) >= 5
-                                ? 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300'
-                                : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                ? 'text-cyan-300'
+                                : 'text-emerald-300'
                             }`}
                           >
                             {r.VolatilityRating ?? 5}/10
                           </span>
                         </td>
-                        <td className="py-1.5 px-2 text-right tabular-nums">
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                           <div
                             className={`font-bold ${
                               proj.direction === 'UP'
@@ -1343,18 +1584,22 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                             {proj.headline}
                           </div>
                           {proj.extendedMovePct !== null && (
-                            <div className="text-[9px] text-cyan-400/90">
+                            <div className="text-[10px] text-cyan-400/80">
                               {proj.direction === 'UP' ? 'up to +' : 'down to '}
                               {proj.extendedMovePct.toFixed(1)}%
                             </div>
                           )}
                         </td>
-                        {(activeAsOfMs != null || results.some((row) => row.AsOfTime != null)) && (
+                        {isBacktestMode && (
                           <td
-                            className="py-1.5 px-2 text-right tabular-nums whitespace-nowrap"
+                            className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap"
                             title={
                               parsedHoldDays === 0 && r.Market === 'STOCKS'
                                 ? 'Same-day RTH Market Open to Market Close % (pre-market excluded)'
+                                : r.ActualHit === true
+                                ? 'Signal direction matched actual outcome (True)'
+                                : r.ActualHit === false
+                                ? 'Signal direction missed actual outcome (False)'
                                 : undefined
                             }
                           >
@@ -1374,11 +1619,11 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                                 </span>
                                 {r.ActualHit !== null && r.ActualHit !== undefined && (
                                   <span
-                                    className={`text-[8.5px] font-bold ${
+                                    className={`text-[10px] font-semibold ${
                                       r.ActualHit ? 'text-emerald-300' : 'text-rose-300'
                                     }`}
                                   >
-                                    {r.ActualHit ? 'HIT' : 'MISS'}
+                                    {r.ActualHit ? 'TRUE' : 'FALSE'}
                                   </span>
                                 )}
                               </div>
@@ -1387,24 +1632,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                             )}
                           </td>
                         )}
-                        <td className="py-1.5 px-2 text-right">
-                          <div className="inline-flex items-center justify-end gap-1">
-                            {onAddToWatchlist && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const mkt = (r.Market.toLowerCase() || 'stocks') as MarketType;
-                                  onAddToWatchlist(r.Ticker, mkt, parsedHoldDays);
-                                }}
-                                aria-label={`Watch ${r.Ticker}`}
-                                className="px-1.5 py-0.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 rounded text-[9.5px] inline-flex items-center gap-0.5 transition-colors cursor-pointer"
-                                title="Add to Watchlist"
-                              >
-                                <Bell className="w-2.5 h-2.5" />
-                                <span>Watch</span>
-                              </button>
-                            )}
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5">
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1412,11 +1641,11 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                                 const mkt = (r.Market.toLowerCase() || 'stocks') as MarketType;
                                 onAnalyzeTicker(r.Ticker, mkt, parsedHoldDays);
                               }}
-                              className="px-1.5 py-0.5 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 rounded text-[9.5px] inline-flex items-center gap-0.5 transition-colors cursor-pointer"
+                              className="px-2.5 py-1 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-400/30 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
                               title="Open in new Analyzer tab"
                             >
                               <span>Analyze</span>
-                              <ArrowRight className="w-2.5 h-2.5" />
+                              <ArrowRight className="w-3 h-3" />
                             </button>
                           </div>
                         </td>
@@ -1427,18 +1656,18 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
               </table>
             </div>
             {filteredResults.length > visibleLimit && (
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setVisibleLimit((n) => n + 200)}
-                  className="px-2.5 py-1 bg-[#1b212f] hover:bg-[#252d40] border border-[#2a3449] text-slate-200 text-[10px] font-mono rounded transition-colors cursor-pointer"
+                  className="px-3.5 py-1.5 bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-slate-200 text-xs font-medium rounded-lg transition-colors cursor-pointer"
                 >
                   Show 200 More ({filteredResults.length - visibleLimit} remaining)
                 </button>
                 <button
                   type="button"
                   onClick={() => setVisibleLimit(filteredResults.length)}
-                  className="px-2.5 py-1 bg-[#131722] hover:bg-[#1c2232] border border-[#22293b] text-cyan-300 text-[10px] font-mono rounded transition-colors cursor-pointer"
+                  className="px-3.5 py-1.5 bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-cyan-300 text-xs font-medium rounded-lg transition-colors cursor-pointer"
                 >
                   Show All {filteredResults.length}
                 </button>
@@ -1449,50 +1678,39 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
 
         {/* Selected Row Drilldown & Factors */}
         {selectedRow && (
-          <div className="p-3 bg-[#0d1017] border border-[#202534] rounded-lg text-[10.5px] font-mono flex flex-col gap-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-slate-300">
-              <span className="font-bold text-white flex flex-wrap items-center gap-1.5">
-                <span>{selectedRow.Ticker}</span>
-                <span className="text-slate-400 font-normal">({selectedRow.Name})</span>
-                <span className="text-cyan-400">
-                  · {selectedRow.Signal} (Score: {selectedRow.Score}) · {selectedRow.SetupType}
+          <div className="p-4 bg-[#090d14] border border-white/[0.07] rounded-xl text-xs flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono font-bold text-white text-sm">{selectedRow.Ticker}</span>
+                <span className="text-slate-400">{selectedRow.Name}</span>
+                <span className="text-slate-600">·</span>
+                <span className="text-cyan-300 font-medium">
+                  {selectedRow.Signal} (Score: {selectedRow.Score}) · {selectedRow.SetupType}
                 </span>
-              </span>
-              <div className="flex items-center gap-3">
-                {onAddToWatchlist && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const mkt = (selectedRow.Market.toLowerCase() || 'stocks') as MarketType;
-                      onAddToWatchlist(selectedRow.Ticker, mkt, parsedHoldDays);
-                    }}
-                    className="text-amber-300 hover:text-amber-200 underline text-[10px] flex items-center gap-1 cursor-pointer"
-                  >
-                    <Bell className="w-2.5 h-2.5" />
-                    <span>+ Add to Watchlist</span>
-                  </button>
-                )}
+              </div>
+              <div className="flex items-center gap-4">
                 <button
                   type="button"
                   onClick={() => {
                     const mkt = (selectedRow.Market.toLowerCase() || 'stocks') as MarketType;
                     onAnalyzeTicker(selectedRow.Ticker, mkt, parsedHoldDays);
                   }}
-                  className="text-cyan-400 hover:text-cyan-300 underline text-[10px] flex items-center gap-1 cursor-pointer"
+                  className="text-cyan-300 hover:text-cyan-200 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
                 >
-                  Open in New Analyzer Tab →
+                  <span>Open in Analyzer</span>
+                  <ArrowRight className="w-3 h-3" />
                 </button>
               </div>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 py-1 text-[10px] text-slate-400">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 py-1 text-xs text-slate-400">
               <div>
                 Order Plan:{' '}
-                <strong className={selectedRow.OrderType === 'LIMIT' ? 'text-cyan-300' : 'text-emerald-300'}>
+                <strong className={`font-mono ${selectedRow.OrderType === 'LIMIT' ? 'text-cyan-300' : 'text-emerald-300'}`}>
                   {selectedRow.OrderInstruction || selectedRow.OrderType || '-'}
                 </strong>
               </div>
               <div>
-                Est High: <strong className="text-slate-200 tabular-nums">{formatPrice(selectedRow.EstHigh)}</strong>
+                Est High: <strong className="text-slate-200 font-mono tabular-nums">{formatPrice(selectedRow.EstHigh)}</strong>
               </div>
               <div>
                 Projected Move:{' '}
@@ -1505,7 +1723,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   });
                   return (
                     <strong
-                      className={`tabular-nums ${
+                      className={`font-mono tabular-nums ${
                         selProj.direction === 'UP'
                           ? 'text-emerald-400'
                           : selProj.direction === 'DOWN'
@@ -1519,8 +1737,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 })()}
               </div>
               <div>
-                Confluence / Prob:{' '}
-                <strong className="text-cyan-400">
+                Setup / Prob:{' '}
+                <strong className="text-cyan-300 font-mono tabular-nums">
                   {selectedRow.Confluence ? 'Fib + VP Value Area' : selectedRow.DetailedRegime || selectedRow.SetupType}
                   {typeof selectedRow.BuyProb === 'number'
                     ? ` (B ${selectedRow.BuyProb}% / S ${selectedRow.SellProb}% / NT ${selectedRow.NoTradeProb}%)`
@@ -1528,13 +1746,13 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 </strong>
               </div>
             </div>
-            <p className="text-slate-400 text-[10px] leading-relaxed pt-1.5 border-t border-[#1e2330]">
+            <p className="text-slate-400 text-xs leading-relaxed pt-2 border-t border-white/[0.06]">
               {selectedRow.OrderReason ? `${selectedRow.OrderReason} · ` : ''}
               {selectedRow.Reasons}
             </p>
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 };

@@ -8,9 +8,19 @@ import { getMarketCandlesWithMeta, fetchMultiTimeframeBundle } from './src/engin
 import { evaluateMarketData } from './src/engine/indicators.ts';
 import { fetchMarketBenchmarkData } from './src/engine/marketContext.ts';
 import { runMarketScreener } from './src/engine/screenerEngine.ts';
-import { resolveHoldingDuration } from './src/engine/precisionFilter.ts';
-import { MarketType, Timeframe, TradeStyle, ScreenerFilterOptions, DeskSummary, WatchlistItem, WatchlistNotification, EvaluationResult } from './src/types/market.ts';
-import { evaluateWatchlistTransition, normalizeWatchlistTriggerMode } from './src/engine/watchlistLogic.ts';
+import { DEFAULT_MIN_WIN_RATE, resolveHoldingDuration } from './src/engine/precisionFilter.ts';
+import {
+  analyzeStockFundamentalsWithPeers,
+  runFundamentalScreener,
+  runFundamentalScreenerChunked,
+} from './src/engine/fundamentalScreener.ts';
+import { FundamentalScreenerFilters, FundamentalSortBy, MarketCapBucket } from './src/types/fundamental.ts';
+import { CombinedScreenerFilters, CombinedSortBy } from './src/types/combined.ts';
+import {
+  runCombinedScreenerChunked,
+  synthesizeCombinedAnalysis,
+} from './src/engine/combinedEngine.ts';
+import { MarketType, Timeframe, TradeStyle, ScreenerFilterOptions, DeskSummary, EvaluationResult } from './src/types/market.ts';
 import {
   assertNoFuture,
   buildAsOfPromptBlock,
@@ -147,7 +157,7 @@ function parseScreenerBody(body: any): ScreenerFilterOptions {
     throw new Error(parsedAsOf.error);
   }
 
-  const precisionMode = 'standard' as const;
+  const precisionMode = body?.precisionMode === 'sniper' ? 'sniper' : 'standard';
 
   const rawChunkMs = body?.chunkMs;
   const chunkMs =
@@ -175,6 +185,8 @@ function parseScreenerBody(body: any): ScreenerFilterOptions {
     minWinRate:
       body?.minWinRate !== undefined && body?.minWinRate !== null && isFinite(Number(body.minWinRate))
         ? Math.max(0, Number(body.minWinRate))
+        : precisionMode === 'sniper'
+        ? DEFAULT_MIN_WIN_RATE
         : 0,
     precisionMode,
     targetProfitPct: Math.max(0, Number(body?.targetProfitPct ?? 0) || 0),
@@ -453,74 +465,6 @@ async function startServer() {
     );
   });
 
-  // API Route: Watchlist live signal check & change detection
-  app.post('/api/watchlist/check', async (req, res) => {
-    try {
-      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
-      if (rawItems.length === 0) {
-        return res.json({ items: [], notifications: [] });
-      }
-
-      const items: WatchlistItem[] = rawItems.slice(0, 50).map((it: any) => ({
-        id: String(it.id || ''),
-        symbol: String(it.symbol || '').trim().toUpperCase(),
-        market: it.market === 'crypto' || it.market === 'forex' ? it.market : 'stocks',
-        holdDays: resolveHoldingDuration(Number(it.holdDays ?? 14)).holdDays,
-        triggerMode: normalizeWatchlistTriggerMode(it.triggerMode),
-        paused: Boolean(it.paused),
-        lastSignal: it.lastSignal ?? null,
-        lastPrice: typeof it.lastPrice === 'number' && isFinite(it.lastPrice) ? it.lastPrice : null,
-        lastOrderType: it.lastOrderType,
-        lastOrderInstruction: typeof it.lastOrderInstruction === 'string' ? it.lastOrderInstruction : undefined,
-        lastCheckedAt: typeof it.lastCheckedAt === 'string' ? it.lastCheckedAt : null,
-        createdAt: typeof it.createdAt === 'string' ? it.createdAt : new Date().toISOString(),
-        lastNotifiedAt: typeof it.lastNotifiedAt === 'string' ? it.lastNotifiedAt : null,
-        lastNotifiedSignal: it.lastNotifiedSignal ?? null,
-      }));
-
-      const nowIso = new Date().toISOString();
-      const updatedItems: WatchlistItem[] = new Array(items.length);
-      const notifications: WatchlistNotification[] = [];
-
-      const CONCURRENCY = 4;
-      let cursor = 0;
-
-      const worker = async () => {
-        while (cursor < items.length) {
-          const idx = cursor++;
-          const item = items[idx];
-          if (!item.symbol || item.paused) {
-            updatedItems[idx] = item;
-            continue;
-          }
-          try {
-            const evaluation = await evaluateAssetCached(item.symbol, item.market, item.holdDays);
-            if (!evaluation) {
-              updatedItems[idx] = { ...item, lastCheckedAt: nowIso };
-              continue;
-            }
-            const { updatedItem, notification } = evaluateWatchlistTransition(item, evaluation, nowIso);
-            updatedItems[idx] = updatedItem;
-            if (notification) {
-              notifications.push(notification);
-            }
-          } catch {
-            updatedItems[idx] = { ...item, lastCheckedAt: nowIso };
-          }
-        }
-      };
-
-      await Promise.all(
-        Array.from({ length: Math.min(CONCURRENCY, items.length) }, () => worker())
-      );
-
-      return res.json({ items: updatedItems, notifications });
-    } catch (err: any) {
-      console.error('Error in /api/watchlist/check:', err);
-      return res.status(500).json({ error: err.message || 'Failed to check watchlist signals' });
-    }
-  });
-
   // API Route: Optional Gemini AI Institutional Desk Synthesis over computed quantitative metrics
   app.post('/api/ai-thesis', async (req, res) => {
     const ai = getGeminiClient();
@@ -725,6 +669,511 @@ async function startServer() {
       return res.json({ symbol, market, timeframe, dataSource, asOf: parsedAsOf.asOfMs, candles });
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Error fetching candles' });
+    }
+  });
+
+  function parseFundamentalNumber(v: unknown): number | null {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function parseFundamentalFilters(body: any): FundamentalScreenerFilters {
+    const qRaw = String(body?.qualityFilter || 'good').toLowerCase();
+    const qualityFilter = qRaw === 'bad' || qRaw === 'all' ? qRaw : 'good';
+
+    const mcRaw = String(body?.marketCap || 'ALL').toUpperCase();
+    const marketCap: MarketCapBucket =
+      mcRaw === 'MEGA' || mcRaw === 'LARGE' || mcRaw === 'MID' || mcRaw === 'SMALL'
+        ? mcRaw
+        : 'ALL';
+
+    const sortRaw = String(body?.sortBy || 'score_desc');
+    const validSorts: FundamentalSortBy[] = [
+      'score_desc',
+      'score_asc',
+      'growth_desc',
+      'valuation_desc',
+      'profitability_desc',
+      'health_desc',
+    ];
+    const sortBy: FundamentalSortBy = validSorts.includes(sortRaw as FundamentalSortBy)
+      ? (sortRaw as FundamentalSortBy)
+      : 'score_desc';
+
+    const rawChunkMs = body?.chunkMs;
+    const chunkMs =
+      rawChunkMs !== undefined && rawChunkMs !== null && isFinite(Number(rawChunkMs)) && Number(rawChunkMs) > 0
+        ? Math.max(4000, Math.min(45000, Math.round(Number(rawChunkMs))))
+        : undefined;
+
+    const rawMaxScan = parseFundamentalNumber(body?.maxScan);
+    const maxScan = rawMaxScan !== null && rawMaxScan > 0 ? Math.round(rawMaxScan) : undefined;
+    const startOffset = body?.startOffset ? Math.max(0, Math.floor(Number(body.startOffset) || 0)) : undefined;
+
+    return {
+      qualityFilter,
+      marketCap,
+      industry: typeof body?.industry === 'string' && body.industry.trim() ? body.industry.trim() : 'ALL',
+      country: typeof body?.country === 'string' && body.country.trim() ? body.country.trim() : 'ALL',
+      minScore: parseFundamentalNumber(body?.minScore),
+      maxScore: parseFundamentalNumber(body?.maxScore),
+      minRevenueGrowthPct: parseFundamentalNumber(body?.minRevenueGrowthPct),
+      minEpsGrowthPct: parseFundamentalNumber(body?.minEpsGrowthPct),
+      maxPE: parseFundamentalNumber(body?.maxPE),
+      maxForwardPE: parseFundamentalNumber(body?.maxForwardPE),
+      maxPEG: parseFundamentalNumber(body?.maxPEG),
+      minROIC: parseFundamentalNumber(body?.minROIC),
+      maxDebtToEbitda: parseFundamentalNumber(body?.maxDebtToEbitda),
+      sortBy,
+      universeScope: body?.universeScope === 'benchmark' ? 'benchmark' : 'whole_market',
+      maxScan,
+      startOffset,
+      chunkMs,
+    };
+  }
+
+  function sanitizeFundamentalSymbol(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const sym = raw.trim().toUpperCase();
+    if (!/^[A-Z0-9.-]{1,12}$/.test(sym)) return null;
+    return sym;
+  }
+
+  // API Route: Fundamental single-stock analysis (GET & POST)
+  app.get('/api/fundamental/analyze', async (req, res) => {
+    try {
+      const symbol = sanitizeFundamentalSymbol(req.query.symbol || 'AAPL');
+      if (!symbol) {
+        return res.status(400).json({ error: 'Invalid ticker symbol format' });
+      }
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const analysis = await analyzeStockFundamentalsWithPeers(symbol, { forceRefresh });
+      if (!analysis) {
+        return res.status(404).json({ error: `No fundamental financial data found for ${symbol}` });
+      }
+      return res.json({ analysis });
+    } catch (err: any) {
+      console.error('Error in /api/fundamental/analyze:', err);
+      return res.status(500).json({ error: err.message || 'Failed to analyze stock fundamentals' });
+    }
+  });
+
+  app.post('/api/fundamental/analyze', async (req, res) => {
+    try {
+      const symbol = sanitizeFundamentalSymbol(req.body?.symbol || 'AAPL');
+      if (!symbol) {
+        return res.status(400).json({ error: 'Invalid ticker symbol format' });
+      }
+      const forceRefresh = Boolean(req.body?.refresh);
+      const analysis = await analyzeStockFundamentalsWithPeers(symbol, { forceRefresh });
+      if (!analysis) {
+        return res.status(404).json({ error: `No fundamental financial data found for ${symbol}` });
+      }
+      return res.json({ analysis });
+    } catch (err: any) {
+      console.error('Error in POST /api/fundamental/analyze:', err);
+      return res.status(500).json({ error: err.message || 'Failed to analyze stock fundamentals' });
+    }
+  });
+
+  // API Route: Fundamental Screener (JSON)
+  app.post('/api/fundamental/screener', async (req, res) => {
+    try {
+      const filters = parseFundamentalFilters(req.body);
+      const results = await runFundamentalScreener(filters);
+      return res.json({ results, count: results.length });
+    } catch (err: any) {
+      console.error('Error in /api/fundamental/screener:', err);
+      return res.status(500).json({ error: err.message || 'Failed to run fundamental screener' });
+    }
+  });
+
+  // API Route: Fundamental Screener (Streaming NDJSON)
+  app.post('/api/fundamental/screener/stream', async (req, res) => {
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const abortController = new AbortController();
+    let clientClosed = false;
+
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        abortController.abort();
+      }
+    });
+
+    let lastWriteAt = Date.now();
+    let latestAnalyzed = 0;
+    let latestTotal = 0;
+    let latestMatches = 0;
+
+    const writeEvent = (payload: unknown) => {
+      if (clientClosed || res.writableEnded) return;
+      lastWriteAt = Date.now();
+      res.write(`${JSON.stringify(payload)}\n`);
+    };
+
+    const heartbeatTimer = setInterval(() => {
+      if (clientClosed || res.writableEnded) return;
+      if (Date.now() - lastWriteAt >= 1400) {
+        writeEvent({
+          type: 'heartbeat',
+          analyzed: latestAnalyzed,
+          total: latestTotal,
+          matches: latestMatches,
+        });
+      }
+    }, 1500);
+
+    try {
+      const filters = parseFundamentalFilters(req.body);
+      const omitDoneRows = Boolean(req.body?.omitDoneRows);
+      writeEvent({ type: 'heartbeat', analyzed: filters.startOffset ?? 0, total: 0, matches: 0 });
+      let initSent = false;
+
+      const chunkRes = await runFundamentalScreenerChunked(
+        filters,
+        (analyzed, total, matches, newRows, universeSource) => {
+          latestAnalyzed = analyzed;
+          latestTotal = total;
+          latestMatches = matches;
+          if (!initSent) {
+            initSent = true;
+            writeEvent({
+              type: 'init',
+              analyzed,
+              total,
+              universeSource: universeSource || 'fallback',
+            });
+          }
+          if (analyzed > 0 || newRows.length > 0) {
+            writeEvent({
+              type: 'progress',
+              analyzed,
+              total,
+              matches,
+              newRows,
+            });
+          }
+        },
+        abortController.signal
+      );
+
+      writeEvent({
+        type: 'done',
+        results: omitDoneRows ? [] : chunkRes.results,
+        count: chunkRes.results.length,
+        analyzed: chunkRes.analyzed,
+        total: chunkRes.total,
+        nextOffset: chunkRes.nextOffset,
+        hasMore: chunkRes.hasMore,
+        aborted: abortController.signal.aborted,
+      });
+    } catch (err: any) {
+      console.error('Error in /api/fundamental/screener/stream:', err);
+      writeEvent({ type: 'error', error: err.message || 'Internal server error' });
+    } finally {
+      clearInterval(heartbeatTimer);
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  function parseCombinedFilters(body: any): CombinedScreenerFilters {
+    const rawDays = body?.holdDays ?? body?.days;
+    const holdDays =
+      rawDays !== undefined && rawDays !== null && rawDays !== '' && isFinite(Number(rawDays))
+        ? resolveHoldingDuration(Number(rawDays)).holdDays
+        : 14;
+
+    const rawMax = body?.maxPrice;
+    const maxPrice =
+      rawMax === null || rawMax === undefined || rawMax === '' || !isFinite(Number(rawMax))
+        ? Infinity
+        : Number(rawMax);
+    const rawMin = body?.minPrice;
+    const minPrice =
+      rawMin === null || rawMin === undefined || rawMin === '' || isNaN(Number(rawMin))
+        ? 0
+        : Number(rawMin);
+
+    const rawOrderType = String(body?.orderTypeFilter || 'all').toLowerCase();
+    const orderTypeFilter =
+      rawOrderType === 'market' || rawOrderType === 'limit' ? rawOrderType : 'all';
+    const rawLimitPrice = body?.limitPrice;
+    const limitPrice =
+      orderTypeFilter === 'limit' &&
+      rawLimitPrice !== null &&
+      rawLimitPrice !== undefined &&
+      rawLimitPrice !== '' &&
+      isFinite(Number(rawLimitPrice)) &&
+      Number(rawLimitPrice) > 0
+        ? Number(rawLimitPrice)
+        : null;
+
+    const rawVolRatings = Array.isArray(body?.volatilityRatings) ? body.volatilityRatings : null;
+    const parsedVolRatings: number[] | undefined = rawVolRatings
+      ? Array.from(
+          new Set<number>(
+            rawVolRatings
+              .map((v: unknown) => Number(v))
+              .filter((n: number): n is number => Number.isFinite(n))
+              .map((n: number) => Math.max(1, Math.min(10, Math.round(n))))
+          )
+        ).sort((a, b) => a - b)
+      : undefined;
+
+    const qRaw = String(body?.qualityFilter || 'good').toLowerCase();
+    const qualityFilter = qRaw === 'bad' || qRaw === 'all' ? qRaw : 'good';
+
+    const mcRaw = String(body?.marketCap || 'ALL').toUpperCase();
+    const marketCap: MarketCapBucket =
+      mcRaw === 'MEGA' || mcRaw === 'LARGE' || mcRaw === 'MID' || mcRaw === 'SMALL'
+        ? mcRaw
+        : 'ALL';
+
+    const sortRaw = String(body?.sortBy || 'combined_desc');
+    const validSorts: CombinedSortBy[] = [
+      'combined_desc',
+      'fundamental_desc',
+      'technical_desc',
+      'growth_desc',
+      'valuation_desc',
+      'profitability_desc',
+    ];
+    const sortBy: CombinedSortBy = validSorts.includes(sortRaw as CombinedSortBy)
+      ? (sortRaw as CombinedSortBy)
+      : 'combined_desc';
+
+    const rawChunkMs = body?.chunkMs;
+    const chunkMs =
+      rawChunkMs !== undefined && rawChunkMs !== null && isFinite(Number(rawChunkMs)) && Number(rawChunkMs) > 0
+        ? Math.max(4000, Math.min(45000, Math.round(Number(rawChunkMs))))
+        : undefined;
+
+    const rawMaxScan = parseFundamentalNumber(body?.maxScan);
+    const maxScan = rawMaxScan !== null && rawMaxScan > 0 ? Math.round(rawMaxScan) : undefined;
+    const startOffset = body?.startOffset ? Math.max(0, Math.floor(Number(body.startOffset) || 0)) : undefined;
+
+    return {
+      holdDays,
+      priceFilterEnabled: Boolean(body?.priceFilterEnabled),
+      minPrice,
+      maxPrice,
+      sector: typeof body?.sector === 'string' && body.sector.trim() ? body.sector.trim() : 'ALL',
+      signalChoice:
+        body?.signalChoice === '1' ||
+        body?.signalChoice === '2' ||
+        body?.signalChoice === '3' ||
+        body?.signalChoice === '4' ||
+        body?.signalChoice === '5' ||
+        body?.signalChoice === '6' ||
+        body?.signalChoice === '7'
+          ? body.signalChoice
+          : '2',
+      orderTypeFilter,
+      limitPrice,
+      minAvgVolume: Number(body?.minAvgVolume ?? 0) || 0,
+      targetProfitPct: Math.max(0, Number(body?.targetProfitPct ?? 0) || 0),
+      volatilityRatings: parsedVolRatings && parsedVolRatings.length > 0 ? parsedVolRatings : undefined,
+      qualityFilter,
+      marketCap,
+      minFundamentalScore: parseFundamentalNumber(body?.minFundamentalScore),
+      maxFundamentalScore: parseFundamentalNumber(body?.maxFundamentalScore),
+      minRevenueGrowthPct: parseFundamentalNumber(body?.minRevenueGrowthPct),
+      maxPE: parseFundamentalNumber(body?.maxPE),
+      minROIC: parseFundamentalNumber(body?.minROIC),
+      maxDebtToEbitda: parseFundamentalNumber(body?.maxDebtToEbitda),
+      sortBy,
+      universeScope: body?.universeScope === 'benchmark' ? 'benchmark' : 'whole_market',
+      maxScan,
+      startOffset,
+      chunkMs,
+    };
+  }
+
+  async function handleCombinedAnalyzeRequest(
+    params: {
+      symbol: unknown;
+      days?: unknown;
+      asOf?: unknown;
+      asOfTimezone?: unknown;
+      refresh?: boolean;
+    },
+    res: express.Response
+  ) {
+    try {
+      const symbol = sanitizeFundamentalSymbol(params.symbol || 'AAPL');
+      if (!symbol) {
+        return res.status(400).json({ error: 'Invalid stock ticker symbol format' });
+      }
+      const parsedAsOf = parseAsOfInput(params.asOf, params.asOfTimezone);
+      if (parsedAsOf.error) {
+        return res.status(400).json({ error: parsedAsOf.error });
+      }
+
+      const holdDays =
+        params.days !== undefined && params.days !== null && params.days !== '' && isFinite(Number(params.days))
+          ? resolveHoldingDuration(Number(params.days)).holdDays
+          : 14;
+
+      const [technical, fundamental] = await Promise.all([
+        evaluateAssetCached(
+          symbol,
+          'stocks',
+          holdDays,
+          undefined,
+          undefined,
+          parsedAsOf.asOfMs,
+          parsedAsOf.asOfTimezone
+        ),
+        analyzeStockFundamentalsWithPeers(symbol, { forceRefresh: Boolean(params.refresh) }),
+      ]);
+
+      if (!technical) {
+        return res.status(404).json({ error: `Not enough market price data for ${symbol}` });
+      }
+      if (!fundamental) {
+        return res.status(404).json({ error: `No corporate financial statement data found for ${symbol}` });
+      }
+
+      const combined = synthesizeCombinedAnalysis(technical, fundamental, holdDays);
+      return res.json({ combined, aiConfigured: isGeminiConfigured() });
+    } catch (err: any) {
+      console.error('Error in /api/combined/analyze:', err);
+      return res.status(500).json({ error: err.message || 'Failed to run combined analysis' });
+    }
+  }
+
+  app.get('/api/combined/analyze', async (req, res) => {
+    return handleCombinedAnalyzeRequest(
+      {
+        symbol: req.query.symbol || 'AAPL',
+        days: req.query.days ?? req.query.holdDays,
+        asOf: req.query.asOf,
+        asOfTimezone: req.query.asOfTimezone,
+        refresh: req.query.refresh === '1' || req.query.refresh === 'true',
+      },
+      res
+    );
+  });
+
+  app.post('/api/combined/analyze', async (req, res) => {
+    return handleCombinedAnalyzeRequest(
+      {
+        symbol: req.body?.symbol || 'AAPL',
+        days: req.body?.days ?? req.body?.holdDays,
+        asOf: req.body?.asOf ?? req.body?.asOfMs,
+        asOfTimezone: req.body?.asOfTimezone,
+        refresh: Boolean(req.body?.refresh),
+      },
+      res
+    );
+  });
+
+  // API Route: Combined (Regular + Fundamental) Screener (Streaming NDJSON)
+  app.post('/api/combined/screener/stream', async (req, res) => {
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const abortController = new AbortController();
+    let clientClosed = false;
+
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        abortController.abort();
+      }
+    });
+
+    let lastWriteAt = Date.now();
+    let latestAnalyzed = 0;
+    let latestTotal = 0;
+    let latestMatches = 0;
+
+    const writeEvent = (payload: unknown) => {
+      if (clientClosed || res.writableEnded) return;
+      lastWriteAt = Date.now();
+      res.write(`${JSON.stringify(payload)}\n`);
+    };
+
+    const heartbeatTimer = setInterval(() => {
+      if (clientClosed || res.writableEnded) return;
+      if (Date.now() - lastWriteAt >= 1400) {
+        writeEvent({
+          type: 'heartbeat',
+          analyzed: latestAnalyzed,
+          total: latestTotal,
+          matches: latestMatches,
+        });
+      }
+    }, 1500);
+
+    try {
+      const filters = parseCombinedFilters(req.body);
+      const omitDoneRows = Boolean(req.body?.omitDoneRows);
+      writeEvent({ type: 'heartbeat', analyzed: filters.startOffset ?? 0, total: 0, matches: 0 });
+      let initSent = false;
+
+      const chunkRes = await runCombinedScreenerChunked(
+        filters,
+        (analyzed, total, matches, newRows, universeSource) => {
+          latestAnalyzed = analyzed;
+          latestTotal = total;
+          latestMatches = matches;
+          if (!initSent) {
+            initSent = true;
+            writeEvent({
+              type: 'init',
+              analyzed,
+              total,
+              universeSource: universeSource || 'fallback',
+            });
+          }
+          if (analyzed > 0 || newRows.length > 0) {
+            writeEvent({
+              type: 'progress',
+              analyzed,
+              total,
+              matches,
+              newRows,
+            });
+          }
+        },
+        abortController.signal
+      );
+
+      writeEvent({
+        type: 'done',
+        results: omitDoneRows ? [] : chunkRes.results,
+        count: chunkRes.results.length,
+        analyzed: chunkRes.analyzed,
+        total: chunkRes.total,
+        nextOffset: chunkRes.nextOffset,
+        hasMore: chunkRes.hasMore,
+        aborted: abortController.signal.aborted,
+      });
+    } catch (err: any) {
+      console.error('Error in /api/combined/screener/stream:', err);
+      writeEvent({ type: 'error', error: err.message || 'Internal server error' });
+    } finally {
+      clearInterval(heartbeatTimer);
+      if (!res.writableEnded) {
+        res.end();
+      }
     }
   });
 
