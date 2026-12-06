@@ -1157,9 +1157,9 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       </div>
                       {chartPats.length > 0 || activeCandles.length > 0 ? (
                         <div className="flex flex-wrap gap-1 pt-0.5">
-                          {chartPats.map((cp) => (
+                          {chartPats.map((cp, idx) => (
                             <span
-                              key={cp.name}
+                              key={`${cp.name}-${cp.bias}-${cp.status}-${idx}`}
                               className={`px-1.5 py-0.5 rounded border text-[9.5px] ${
                                 cp.status === 'BREAKOUT_CONFIRMED'
                                   ? cp.bias === 'BULLISH'
@@ -1180,9 +1180,9 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                                 : 'Forming'}
                             </span>
                           ))}
-                          {activeCandles.map((c) => (
+                          {activeCandles.map((c, idx) => (
                             <span
-                              key={c.name}
+                              key={`${c.name}-${idx}`}
                               className={`px-1.5 py-0.5 rounded border text-[9.5px] ${
                                 c.tone === 'bull'
                                   ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
@@ -1248,8 +1248,8 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       </span>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-2.5 gap-y-1 text-[9.5px] tabular-nums">
                         <div className="text-slate-300 truncate">
-                          <span className="text-slate-500">EMA 9/21/50/200:</span>{' '}
-                          {lastInd?.emaFast ? formatPrice(lastInd.emaFast) : '-'}
+                          <span className="text-slate-500">EMA 9 / 19 / 21 / 200:</span>{' '}
+                          {lastInd?.ema9 ? formatPrice(lastInd.ema9) : '-'} / {lastInd?.ema19 ? formatPrice(lastInd.ema19) : '-'} / {lastInd?.emaSlow ? formatPrice(lastInd.emaSlow) : '-'}
                         </div>
                         <div className="text-slate-300 truncate">
                           <span className="text-slate-500">SMA 20/50/200:</span>{' '}
@@ -1260,8 +1260,14 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                           {lastInd?.supertrendBull ? 'BULL' : 'BEAR'} ({formatPrice(lastInd?.supertrend)})
                         </div>
                         <div className="text-slate-300 truncate">
-                          <span className="text-slate-500">VWAP / TWAP:</span>{' '}
-                          {formatPrice(data.vwap)}
+                          <span className="text-slate-500">VWAP &amp; B/S Flow:</span>{' '}
+                          {formatPrice(data.vwap)}{' '}
+                          {data.buyVolPct !== undefined ? `(${data.buyVolPct.toFixed(0)}% Buy)` : ''}
+                        </div>
+                        <div className="text-slate-300 truncate">
+                          <span className="text-slate-500">Buyer / Seller VWAP:</span>{' '}
+                          {data.buyerVwap ? formatPrice(data.buyerVwap) : '-'} /{' '}
+                          {data.sellerVwap ? formatPrice(data.sellerVwap) : '-'}
                         </div>
                         <div className="text-slate-300 truncate">
                           <span className="text-slate-500">RSI / StochRSI:</span>{' '}
@@ -1329,7 +1335,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                         p: data.framework.entry,
                       },
                       {
-                        label: 'Trend · EMA21 + Donchian',
+                        label: 'Trend · VWAP + Supertrend + EMA 1/9',
                         p: data.framework.trend,
                       },
                       {
@@ -1337,7 +1343,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                         p: data.framework.supportResistance,
                       },
                       {
-                        label: 'Reversal · MACD + Vol + Brk + Candle',
+                        label: 'Reversal · RSI + EMA200 + MACD + POC',
                         p: data.framework.trendReversal,
                       },
                     ].map((row) => {
@@ -1354,6 +1360,61 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       );
                     })}
                   </div>
+
+                  {data.reversalDetails && (
+                    <div className="pt-1 border-t border-[#1a202e] flex flex-wrap items-center gap-1.5 text-[9px]">
+                      {data.reversalDetails.pocZoneState && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded border ${
+                            data.reversalDetails.pocZoneState === 'AT_POC_REVERSAL'
+                              ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                              : data.reversalDetails.pocZoneState === 'BELOW_POC_OVERSOLD'
+                              ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                              : data.reversalDetails.pocZoneState === 'ABOVE_POC_OVERBOUGHT'
+                              ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                              : 'bg-slate-800/70 border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          {data.reversalDetails.pocZoneState === 'AT_POC_REVERSAL'
+                            ? `At POC Reversal Zone (${formatPrice(data.reversalDetails.pocTarget)})`
+                            : data.reversalDetails.pocZoneState === 'BELOW_POC_OVERSOLD'
+                            ? `Below POC + Oversold RSI → TP POC (${formatPrice(data.reversalDetails.pocTarget)})`
+                            : data.reversalDetails.pocZoneState === 'ABOVE_POC_OVERBOUGHT'
+                            ? `Above POC + Overbought RSI → TP POC (${formatPrice(data.reversalDetails.pocTarget)})`
+                            : `Away from POC (${formatPrice(data.reversalDetails.pocTarget)}): Wait for RSI Extreme`}
+                        </span>
+                      )}
+                      {data.reversalDetails.ema200Cross !== 'NONE' && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded border ${
+                            data.reversalDetails.ema200Cross === 'BULLISH'
+                              ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                              : 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                          }`}
+                        >
+                          EMA 200 Cross: {data.reversalDetails.ema200Cross}
+                        </span>
+                      )}
+                      {data.reversalDetails.volumeExhaustion !== 'NONE' && (
+                        <span className="px-1.5 py-0.5 rounded border bg-amber-500/15 border-amber-500/35 text-amber-300">
+                          Low-Vol Trend Exhaustion ({data.reversalDetails.volumeExhaustion === 'BULLISH_REVERSAL' ? 'Bull Watch' : 'Bear Watch'})
+                        </span>
+                      )}
+                      {data.reversalDetails.momentumExhaustion !== 'NONE' && (
+                        <span className="px-1.5 py-0.5 rounded border bg-amber-500/15 border-amber-500/35 text-amber-300">
+                          Low-Momentum Exhaustion ({data.reversalDetails.momentumExhaustion === 'BULLISH_REVERSAL' ? 'Bull Watch' : 'Bear Watch'})
+                        </span>
+                      )}
+                      {data.reversalDetails.activeSignals.map((sigName, idx) => (
+                        <span
+                          key={`${sigName}-${idx}`}
+                          className="px-1.5 py-0.5 rounded bg-[#141925] border border-[#232b3d] text-slate-300"
+                        >
+                          {sigName}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 

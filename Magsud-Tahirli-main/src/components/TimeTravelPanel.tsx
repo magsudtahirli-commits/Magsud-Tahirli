@@ -18,13 +18,18 @@ const TIMEZONES: { value: MarketTimezone; label: string }[] = [
   { value: 'UTC', label: 'UTC' },
 ];
 
-const TIME_PRESETS = ['09:30', '10:00', '11:30', '12:00', '14:00', '15:30', '15:59'];
+const TIME_PRESETS = ['09:30:00', '10:00:00', '11:30:00', '12:00:00', '14:00:00', '15:30:00', '15:59:59'];
 const STEPS: { label: string; key: string }[] = [
   { label: '5m', key: '5m' },
   { label: '15m', key: '15m' },
   { label: '1h', key: '1h' },
   { label: '1d', key: '1d' },
 ];
+
+function ensureSeconds(t: string): string {
+  const trimmed = (t || '09:30:00').trim();
+  return /^\d{1,2}:\d{2}$/.test(trimmed) ? `${trimmed}:00` : trimmed;
+}
 
 export function useTimeTravel() {
   return useSyncExternalStore(timeTravelStore.subscribe, timeTravelStore.getSnapshot);
@@ -58,7 +63,7 @@ export function TimeTravelBanner() {
           <span>
             BACKTEST MODE — analyzing as of{' '}
             <strong className="text-amber-100">
-              {s.date} {s.time}
+              {s.date} {ensureSeconds(s.time)}
             </strong>{' '}
             ({s.timezone})
             {isFuture ? ' · Future timestamp selected' : ' · Zero look-ahead active'}
@@ -155,14 +160,15 @@ export default function TimeTravelPanel({
             />
           </label>
           <label className="space-y-1 block">
-            <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Time (24h)</span>
+            <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Time (24h · HH:MM:SS)</span>
             <input
               type="time"
+              step={1}
               aria-label="Backtest time"
               data-testid="time-travel-time"
-              value={s.time}
-              onChange={(e) => update({ time: e.target.value })}
-              className="w-full rounded bg-[#0b0e15] border border-[#232938] px-2.5 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-amber-500/60"
+              value={ensureSeconds(s.time)}
+              onChange={(e) => update({ time: ensureSeconds(e.target.value) })}
+              className="w-full rounded bg-[#0b0e15] border border-[#232938] px-2.5 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-amber-500/60 tabular-nums"
             />
           </label>
           <label className="space-y-1 block">
@@ -191,8 +197,8 @@ export default function TimeTravelPanel({
                 key={t}
                 type="button"
                 onClick={() => update({ time: t })}
-                className={`px-2 py-1 rounded text-[10.5px] border transition-colors cursor-pointer ${
-                  s.time === t
+                className={`px-2 py-1 rounded text-[10.5px] border transition-colors cursor-pointer tabular-nums ${
+                  ensureSeconds(s.time) === t
                     ? 'bg-amber-500 text-black font-bold border-amber-400'
                     : 'bg-[#0b0e15] border-[#232938] text-slate-300 hover:bg-[#192030]'
                 }`}

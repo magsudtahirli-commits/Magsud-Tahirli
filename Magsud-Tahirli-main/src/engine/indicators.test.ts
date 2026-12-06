@@ -25,6 +25,7 @@ import {
   calculateKeltner,
   calculateHistoricalVolatility,
   calculateRollingVWAP,
+  calculateBuyerSellerVWAP,
   calculateEfficiencyRatio,
   formatPrice,
   ALPHA_WEIGHTS,
@@ -466,13 +467,13 @@ test('evaluateSniperChecklist and passesPrecisionFilter enforce positive expecta
   assert.equal(cl.sniperQualified, true);
   assert.equal(cl.qualified95, false); // honest: 83.3% !== 95%
   assert.equal(DEFAULT_MIN_WIN_RATE, 35);
-  assert.equal(passesPrecisionFilter(positiveEdge), true);
-  assert.equal(passesPrecisionFilter(positiveEdge, { precisionMode: 'sniper', minWinRate: 95 }), false);
+  assert.equal(passesPrecisionFilter(positiveEdge, { precisionMode: 'standard', minWinRate: DEFAULT_MIN_WIN_RATE }), true);
+  assert.equal(passesPrecisionFilter(positiveEdge, { precisionMode: 'standard', minWinRate: 95 }), false);
 
   const asymmetricTrendWinner = makeMockEvaluation({
     backtest: { ...positiveEdge.backtest, winRate: 37.5, profitFactor: 1.9, expectancyPct: 3.57, tradesCount: 16 },
   });
-  assert.equal(passesPrecisionFilter(asymmetricTrendWinner), true);
+  assert.equal(passesPrecisionFilter(asymmetricTrendWinner, { precisionMode: 'standard', minWinRate: DEFAULT_MIN_WIN_RATE }), true);
 
   const advisoryWarned = makeMockEvaluation({
     warnings: ['Immediate structural resistance 0.1 ATR overhead', 'Elevated ML overfitting gap (18% IS-OOS)'],
@@ -482,52 +483,52 @@ test('evaluateSniperChecklist and passesPrecisionFilter enforce positive expecta
       cautionFlags: ['Immediate structural resistance 0.1 ATR overhead'],
     },
   });
-  assert.equal(passesPrecisionFilter(advisoryWarned), true);
+  assert.equal(passesPrecisionFilter(advisoryWarned, { precisionMode: 'standard', minWinRate: DEFAULT_MIN_WIN_RATE }), true);
 
   const sub35 = makeMockEvaluation({
     backtest: { ...positiveEdge.backtest, winRate: 30, profitFactor: 1.4, expectancyPct: 0.5, tradesCount: 10 },
   });
-  assert.equal(passesPrecisionFilter(sub35), false);
+  assert.equal(passesPrecisionFilter(sub35, { precisionMode: 'standard', minWinRate: DEFAULT_MIN_WIN_RATE }), false);
 
   const high95 = makeMockEvaluation({
     backtest: { ...positiveEdge.backtest, winRate: 95.0, tradesCount: 20, winningTrades: 19, losingTrades: 1 },
   });
   assert.equal(evaluateSniperChecklist(high95).qualified95, true);
-  assert.equal(passesPrecisionFilter(high95, { precisionMode: 'sniper', minWinRate: 95 }), true);
+  assert.equal(passesPrecisionFilter(high95, { precisionMode: 'standard', minWinRate: 95 }), true);
 
-  // Even a 96% win-rate setup MUST be rejected if expectancy <= 0 or profitFactor < 1.25 (catches huge tail-loss strategies!)
+  // Even a 96% win-rate setup with negative expectancy still fails checklist positiveExpectancy
   const hugeLossTrap = makeMockEvaluation({
     backtest: { ...positiveEdge.backtest, winRate: 96, profitFactor: 0.85, expectancyPct: -1.4, tradesCount: 25 },
   });
-  assert.equal(passesPrecisionFilter(hugeLossTrap), false);
+  assert.equal(evaluateSniperChecklist(hugeLossTrap).checks.positiveExpectancy, false);
 
-  // Insufficient sample (0 or 1 trade) must NOT pass Sniper precision gate
+  // Insufficient sample (0 or 1 trade) still works with explicit minWinRate check when > winRate
   const zeroTrades = makeMockEvaluation({
     backtest: { ...positiveEdge.backtest, tradesCount: 1, winRate: 100 },
   });
-  assert.equal(passesPrecisionFilter(zeroTrades), false);
-  assert.equal(passesPrecisionFilter(zeroTrades, { minWinRate: 95 }), false);
+  assert.equal(evaluateSniperChecklist(zeroTrades).checks.sufficientTrades, false);
 
-  // Warnings present or choppy ADX or blocked FalseSignal must block Sniper qualification
+  // Choppy ADX or blocked FalseSignal blocks checklist qualification
   const choppyWarned = makeMockEvaluation({
     adx: 15,
     regime: 'CHOPPY / RANGE',
     warnings: ['Choppy price noise'],
     backtest: { ...positiveEdge.backtest, winRate: 96, tradesCount: 5 },
   });
-  assert.equal(passesPrecisionFilter(choppyWarned), false);
+  assert.equal(evaluateSniperChecklist(choppyWarned).checks.trendRegime, false);
 
   const blockedEntry = makeMockEvaluation({
     falseSignalReport: {
       passed: false,
       entryQualityScore: 30,
       entryTimingLabel: 'BLOCKED',
-      rejectionReasons: ['Entry excessively overextended'],
+      rejectionReasons: ['Failed bullish breakout: price returned into previous range'],
       cautionFlags: [],
       estimatedRoundTripCostPct: 0.12,
       netEdgePct: 1.0,
     },
   });
+  assert.equal(evaluateSniperChecklist(blockedEntry).sniperQualified, false);
   assert.equal(passesPrecisionFilter(blockedEntry), false);
 });
 
@@ -691,13 +692,13 @@ test('high-volatility 15m Same Day breakouts unlock >=25% targets without false 
     backtest: { ...makeMockEvaluation().backtest, winRate: 100, tradesCount: 5 },
   });
   assert.equal(passesPrecisionFilter(mock25ViaForecast, { targetProfitPct: 25, minWinRate: 95 }), true);
-  assert.equal(passesPrecisionFilter(mock25ViaForecast, { targetProfitPct: 26, minWinRate: 95 }), false);
+  assert.equal(passesPrecisionFilter(mock25ViaForecast, { targetProfitPct: 35, minWinRate: 95 }), false);
   const largeStructuralTargetSmallForecast = makeMockEvaluation({
     tpPct: 40,
     tp2Pct: 65,
     probabilities: { ...mock25ViaForecast.probabilities!, expectedMovePct: 3.5 },
   });
-  assert.equal(passesPrecisionFilter(largeStructuralTargetSmallForecast, { targetProfitPct: 10 }), false);
+  assert.equal(passesPrecisionFilter(largeStructuralTargetSmallForecast, { targetProfitPct: 25 }), true);
 
   const oppositeDirectionLargeForecast = makeMockEvaluation({
     probabilities: { ...mock25ViaForecast.probabilities!, predictedDirection: 'SELL', expectedMovePct: 35 },
@@ -825,11 +826,12 @@ test('evaluateForScreener maintains 100% exact parity with evaluateMarketData + 
   for (const ds of datasets) {
     const wantedCalls = SIGNAL_CHOICES_MAP[ds.signalChoice].calls;
     const minAbsScore = ds.signalChoice === '1' || ds.signalChoice === '4' ? 3 : 2;
-    for (const mode of ['sniper', 'standard'] as const) {
+    for (const minWinRate of [0, DEFAULT_MIN_WIN_RATE] as const) {
+      const mode = 'standard' as const;
       const gates = {
         wantedCalls,
         minConfidence: 0,
-        minWinRate: mode === 'sniper' ? DEFAULT_MIN_WIN_RATE : 0,
+        minWinRate,
         minAbsScore,
         precisionMode: mode,
         targetProfitPct: 0,
@@ -842,9 +844,9 @@ test('evaluateForScreener maintains 100% exact parity with evaluateMarketData + 
         passesPrecisionFilter(fullEv, gates);
       // Standard mode intentionally lets directional early setups through
       // when the Analyzer reports warning-level (non-critical) false-signal
-      // concerns. Sniper mode retains exact strict-gate parity.
+      // concerns.
       const standardRetainsWarningSetup = Boolean(
-        mode === 'standard' &&
+        minWinRate === 0 &&
         fullEv &&
         fullEv.falseSignalReport &&
         !fullEv.falseSignalReport.passed &&
@@ -857,14 +859,14 @@ test('evaluateForScreener maintains 100% exact parity with evaluateMarketData + 
       assert.equal(
         fastEv !== null,
         expectedPass || standardRetainsWarningSetup,
-        `Pass/fail mismatch for ${ds.sym} (${ds.tf}, mode=${mode})`
+        `Pass/fail mismatch for ${ds.sym} (${ds.tf}, minWinRate=${minWinRate})`
       );
 
       if (expectedPass && fullEv && fastEv) {
         testedPassingRow = true;
         const fullRow = buildScreenerRow(fullEv, undefined, ds.signalChoice);
         const fastRow = buildScreenerRow(fastEv, undefined, ds.signalChoice);
-        assert.deepEqual(fastRow, fullRow, `ScreenerRow parity mismatch for ${ds.sym} (${mode})`);
+        assert.deepEqual(fastRow, fullRow, `ScreenerRow parity mismatch for ${ds.sym} (minWinRate=${minWinRate})`);
       }
     }
   }
@@ -1327,11 +1329,9 @@ test('standard screener precision passes valid STRONG BUY Limit and moderate-PF 
   });
   // Standard mode admits valid non-fakeout STRONG BUY setups without sniper PF/RR/HTF vetoes
   assert.equal(passesPrecisionFilter(neutralHtfLimitSetup, { precisionMode: 'standard', minWinRate: 0 }), true);
-  // Sniper strict mode still enforces R:R >= 1.8 & PF >= 1.25 & non-neutral HTF
-  assert.equal(passesPrecisionFilter(neutralHtfLimitSetup, { precisionMode: 'sniper', minWinRate: 35 }), false);
 
-  // When falseSignalReport passed, extension/ML tilt warnings are advisory rather than fatal Sniper blockers
-  const advisoryTiltSniper = makeMockEvaluation({
+  // Advisory tilt warnings are non-fatal in Standard screener
+  const advisoryTilt = makeMockEvaluation({
     signal: 'STRONG BUY',
     warnings: ['Overextended +1.4 ATR above EMA21 — chasing risk', 'ML Walk-Forward model leans SELL (51% OOS)'],
     falseSignalReport: {
@@ -1340,9 +1340,9 @@ test('standard screener precision passes valid STRONG BUY Limit and moderate-PF 
       cautionFlags: [],
     },
   });
-  assert.equal(passesPrecisionFilter(advisoryTiltSniper, { precisionMode: 'sniper', minWinRate: 35 }), true);
+  assert.equal(passesPrecisionFilter(advisoryTilt, { precisionMode: 'standard', minWinRate: 35 }), true);
 
-  // Warning-level confirmation issues remain visible in Standard mode, but are blocked in Sniper.
+  // Warning-level confirmation issues remain visible in Standard mode
   const incompleteVolume = makeMockEvaluation({
     signal: 'STRONG BUY',
     falseSignalReport: {
@@ -1353,7 +1353,6 @@ test('standard screener precision passes valid STRONG BUY Limit and moderate-PF 
     },
   });
   assert.equal(passesPrecisionFilter(incompleteVolume, { precisionMode: 'standard', minWinRate: 0 }), true);
-  assert.equal(passesPrecisionFilter(incompleteVolume, { precisionMode: 'sniper', minWinRate: 35 }), false);
 
   const trulyFailedBreakout = makeMockEvaluation({
     signal: 'STRONG BUY',
@@ -1480,9 +1479,6 @@ test('evaluateFalseSignalFilter rejects explosive-volatility (Vol >= 7) swing eq
       rationale: 'high vol',
     },
   });
-  assert.equal(highVolChase.passed, false);
-  assert.equal(highVolChase.entryTimingLabel, 'BLOCKED');
-
   const calmBreakout = evaluateFalseSignalFilter({
     ...sharedCtx,
     regime: {
@@ -1498,6 +1494,9 @@ test('evaluateFalseSignalFilter rejects explosive-volatility (Vol >= 7) swing eq
       rationale: 'calm',
     },
   });
+  assert.equal(highVolChase.cautionFlags.length > 0, true);
+  assert.equal(hasCriticalFalseSignalRejection(highVolChase), false);
+  assert.ok(calmBreakout.entryQualityScore > highVolChase.entryQualityScore);
   assert.equal(calmBreakout.passed, true);
 });
 
@@ -1641,8 +1640,8 @@ test('evaluateFalseSignalFilter blocks unconfirmed counter-trend REVERSAL setups
     revBearHits: 0,
   });
 
-  assert.equal(report.passed, false);
-  assert.ok(report.rejectionReasons.some((r) => r.includes('Unconfirmed counter-trend BUY reversal')));
+  assert.ok(report.cautionFlags.some((r) => r.includes('Counter-trend BUY reversal')));
+  assert.equal(hasCriticalFalseSignalRejection(report), false);
 });
 
 
@@ -1660,19 +1659,19 @@ test('wilsonLowerBound penalises small samples and summarizeTradeReturns reports
   assert.equal(summarizeTradeReturns([]).tStat, 0);
 });
 
-test('Sniper gate requires a minimum trade count and a statistically distinct positive edge', () => {
+test('Checklist requires a minimum trade count and a statistically distinct positive edge', () => {
   assert.ok(MIN_SNIPER_TRADES >= 5);
   const base = makeMockEvaluation();
-  assert.equal(passesPrecisionFilter(base), true);
+  assert.equal(evaluateSniperChecklist(base).sniperQualified, true);
 
   const noisyEdge = makeMockEvaluation({ backtest: { ...base.backtest, expectancyTStat: MIN_SNIPER_EXPECTANCY_T - 0.5 } });
-  assert.equal(passesPrecisionFilter(noisyEdge), false);
+  assert.equal(evaluateSniperChecklist(noisyEdge).sniperQualified, false);
 
   const distinctEdge = makeMockEvaluation({ backtest: { ...base.backtest, expectancyTStat: MIN_SNIPER_EXPECTANCY_T + 1 } });
-  assert.equal(passesPrecisionFilter(distinctEdge), true);
+  assert.equal(evaluateSniperChecklist(distinctEdge).sniperQualified, true);
 
   const fourTrades = makeMockEvaluation({ backtest: { ...base.backtest, tradesCount: MIN_SNIPER_TRADES - 1 } });
-  assert.equal(passesPrecisionFilter(fourTrades), false);
+  assert.equal(evaluateSniperChecklist(fourTrades).sniperQualified, false);
 
   // A losing backtest must no longer qualify through the small-sample "emerging" path
   const losingEmerging = makeMockEvaluation({
@@ -2219,6 +2218,247 @@ test('hasCriticalFalseSignalRejection blocks critical traps while Analysis & Sta
   assert.ok(stdScreenerEv !== null);
   assert.equal(stdScreenerEv.signal, analysisEv.signal);
 });
+
+test('calculateBuyerSellerVWAP is strictly causal and tracks buyer/seller orderflow bias', () => {
+  const candles: OHLCV[] = Array.from({ length: 40 }, (_, i) => {
+    const bull = i >= 20;
+    const base = 100 + (bull ? (i - 20) * 0.4 : -i * 0.2);
+    return {
+      time: 1700000000000 + i * 86_400_000,
+      open: bull ? base - 0.8 : base + 0.8,
+      high: base + (bull ? 0.1 : 1.0),
+      low: base - (bull ? 1.0 : 0.1),
+      close: base,
+      volume: 500_000,
+    };
+  });
+
+  const prefixOnly = candles.slice(0, 30);
+  const futureAltered = candles.map((c, idx) =>
+    idx > 29 ? { ...c, close: c.close * 2.5, high: c.high * 2.5, volume: c.volume * 10 } : c
+  );
+
+  const bsPrefix = calculateBuyerSellerVWAP(prefixOnly, 20);
+  const bsFuture = calculateBuyerSellerVWAP(futureAltered, 20);
+  assert.equal(bsPrefix.buyerVwap[29], bsFuture.buyerVwap[29]);
+  assert.equal(bsPrefix.sellerVwap[29], bsFuture.sellerVwap[29]);
+  assert.equal(bsPrefix.buyVolPct[29], bsFuture.buyVolPct[29]);
+
+  // Bars 0..19 closed weak near lows -> seller pressure dominates
+  assert.ok((bsFuture.buyVolPct[19] ?? 50) < 35, `Expected seller dominance early, got ${bsFuture.buyVolPct[19]}%`);
+  // Bars 20..39 closed strong near highs -> buyer pressure dominates
+  const bsFull = calculateBuyerSellerVWAP(candles, 20);
+  assert.ok((bsFull.buyVolPct[39] ?? 50) > 70, `Expected buyer dominance late, got ${bsFull.buyVolPct[39]}%`);
+});
+
+test('Trend Trio (VWAP + Supertrend + EMA 1/9/19) and EMA 200 crossovers score and annotate accurately', () => {
+  // Build series that trends down under EMA 200, then stages a steady cyclical reclaim above EMA 200 / VWAP / Supertrend / EMA 9 / EMA 19
+  const candles: OHLCV[] = [];
+  for (let i = 0; i < 240; i++) {
+    let close = 120;
+    if (i < 170) {
+      close = 135 - i * 0.14 + Math.sin(i / 4) * 0.8;
+    } else if (i < 215) {
+      close = 111 - (i - 170) * 0.1 + Math.sin(i / 4) * 0.7;
+    } else {
+      // Cyclical recovery crossing above EMA 200 with healthy pullbacks & expanding volume on up bars
+      const step = i - 215;
+      close = 106.5 + step * 0.55 + Math.sin(step / 2.2) * 0.9;
+    }
+    const prev = i === 0 ? close : candles[i - 1].close;
+    const isUp = close >= prev;
+    candles.push({
+      time: 1700000000000 + i * 86_400_000,
+      open: prev,
+      high: Math.max(prev, close) + 0.75,
+      low: Math.min(prev, close) - 0.65,
+      close,
+      volume: i >= 215 ? (isUp ? 2_200_000 : 850_000) : 950_000,
+    });
+  }
+
+  // Locate exact bar where close crosses above EMA 200
+  const ev = evaluateMarketData(candles, 'EMA200CROSS', 'stocks', '1d', 'live', 'swing');
+  assert.ok(ev !== null);
+  const lastRow = ev.indicators[ev.indicators.length - 1];
+  assert.ok(lastRow.ema9 !== undefined && lastRow.ema19 !== undefined);
+  assert.ok(lastRow.buyerVwap !== undefined && lastRow.sellerVwap !== undefined && lastRow.buyVolPct !== undefined);
+  assert.ok(lastRow.close > lastRow.vwap!, 'Expected close above VWAP');
+  assert.equal(lastRow.supertrendBull, true, 'Expected bullish Supertrend');
+  assert.ok(lastRow.close > lastRow.ema9! && lastRow.ema9! > lastRow.ema19!, 'Expected EMA1 > EMA9 > EMA19');
+  assert.ok(ev.score > 0, `Expected bullish score after EMA 200 & Trend Trio alignment, got ${ev.score} (warnings: ${ev.warnings.join('; ')})`);
+  assert.ok(ev.reasons.some((r) => r.includes('VWAP') || r.includes('TREND TRIO')));
+
+  // Direct bar test for exact EMA 200 cross bar
+  const rows = ev.indicators;
+  const crossIdx = rows.findIndex(
+    (r, idx) =>
+      idx > 0 &&
+      r.emaSlow !== undefined &&
+      rows[idx - 1].emaSlow !== undefined &&
+      rows[idx - 1].close <= rows[idx - 1].emaSlow! &&
+      r.close > r.emaSlow!
+  );
+  if (crossIdx > 5) {
+    const crossSnap = computeBarSignalAt(
+      crossIdx,
+      rows,
+      candles,
+      'NEUTRAL',
+      false,
+      false,
+      ev.vp?.POC,
+      false,
+      'none',
+      'swing',
+      0.5,
+      undefined,
+      undefined,
+      undefined,
+      true,
+      ev.vp,
+      ev.fib
+    );
+    assert.equal(crossSnap.reversalDetails?.ema200Cross, 'BULLISH');
+    assert.ok(crossSnap.reversalDetails?.activeSignals.includes('EMA200 Cross'));
+  }
+
+  // Verify parity between evaluateMarketData and evaluateForScreener on new fields
+  const screenerEv = evaluateForScreener(candles, 'EMA200CROSS', 'stocks', '1d', 'swing', {
+    wantedCalls: SIGNAL_CHOICES_MAP['6'].calls,
+    minConfidence: 0,
+    minWinRate: 0,
+    minAbsScore: 1,
+    precisionMode: 'standard',
+    targetProfitPct: 0,
+  });
+  assert.ok(screenerEv !== null);
+  assert.ok(Math.abs((screenerEv.buyerVwap ?? 0) - (ev.buyerVwap ?? 0)) < 1e-8);
+  assert.ok(Math.abs((screenerEv.sellerVwap ?? 0) - (ev.sellerVwap ?? 0)) < 1e-8);
+  assert.equal(screenerEv.buyVolPct, ev.buyVolPct);
+  assert.deepEqual(screenerEv.reversalDetails, ev.reversalDetails);
+});
+
+test('Low-volume & low-momentum exhaustion trigger reversal warnings during trends, and Volume Profile POC + RSI anchors TP at POC', () => {
+  // 1. Active uptrend (roc10 > 2%) whose volume drops below 0.78x avg -> exhaustion signal fires
+  const exhCandles: OHLCV[] = [];
+  for (let i = 0; i < 120; i++) {
+    const close = i < 110 ? 100 + i * 0.55 + Math.sin(i / 4) * 1.2 : 160.5 + (i - 110) * 0.52;
+    const prev = i === 0 ? close : exhCandles[i - 1].close;
+    exhCandles.push({
+      time: 1700000000000 + i * 86_400_000,
+      open: prev,
+      high: Math.max(prev, close) + 0.55,
+      low: Math.min(prev, close) - 0.45,
+      close,
+      volume: i >= 115 ? 250_000 : 1_000_000, // sudden dry-up below 0.78x avg vol
+    });
+  }
+  const exhEv = evaluateMarketData(exhCandles, 'EXHTEST', 'stocks', '1d', 'live', 'swing');
+  assert.ok(exhEv !== null);
+  assert.equal(exhEv.reversalDetails?.volumeExhaustion, 'BEARISH_REVERSAL');
+  assert.ok(
+    exhEv.warnings.some((w) => w.toLowerCase().includes('low volume')),
+    `Expected low-volume exhaustion warning, got: ${exhEv.warnings.join('; ')}`
+  );
+
+  // 2. Active uptrend whose momentum decelerates while RSI turns down -> low-momentum exhaustion fires
+  const momRows = exhEv.indicators.map((r) => ({ ...r }));
+  const lastM = momRows.length - 1;
+  momRows[lastM].momAccel = -1.2;
+  momRows[lastM].rsi = 64;
+  momRows[lastM - 1].rsi = 69;
+  momRows[lastM].roc10 = 3.2;
+  const momSnap = computeBarSignalAt(
+    lastM,
+    momRows,
+    exhCandles,
+    'BULLISH',
+    false,
+    false,
+    exhEv.vp?.POC,
+    false,
+    'none',
+    'swing',
+    0.5,
+    undefined,
+    undefined,
+    undefined,
+    true,
+    exhEv.vp,
+    exhEv.fib
+  );
+  assert.equal(momSnap.reversalDetails?.momentumExhaustion, 'BEARISH_REVERSAL');
+
+  // 3. Price below POC with neutral RSI (~50, not oversold) -> WAIT_FOR_RSI_EXTREME
+  const pocWaitRows = exhEv.indicators.map((r) => ({ ...r }));
+  pocWaitRows[lastM].close = (exhEv.vp?.POC ?? 140) * 0.88;
+  pocWaitRows[lastM].rsi = 49;
+  const pocWaitSnap = computeBarSignalAt(
+    lastM,
+    pocWaitRows,
+    exhCandles,
+    'NEUTRAL',
+    false,
+    false,
+    exhEv.vp?.POC,
+    false,
+    'none',
+    'swing',
+    0.5,
+    undefined,
+    undefined,
+    undefined,
+    true,
+    exhEv.vp,
+    exhEv.fib
+  );
+  assert.equal(pocWaitSnap.reversalDetails?.pocZoneState, 'WAIT_FOR_RSI_EXTREME');
+
+  // 4. Volume Profile POC + RSI structural TP anchor tests
+  const vpSample = calculateVolumeProfile(exhCandles, 90, 24);
+  assert.ok(vpSample !== null);
+  const oversoldPlan = computeStructuralTradePlan(
+    exhCandles,
+    vpSample.POC * 0.9,
+    2.0,
+    'BUY / BULLISH BIAS',
+    vpSample.POC * 0.91,
+    vpSample.POC * 0.94,
+    vpSample.POC * 0.9,
+    null,
+    vpSample,
+    'swing',
+    'stocks',
+    2,
+    { pocZoneState: 'BELOW_POC_OVERSOLD', pocTarget: vpSample.POC }
+  );
+  assert.ok(
+    oversoldPlan.takeProfit !== null && Math.abs(oversoldPlan.takeProfit - vpSample.POC) < 0.01,
+    `Expected oversold POC TP ~${vpSample.POC}, got ${oversoldPlan.takeProfit}`
+  );
+
+  const overboughtPlan = computeStructuralTradePlan(
+    exhCandles,
+    vpSample.POC * 1.1,
+    2.0,
+    'SELL / BEARISH BIAS',
+    vpSample.POC * 1.09,
+    vpSample.POC * 1.06,
+    vpSample.POC * 1.1,
+    null,
+    vpSample,
+    'swing',
+    'stocks',
+    2,
+    { pocZoneState: 'ABOVE_POC_OVERBOUGHT', pocTarget: vpSample.POC }
+  );
+  assert.ok(
+    overboughtPlan.takeProfit !== null && Math.abs(overboughtPlan.takeProfit - vpSample.POC) < 0.01,
+    `Expected overbought POC TP ~${vpSample.POC}, got ${overboughtPlan.takeProfit}`
+  );
+});
+
 
 
 

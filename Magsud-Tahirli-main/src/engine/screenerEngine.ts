@@ -5,6 +5,7 @@ import {
   EvaluationResult,
   SignalType,
   ForwardOutcomeReport,
+  Timeframe,
 } from '../types/market';
 import {
   getUniverseCandidates,
@@ -14,7 +15,6 @@ import {
 import { getMarketCandlesStrict, peekMarketCandlesCache } from './dataFetcher';
 import { evaluateForScreener } from './indicators';
 import {
-  DEFAULT_MIN_WIN_RATE,
   evaluateSniperChecklist,
   passesPrecisionFilter,
   SniperChecklistOptions,
@@ -68,6 +68,66 @@ export interface ScreenerProgressMeta {
   universeSource: string;
 }
 
+export function resolveForecastHorizonBars(
+  timeframe: Timeframe,
+  holdDays: number,
+  market: MarketType,
+  nowMs: number = Date.now()
+): number {
+  const safeHold = Number.isFinite(holdDays) ? Math.max(0, Math.round(holdDays)) : 14;
+  if (safeHold > 90) return 0;
+
+  if (timeframe === '15m') {
+    if (safeHold === 0) {
+      if (market === 'stocks') {
+        const nyParts = new Intl.DateTimeFormat('en-US', {
+          timeZone: 'America/New_York',
+          weekday: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).formatToParts(new Date(nowMs));
+        const map: Record<string, string> = {};
+        for (const p of nyParts) {
+          if (p.type !== 'literal') map[p.type] = p.value;
+        }
+        const day = map.weekday || '';
+        const hour = Number(map.hour === '24' ? '0' : map.hour);
+        const minute = Number(map.minute);
+        const isWeekday = day !== 'Sat' && day !== 'Sun';
+        const mins = hour * 60 + minute;
+        if (isWeekday && mins >= 9 * 60 + 30 && mins < 16 * 60) {
+          return Math.max(1, Math.ceil((16 * 60 - mins) / 15));
+        }
+        return 26;
+      }
+      return 96;
+    }
+    const tradingDays = market === 'crypto' ? safeHold : safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
+    const bpd = market === 'stocks' ? 26 : 96;
+    return tradingDays * bpd;
+  }
+
+  if (timeframe === '1h') {
+    const tradingDays = market === 'crypto' ? safeHold : safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
+    const bpd = market === 'stocks' ? 7 : market === 'forex' ? 23 : 24;
+    return tradingDays * bpd;
+  }
+
+  if (timeframe === '4h') {
+    const tradingDays = market === 'crypto' ? safeHold : safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
+    const bpd = market === 'stocks' ? 2 : 6;
+    return tradingDays * bpd;
+  }
+
+  if (timeframe === '1d') {
+    const tradingDays = market === 'crypto' ? safeHold : safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
+    return tradingDays;
+  }
+
+  return 0;
+}
+
 export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: string): number {
   const isNeutral = signalChoice === '5';
   const isBull = ev.score > 0;
@@ -119,6 +179,15 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
         : 0
       : 0;
   const entryQualBonus = ev.falseSignalReport ? (ev.falseSignalReport.entryQualityScore - 70) * 0.25 : 0;
+  const calibratedEdgeBonus = ev.probabilities
+    ? (ev.probabilities.expectedMovePct ?? 0) * 1.15 +
+      ((ev.probabilities.probabilityOfTargetPct ?? 50) - 50) * 0.28 -
+      (ev.probabilities.predictionMaePct ?? 0) * 1.25
+    : 0;
+  const slRiskPenalty =
+    ev.slPct !== null && Number.isFinite(ev.slPct) && ev.slPct > 6
+      ? Math.min(18, (ev.slPct - 6) * 1.5)
+      : 0;
   const frameworkBonus = ev.framework
     ? (isBull
         ? ev.framework.bullAlignedCount
@@ -126,7 +195,7 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
         ? ev.framework.bearAlignedCount
         : 0) * 4
     : 0;
-  const penalty = ev.warnings.length * 2.5;
+  const penalty = ev.warnings.length * 2.5 + slRiskPenalty;
   return Number(
     (
       dirScore +
@@ -138,6 +207,7 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
       alphaQualityAdj +
       liquidityAdj +
       entryQualBonus +
+      calibratedEdgeBonus +
       frameworkBonus -
       penalty
     ).toFixed(2)
@@ -281,8 +351,7 @@ export async function runMarketScreener(
     limitPrice = null,
     minAvgVolume = 0,
     minConfidence = 0,
-    precisionMode = 'standard',
-    minWinRate = precisionMode === 'sniper' ? DEFAULT_MIN_WIN_RATE : 0,
+    minWinRate = 0,
     targetProfitPct = 0,
     maxRiskPct = 0,
     volatilityRatings,
@@ -347,11 +416,7 @@ export async function runMarketScreener(
   const choiceConfig = SIGNAL_CHOICES_MAP[signalChoice] || SIGNAL_CHOICES_MAP['2'];
   const wantedCalls = choiceConfig.calls;
   const minAbsScore =
-    signalChoice === '1' || signalChoice === '4' || signalChoice === '7'
-      ? 3
-      : precisionMode === 'sniper'
-      ? 2
-      : 1;
+    signalChoice === '1' || signalChoice === '4' || signalChoice === '7' ? 3 : 1;
   const minBars = timeframe === '1d' ? 100 : 50;
   const barsPerDay = timeframe === '1d' ? 1 : timeframe === '4h' ? 2 : timeframe === '1h' ? 6.5 : 26;
   const remainingCount = Math.max(0, total - initialOffset);
@@ -442,7 +507,7 @@ export async function runMarketScreener(
           minConfidence,
           minWinRate,
           minAbsScore,
-          precisionMode,
+          precisionMode: 'standard',
           targetProfitPct,
           maxRiskPct,
         },
@@ -463,7 +528,7 @@ export async function runMarketScreener(
           minConfidence,
           minWinRate,
           minAbsScore,
-          precisionMode,
+          precisionMode: 'standard',
           targetProfitPct,
           maxRiskPct,
         })

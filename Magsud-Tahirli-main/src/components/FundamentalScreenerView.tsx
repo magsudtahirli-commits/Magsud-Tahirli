@@ -1,0 +1,684 @@
+import React, { useRef, useState } from 'react';
+import {
+  FundamentalQualityFilter,
+  FundamentalScreenerRow,
+  FundamentalSortBy,
+  MarketCapFilter,
+} from '../types/fundamental';
+import { formatCompactCurrency } from '../engine/fundamentalEngine';
+import {
+  ArrowRight,
+  Award,
+  Building2,
+  Filter,
+  Play,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Square,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react';
+
+interface FundamentalScreenerViewProps {
+  onOpenFundamentalAnalyzer: (symbol: string) => void;
+  onOpenTechnicalAnalyzer?: (symbol: string) => void;
+  onUpdateTabTitle?: (title: string) => void;
+}
+
+const INDUSTRY_OPTIONS = [
+  'ALL',
+  'Technology',
+  'Software',
+  'Semiconductors',
+  'Healthcare',
+  'Financial',
+  'Consumer',
+  'Industrials',
+  'Energy',
+  'Utilities',
+  'Real Estate',
+  'Materials',
+  'Communication',
+];
+
+function classificationStyle(classification: FundamentalScreenerRow['classification']): string {
+  switch (classification) {
+    case 'Exceptional':
+      return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+    case 'Excellent':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+    case 'Good':
+      return 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30';
+    case 'Average':
+      return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+    case 'Weak':
+      return 'bg-orange-500/15 text-orange-300 border-orange-500/30';
+    case 'Very weak':
+    default:
+      return 'bg-rose-500/20 text-rose-300 border-rose-500/40';
+  }
+}
+
+function pillarTextClass(score: number): string {
+  if (score >= 70) return 'text-emerald-400';
+  if (score >= 52) return 'text-amber-300';
+  return 'text-rose-400';
+}
+
+export const FundamentalScreenerView: React.FC<FundamentalScreenerViewProps> = ({
+  onOpenFundamentalAnalyzer,
+  onOpenTechnicalAnalyzer,
+  onUpdateTabTitle,
+}) => {
+  const [qualityFilter, setQualityFilter] = useState<FundamentalQualityFilter>('good');
+  const [marketCap, setMarketCap] = useState<MarketCapFilter>('all');
+  const [industry, setIndustry] = useState('ALL');
+  const [country, setCountry] = useState('ALL');
+  const [minScore, setMinScore] = useState('');
+  const [maxScore, setMaxScore] = useState('');
+  const [minRevenueGrowth, setMinRevenueGrowth] = useState('');
+  const [minEpsGrowth, setMinEpsGrowth] = useState('');
+  const [maxPe, setMaxPe] = useState('');
+  const [maxForwardPe, setMaxForwardPe] = useState('');
+  const [maxPeg, setMaxPeg] = useState('');
+  const [minRoic, setMinRoic] = useState('');
+  const [maxDebtToEbitda, setMaxDebtToEbitda] = useState('');
+  const [customTickers, setCustomTickers] = useState('');
+  const [sortBy, setSortBy] = useState<FundamentalSortBy>('highest_score');
+
+  const [scanning, setScanning] = useState(false);
+  const [progress, setProgress] = useState({ analyzed: 0, total: 0, matches: 0 });
+  const [rows, setRows] = useState<FundamentalScreenerRow[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
+
+  const handleQualitySwitch = (q: FundamentalQualityFilter) => {
+    setQualityFilter(q);
+    if (q === 'bad') setSortBy('lowest_score');
+    else if (q === 'good' && sortBy === 'lowest_score') setSortBy('highest_score');
+  };
+
+  const handleStop = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setScanning(false);
+  };
+
+  const handleScan = async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setScanning(true);
+    setError(null);
+    setRows([]);
+    setProgress({ analyzed: 0, total: 0, matches: 0 });
+    onUpdateTabTitle?.(
+      `Fund. Screener · ${qualityFilter === 'good' ? 'Good' : qualityFilter === 'bad' ? 'Bad' : 'All'}`
+    );
+
+    const payload = {
+      qualityFilter,
+      marketCap,
+      industry,
+      country,
+      minScore: minScore.trim() === '' ? 0 : Number(minScore),
+      maxScore: maxScore.trim() === '' ? 100 : Number(maxScore),
+      minRevenueGrowthPct: minRevenueGrowth.trim() === '' ? null : Number(minRevenueGrowth),
+      minEpsGrowthPct: minEpsGrowth.trim() === '' ? null : Number(minEpsGrowth),
+      maxPe: maxPe.trim() === '' ? null : Number(maxPe),
+      maxForwardPe: maxForwardPe.trim() === '' ? null : Number(maxForwardPe),
+      maxPeg: maxPeg.trim() === '' ? null : Number(maxPeg),
+      minRoicPct: minRoic.trim() === '' ? null : Number(minRoic),
+      maxDebtToEbitda: maxDebtToEbitda.trim() === '' ? null : Number(maxDebtToEbitda),
+      tickers: customTickers.trim(),
+      sortBy,
+      maxAnalyze: 36,
+    };
+
+    try {
+      const res = await fetch('/api/fundamental/screener/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      if (!res.ok || !res.body) {
+        const fallback = await fetch('/api/fundamental/screener', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        if (!fallback.ok) {
+          throw new Error(`Screener HTTP ${fallback.status}`);
+        }
+        const json = await fallback.json();
+        setRows(Array.isArray(json?.rows) ? json.rows : []);
+        setProgress({
+          analyzed: json?.analyzed ?? 0,
+          total: json?.total ?? 0,
+          matches: Array.isArray(json?.rows) ? json.rows.length : 0,
+        });
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const streamedRows: FundamentalScreenerRow[] = [];
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const ev = JSON.parse(trimmed);
+            if (ev.type === 'progress') {
+              setProgress({
+                analyzed: ev.analyzed ?? 0,
+                total: ev.total ?? 0,
+                matches: ev.matches ?? streamedRows.length,
+              });
+              if (ev.newRow) {
+                streamedRows.push(ev.newRow as FundamentalScreenerRow);
+                setRows([...streamedRows]);
+              }
+            } else if (ev.type === 'done') {
+              setRows(Array.isArray(ev.rows) ? ev.rows : streamedRows);
+              setProgress({
+                analyzed: ev.analyzed ?? 0,
+                total: ev.total ?? 0,
+                matches: Array.isArray(ev.rows) ? ev.rows.length : streamedRows.length,
+              });
+            } else if (ev.type === 'error') {
+              setError(ev.error || 'Fundamental screener error');
+            }
+          } catch {
+            // ignore partial JSON frames
+          }
+        }
+      }
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        setError(err?.message || 'Failed to execute fundamental screener');
+      }
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const visibleRows = rows.filter((r) => {
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.trim().toLowerCase();
+    return (
+      r.ticker.toLowerCase().includes(q) ||
+      r.company.toLowerCase().includes(q) ||
+      (r.industry || '').toLowerCase().includes(q)
+    );
+  });
+
+  const progressPct =
+    progress.total > 0 ? Math.min(100, Math.round((progress.analyzed / progress.total) * 100)) : 0;
+
+  return (
+    <div className="space-y-4">
+      {/* Control Card */}
+      <div className="bg-[#0e1118] border border-[#1f2533] rounded-xl p-3.5 sm:p-4 space-y-3.5 shadow-lg">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-xs sm:text-sm font-bold text-white font-mono flex items-center gap-1.5">
+              <Building2 className="w-4 h-4 text-emerald-400" />
+              <span>MODE A · FUNDAMENTAL SCREENER</span>
+            </h2>
+            <p className="text-[10.5px] text-slate-400 font-mono mt-0.5">
+              Screen real corporate statements &amp; financial ratios across Profitability, Growth, Health, Valuation &amp; Ownership.
+            </p>
+          </div>
+
+          {/* Quality Filter Pill Switch */}
+          <div className="inline-flex rounded-lg bg-[#080a0f] border border-[#22293a] p-0.5 font-mono text-[10.5px]">
+            <button
+              type="button"
+              onClick={() => handleQualitySwitch('good')}
+              className={`px-2.5 py-1 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                qualityFilter === 'good'
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <TrendingUp className="w-3 h-3" />
+              <span>Good Stocks</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQualitySwitch('bad')}
+              className={`px-2.5 py-1 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                qualityFilter === 'bad'
+                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <TrendingDown className="w-3 h-3" />
+              <span>Bad Stocks</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQualitySwitch('all')}
+              className={`px-2.5 py-1 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                qualityFilter === 'all'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Award className="w-3 h-3" />
+              <span>All Stocks</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Quality Preset Description */}
+        <div
+          className={`px-3 py-2 rounded-lg border text-[10.5px] font-mono ${
+            qualityFilter === 'good'
+              ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
+              : qualityFilter === 'bad'
+              ? 'bg-rose-500/10 border-rose-500/25 text-rose-200'
+              : 'bg-cyan-500/10 border-cyan-500/25 text-cyan-200'
+          }`}
+        >
+          {qualityFilter === 'good'
+            ? 'Good Stocks Filter: High profitability & ROIC, positive free cash flow, consistent growth, manageable debt, low share dilution & fair valuation.'
+            : qualityFilter === 'bad'
+            ? 'Bad Stocks Filter: Weak profitability/ROIC, declining revenue or earnings, heavy debt, negative free cash flow, heavy dilution, or stretched valuation.'
+            : 'All Stocks Filter: Ranks every screened company across all quality tiers (0–100) matching your quantitative thresholds.'}
+        </div>
+
+        {/* Filter Grid */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2 text-[11px] font-mono">
+          <label className="space-y-1">
+            <span className="text-[9.5px] text-slate-400 uppercase block">Market Cap</span>
+            <select
+              value={marketCap}
+              onChange={(e) => setMarketCap(e.target.value as MarketCapFilter)}
+              className="w-full bg-[#090c12] border border-[#252d3f] rounded px-2 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+            >
+              <option value="all">All Caps</option>
+              <option value="mega">Mega (&ge; $200B)</option>
+              <option value="large">Large ($10B–$200B)</option>
+              <option value="mid">Mid ($2B–$10B)</option>
+              <option value="small">Small ($300M–$2B)</option>
+              <option value="micro">Micro (&lt; $300M)</option>
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[9.5px] text-slate-400 uppercase block">Industry / Sector</span>
+            <select
+              value={industry}
+              onChange={(e) => setIndustry(e.target.value)}
+              className="w-full bg-[#090c12] border border-[#252d3f] rounded px-2 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+            >
+              {INDUSTRY_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[9.5px] text-slate-400 uppercase block">Country</span>
+            <input
+              type="text"
+              value={country}
+              onChange={(e) => setCountry(e.target.value)}
+              placeholder="ALL or United States"
+              className="w-full bg-[#090c12] border border-[#252d3f] rounded px-2 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+            />
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[9.5px] text-slate-400 uppercase block">Min Score (0-100)</span>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={minScore}
+              onChange={(e) => setMinScore(e.target.value)}
+              placeholder="e.g. 70"
+              className="w-full bg-[#090c12] border border-[#252d3f] rounded px-2 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+            />
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[9.5px] text-slate-400 uppercase block">Max Score (0-100)</span>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={maxScore}
+              onChange={(e) => setMaxScore(e.target.value)}
+              placeholder="e.g. 100"
+              className="w-full bg-[#090c12] border border-[#252d3f] rounded px-2 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+            />
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[9.5px] text-slate-400 uppercase block">Sort Results By</span>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as FundamentalSortBy)}
+              className="w-full bg-[#090c12] border border-[#252d3f] rounded px-2 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+            >
+              <option value="highest_score">Highest Score</option>
+              <option value="lowest_score">Lowest Score</option>
+              <option value="highest_growth">Highest Growth</option>
+              <option value="best_valuation">Best Valuation</option>
+              <option value="best_profitability">Best Profitability</option>
+              <option value="lowest_risk">Lowest Financial Risk</option>
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[9.5px] text-slate-400 uppercase block">Min Rev Growth %</span>
+            <input
+              type="number"
+              step="0.5"
+              value={minRevenueGrowth}
+              onChange={(e) => setMinRevenueGrowth(e.target.value)}
+              placeholder="Any"
+              className="w-full bg-[#090c12] border border-[#252d3f] rounded px-2 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+            />
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[9.5px] text-slate-400 uppercase block">Min EPS Growth %</span>
+            <input
+              type="number"
+              step="0.5"
+              value={minEpsGrowth}
+              onChange={(e) => setMinEpsGrowth(e.target.value)}
+              placeholder="Any"
+              className="w-full bg-[#090c12] border border-[#252d3f] rounded px-2 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+            />
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[9.5px] text-slate-400 uppercase block">Max P/E</span>
+            <input
+              type="number"
+              step="1"
+              value={maxPe}
+              onChange={(e) => setMaxPe(e.target.value)}
+              placeholder="Any"
+              className="w-full bg-[#090c12] border border-[#252d3f] rounded px-2 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+            />
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[9.5px] text-slate-400 uppercase block">Max Fwd P/E</span>
+            <input
+              type="number"
+              step="1"
+              value={maxForwardPe}
+              onChange={(e) => setMaxForwardPe(e.target.value)}
+              placeholder="Any"
+              className="w-full bg-[#090c12] border border-[#252d3f] rounded px-2 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+            />
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[9.5px] text-slate-400 uppercase block">Max PEG</span>
+            <input
+              type="number"
+              step="0.1"
+              value={maxPeg}
+              onChange={(e) => setMaxPeg(e.target.value)}
+              placeholder="Any"
+              className="w-full bg-[#090c12] border border-[#252d3f] rounded px-2 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+            />
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[9.5px] text-slate-400 uppercase block">Min ROIC % / Max Debt</span>
+            <div className="grid grid-cols-2 gap-1">
+              <input
+                type="number"
+                step="1"
+                value={minRoic}
+                onChange={(e) => setMinRoic(e.target.value)}
+                placeholder="ROIC%"
+                title="Minimum ROIC %"
+                className="w-full bg-[#090c12] border border-[#252d3f] rounded px-1.5 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+              />
+              <input
+                type="number"
+                step="0.5"
+                value={maxDebtToEbitda}
+                onChange={(e) => setMaxDebtToEbitda(e.target.value)}
+                placeholder="D/EB"
+                title="Max Debt/EBITDA"
+                className="w-full bg-[#090c12] border border-[#252d3f] rounded px-1.5 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+          </label>
+        </div>
+
+        {/* Custom Tickers + Run Actions */}
+        <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center justify-between pt-1">
+          <div className="flex-1 flex items-center gap-2 bg-[#090c12] border border-[#252d3f] rounded px-2.5 py-1.5">
+            <Filter className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <input
+              type="text"
+              value={customTickers}
+              onChange={(e) => setCustomTickers(e.target.value)}
+              placeholder="Optional custom tickers (e.g. AAPL, MSFT, JPM, BA, PFE) — blank scans default US universe"
+              className="w-full bg-transparent text-[11px] font-mono text-slate-100 focus:outline-none"
+            />
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {scanning ? (
+              <button
+                type="button"
+                onClick={handleStop}
+                className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-[11px] font-mono font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Square className="w-3 h-3" />
+                <span>Stop Scan</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleScan}
+                className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-mono font-bold inline-flex items-center gap-1.5 shadow-md shadow-emerald-500/10 cursor-pointer"
+              >
+                <Play className="w-3 h-3" />
+                <span>Run Fundamental Screener</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Progress Bar */}
+        {(scanning || progress.total > 0) && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+              <span>
+                {scanning ? (
+                  <span className="inline-flex items-center gap-1.5 text-cyan-300">
+                    <RefreshCw className="w-3 h-3 animate-spin" />
+                    Scanning live financial statements... {progress.analyzed}/{progress.total || '?'}
+                  </span>
+                ) : (
+                  <span>
+                    Completed {progress.analyzed}/{progress.total} companies · {rows.length} matches
+                  </span>
+                )}
+              </span>
+              <span className="tabular-nums text-emerald-400 font-bold">{progress.matches} matched</span>
+            </div>
+            <div className="w-full h-1.5 bg-[#080a0f] rounded-full overflow-hidden border border-[#1d2433]">
+              <div
+                className="h-full bg-gradient-to-r from-emerald-500 to-cyan-400 transition-all duration-300"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-200 text-[11px] font-mono flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Results Table */}
+      <div className="bg-[#0e1118] border border-[#1f2533] rounded-xl overflow-hidden shadow-lg">
+        <div className="px-3.5 py-2.5 border-b border-[#1f2533] flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[#111520]">
+          <div className="text-[11px] font-mono text-slate-300">
+            <strong className="text-white">{visibleRows.length}</strong> ranked companies
+            <span className="text-slate-500"> · Click any row to open full Fundamental Analyzer report</span>
+          </div>
+          <div className="flex items-center gap-1.5 bg-[#090c12] border border-[#232b3d] rounded px-2 py-1">
+            <Search className="w-3 h-3 text-slate-500" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter table ticker/company..."
+              className="bg-transparent text-[10.5px] font-mono text-slate-200 focus:outline-none w-44"
+            />
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse font-mono text-[11px]">
+            <thead>
+              <tr className="bg-[#090c12] border-b border-[#1d2332] text-[9.5px] uppercase text-slate-400 tracking-wider">
+                <th className="py-2 px-3">Ticker</th>
+                <th className="py-2 px-3">Company</th>
+                <th className="py-2 px-3 text-right">Price</th>
+                <th className="py-2 px-3 text-center">Score</th>
+                <th className="py-2 px-3">Classification</th>
+                <th className="py-2 px-3 text-center">Val</th>
+                <th className="py-2 px-3 text-center">Prof</th>
+                <th className="py-2 px-3 text-center">Growth</th>
+                <th className="py-2 px-3 text-center">Health</th>
+                <th className="py-2 px-3 text-center">Mgmt</th>
+                <th className="py-2 px-3">Main Ranking Reasons</th>
+                <th className="py-2 px-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#181e2c]">
+              {visibleRows.length === 0 ? (
+                <tr>
+                  <td colSpan={12} className="py-10 text-center text-slate-500 text-xs">
+                    {scanning
+                      ? 'Evaluating real income statements, balance sheets, and cash flows...'
+                      : 'Click "Run Fundamental Screener" to scan companies and rank by 0–100 financial quality.'}
+                  </td>
+                </tr>
+              ) : (
+                visibleRows.map((row) => (
+                  <tr
+                    key={row.ticker}
+                    onClick={() => onOpenFundamentalAnalyzer(row.ticker)}
+                    className="hover:bg-[#151a26] transition-colors cursor-pointer"
+                  >
+                    <td className="py-2 px-3 font-bold text-cyan-300 whitespace-nowrap">
+                      {row.ticker}
+                    </td>
+                    <td className="py-2 px-3 max-w-[190px]">
+                      <div className="text-slate-100 truncate font-medium">{row.company}</div>
+                      <div className="text-[9.5px] text-slate-500 truncate">
+                        {row.industryBucketLabel} · {formatCompactCurrency(row.marketCap)}
+                      </div>
+                    </td>
+                    <td className="py-2 px-3 text-right tabular-nums text-slate-200 whitespace-nowrap">
+                      {row.price !== null ? `$${row.price.toFixed(2)}` : 'N/A'}
+                    </td>
+                    <td className="py-2 px-3 text-center">
+                      <span
+                        className={`inline-block min-w-[38px] px-1.5 py-0.5 rounded font-bold tabular-nums ${
+                          row.overallScore >= 80
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : row.overallScore >= 65
+                            ? 'bg-cyan-500/20 text-cyan-300'
+                            : row.overallScore >= 45
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-rose-500/20 text-rose-300'
+                        }`}
+                      >
+                        {row.overallScore}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 whitespace-nowrap">
+                      <span
+                        className={`inline-flex px-2 py-0.5 rounded border text-[9.5px] font-bold ${classificationStyle(
+                          row.classification
+                        )}`}
+                      >
+                        {row.classification}
+                      </span>
+                    </td>
+                    <td className={`py-2 px-3 text-center tabular-nums font-bold ${pillarTextClass(row.valuationScore)}`}>
+                      {row.valuationScore}
+                    </td>
+                    <td className={`py-2 px-3 text-center tabular-nums font-bold ${pillarTextClass(row.profitabilityScore)}`}>
+                      {row.profitabilityScore}
+                    </td>
+                    <td className={`py-2 px-3 text-center tabular-nums font-bold ${pillarTextClass(row.growthScore)}`}>
+                      {row.growthScore}
+                    </td>
+                    <td className={`py-2 px-3 text-center tabular-nums font-bold ${pillarTextClass(row.healthScore)}`}>
+                      {row.healthScore}
+                    </td>
+                    <td className={`py-2 px-3 text-center tabular-nums font-bold ${pillarTextClass(row.managementScore)}`}>
+                      {row.managementScore}
+                    </td>
+                    <td className="py-2 px-3 text-[10px] text-slate-300 max-w-[260px]">
+                      <div className="line-clamp-2">{row.rankingReasons.join(' · ')}</div>
+                    </td>
+                    <td className="py-2 px-3 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onOpenFundamentalAnalyzer(row.ticker)}
+                          className="px-2 py-1 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 rounded text-[9.5px] text-emerald-300 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>Fund.</span>
+                          <ArrowRight className="w-2.5 h-2.5" />
+                        </button>
+                        {onOpenTechnicalAnalyzer && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenTechnicalAnalyzer(row.ticker)}
+                            className="px-2 py-1 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 rounded text-[9.5px] text-cyan-300 cursor-pointer"
+                            title="Open in Technical Analyzer"
+                          >
+                            Tech
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};

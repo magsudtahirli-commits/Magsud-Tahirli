@@ -3,12 +3,15 @@ import {
   ExecutionOrderType,
   FalseSignalReport,
   FibLevels,
+  MarketStructureAnalysis,
   MarketType,
   OHLCV,
   OrderExecutionRecommendation,
+  OrderExecutionZoneStrategy,
   ScreenerOrderTypeFilter,
   SetupType,
   SignalType,
+  StructureZone,
   TradeStyle,
   VolumeProfileResult,
 } from '../types/market';
@@ -34,6 +37,15 @@ export interface ComputeOrderExecutionInput {
   stopLoss: number | null;
   emaFast?: number;
   vwap?: number;
+  rsi?: number;
+  marketStructure?: Pick<
+    MarketStructureAnalysis,
+    'demandZones' | 'supplyZones' | 'inDemandZone' | 'inSupplyZone'
+  >;
+  demandZones?: StructureZone[];
+  supplyZones?: StructureZone[];
+  inDemandZone?: boolean;
+  inSupplyZone?: boolean;
   entryTimingLabel?: FalseSignalReport['entryTimingLabel'];
   entryConfluence?: boolean;
   relVol?: number;
@@ -55,9 +67,23 @@ function getSignalActionLabel(signal: SignalType): {
   return { action: 'WAIT', signalWord: 'WAIT' };
 }
 
+function findContainingZone(zones: StructureZone[], price: number, pad: number): StructureZone | null {
+  for (let i = zones.length - 1; i >= 0; i--) {
+    const z = zones[i];
+    if (price >= z.low - pad && price <= z.high + pad) {
+      return z;
+    }
+  }
+  return null;
+}
+
 /**
- * Determines whether a setup calls for immediate MARKET ORDER execution
- * or a disciplined pullback/bounce LIMIT ORDER at a specific structural entry price.
+ * Determines order execution (MARKET / LIMIT / WAIT) using:
+ * 1) RSI + Volume Profile POC + Demand/Supply Zone reversal rules when zone/RSI context is supplied:
+ *    - Inside Demand/Supply Zone -> trend reversal (BUY in Demand, SELL in Supply; TP toward POC).
+ *    - Outside zone (above or below) -> check RSI: Oversold (<=30) => BUY reversal TP @ POC,
+ *      Overbought (>=70) => SELL reversal TP @ POC, otherwise WAIT.
+ * 2) Structural Fib / EMA / VWAP / VP fallback for legacy callers without zone/RSI context.
  */
 export function computeOrderExecution(input: ComputeOrderExecutionInput): OrderExecutionRecommendation {
   const {
@@ -71,6 +97,12 @@ export function computeOrderExecution(input: ComputeOrderExecutionInput): OrderE
     stopLoss,
     emaFast,
     vwap,
+    rsi,
+    marketStructure,
+    demandZones,
+    supplyZones,
+    inDemandZone,
+    inSupplyZone,
     entryTimingLabel,
     entryConfluence = false,
     relVol = 1,
@@ -78,11 +110,380 @@ export function computeOrderExecution(input: ComputeOrderExecutionInput): OrderE
     volatilityRating,
     fib,
     vp,
+    lastCandle,
   } = input;
 
+  if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(atr) || atr <= 0) {
+    return {
+      orderType: 'WAIT',
+      action: 'WAIT',
+      executionPrice: null,
+      distancePct: null,
+      limitRiskReward: null,
+      pocTakeProfit: null,
+      label: 'NO ORDER',
+      instruction: 'WAIT · NO ORDER',
+      reason: 'Insufficient price or volatility data — stand aside.',
+    };
+  }
+
+  const dZones = demandZones ?? marketStructure?.demandZones ?? [];
+  const sZones = supplyZones ?? marketStructure?.supplyZones ?? [];
+  const hasZoneContext =
+    marketStructure !== undefined ||
+    demandZones !== undefined ||
+    supplyZones !== undefined ||
+    inDemandZone !== undefined ||
+    inSupplyZone !== undefined;
+  const hasRsi = typeof rsi === 'number' && Number.isFinite(rsi);
+  const pocPrice = vp && Number.isFinite(vp.POC) && vp.POC > 0 ? Number(vp.POC.toFixed(4)) : null;
+
+  // Evaluate RSI + Volume Profile POC + Demand/Supply Zone strategy whenever RSI and Zone/VP context exist
+  if (hasRsi && (hasZoneContext || pocPrice !== null)) {
+    const zonePad = Math.max(price * 0.002, 0.25 * atr);
+    const activeDemand = findContainingZone(dZones, price, zonePad);
+    const activeSupply = findContainingZone(sZones, price, zonePad);
+    const isInDemand = Boolean(inDemandZone || marketStructure?.inDemandZone || activeDemand);
+    const isInSupply = Boolean(inSupplyZone || marketStructure?.inSupplyZone || activeSupply);
+
+    const pocBand = pocPrice !== null ? Math.max(0.25 * atr, pocPrice * 0.0025) : 0;
+    const isInPoc = pocPrice !== null && Math.abs(price - pocPrice) <= pocBand;
+    const hasOnlyVpZones = dZones.length === 0 && sZones.length === 0 && vp !== undefined && vp !== null;
+
+    const rsiOversold = rsi! <= 30;
+    const rsiOverbought = rsi! >= 70;
+    const rsiState: 'OVERSOLD' | 'OVERBOUGHT' | 'NEUTRAL' = rsiOversold
+      ? 'OVERSOLD'
+      : rsiOverbought
+      ? 'OVERBOUGHT'
+      : 'NEUTRAL';
+
+    const nearestDemand =
+      activeDemand ??
+      (dZones.length > 0
+        ? [...dZones].sort((a, b) => Math.abs(price - a.mid) - Math.abs(price - b.mid))[0]
+        : null);
+    const nearestSupply =
+      activeSupply ??
+      (sZones.length > 0
+        ? [...sZones].sort((a, b) => Math.abs(price - a.mid) - Math.abs(price - b.mid))[0]
+        : null);
+
+    // Determine whether price is below, above, or inside the active zone
+    let priceLocation: OrderExecutionZoneStrategy['priceLocation'];
+    if (isInDemand && (!isInSupply || rsi! <= 50 || (pocPrice !== null && pocPrice > price))) {
+      priceLocation = 'IN_DEMAND';
+    } else if (isInSupply) {
+      priceLocation = 'IN_SUPPLY';
+    } else if (hasOnlyVpZones && isInPoc) {
+      priceLocation = 'IN_POC';
+    } else if (
+      (nearestDemand && price < nearestDemand.low - zonePad) ||
+      (vp && price < vp.VAL - zonePad) ||
+      (pocPrice !== null && !nearestSupply && price < pocPrice - pocBand)
+    ) {
+      priceLocation = 'BELOW_ZONE';
+    } else if (
+      (nearestSupply && price > nearestSupply.high + zonePad) ||
+      (vp && price > vp.VAH + zonePad) ||
+      (pocPrice !== null && !nearestDemand && price > pocPrice + pocBand)
+    ) {
+      priceLocation = 'ABOVE_ZONE';
+    } else if (pocPrice !== null) {
+      priceLocation = price < pocPrice ? 'BELOW_ZONE' : price > pocPrice ? 'ABOVE_ZONE' : 'IN_POC';
+    } else {
+      priceLocation = 'BETWEEN_ZONES';
+    }
+
+    const isSwing = tradeStyle === 'swing';
+    const minDiscount = Math.max(price * 0.0015, (isSwing ? 0.18 : 0.1) * atr);
+    const pocLabel = pocPrice !== null ? `$${formatExecPrice(pocPrice)}` : null;
+
+    // 1. Inside Demand Zone -> Bullish Reversal (BUY)
+    if (priceLocation === 'IN_DEMAND') {
+      const zone = activeDemand ?? nearestDemand;
+      const zLow = zone ? zone.low : entryZone ? Math.min(entryZone.low, entryZone.high) : price - 0.6 * atr;
+      const zHigh = zone ? zone.high : entryZone ? Math.max(entryZone.low, entryZone.high) : price + 0.3 * atr;
+      const zMid = zone ? zone.mid : (zLow + zHigh) / 2;
+      const pocTakeProfit = pocPrice !== null && pocPrice > price + 0.15 * atr ? pocPrice : null;
+
+      // Use LIMIT at Demand Zone mid if price sits near top edge of the zone; MARKET if deep in zone / turning up
+      const bullishTurn = lastCandle ? lastCandle.close >= lastCandle.open : true;
+      const useLimit = price > zMid + 0.25 * atr && (!bullishTurn || setupType === 'PULLBACK' || entryTimingLabel === 'EXTENDED / LATE');
+      const limitAnchor = Math.min(price - minDiscount, Math.max(zLow, zMid));
+      const orderType: ExecutionOrderType = useLimit && limitAnchor < price ? 'LIMIT' : 'MARKET';
+      const executionPrice =
+        orderType === 'MARKET' ? Number(price.toFixed(4)) : Number(limitAnchor.toFixed(4));
+      const distancePct =
+        orderType === 'MARKET' ? 0 : Number((((executionPrice - price) / price) * 100).toFixed(2));
+
+      const effTp = pocTakeProfit ?? takeProfit;
+      const effSl = stopLoss !== null && stopLoss < executionPrice ? stopLoss : Math.max(0.0001, zLow - 0.5 * atr);
+      let limitRiskReward: number | null = null;
+      if (effTp !== null && effTp > executionPrice && executionPrice > effSl) {
+        limitRiskReward = Number(((effTp - executionPrice) / (executionPrice - effSl)).toFixed(2));
+      }
+
+      const summary = `In Demand Zone ($${formatExecPrice(zLow)}–$${formatExecPrice(zHigh)}) → Bullish Reversal BUY${
+        pocTakeProfit ? ` · TP @ POC $${formatExecPrice(pocTakeProfit)}` : ''
+      }`;
+      return {
+        orderType,
+        action: 'BUY',
+        executionPrice,
+        distancePct,
+        limitRiskReward,
+        pocTakeProfit,
+        zoneStrategy: {
+          trigger: 'IN_DEMAND_ZONE',
+          priceLocation,
+          rsiState,
+          rsiValue: Number(rsi!.toFixed(1)),
+          pocPrice,
+          activeZoneLow: Number(zLow.toFixed(4)),
+          activeZoneHigh: Number(zHigh.toFixed(4)),
+          summary,
+        },
+        label: orderType === 'MARKET' ? 'MARKET ORDER' : 'LIMIT ORDER',
+        instruction:
+          orderType === 'MARKET'
+            ? `BUY MARKET @ $${formatExecPrice(executionPrice)}`
+            : `BUY LIMIT @ $${formatExecPrice(executionPrice)}`,
+        reason: `Price inside Demand Zone ($${formatExecPrice(zLow)}–$${formatExecPrice(zHigh)}) — bullish reversal setup (RSI ${rsi!.toFixed(
+          1
+        )})${pocTakeProfit ? `; TP at POC $${formatExecPrice(pocTakeProfit)}` : ''}.`,
+      };
+    }
+
+    // 2. Inside Supply Zone -> Bearish Reversal (SELL)
+    if (priceLocation === 'IN_SUPPLY') {
+      const zone = activeSupply ?? nearestSupply;
+      const zLow = zone ? zone.low : entryZone ? Math.min(entryZone.low, entryZone.high) : price - 0.3 * atr;
+      const zHigh = zone ? zone.high : entryZone ? Math.max(entryZone.low, entryZone.high) : price + 0.6 * atr;
+      const zMid = zone ? zone.mid : (zLow + zHigh) / 2;
+      const pocTakeProfit = pocPrice !== null && pocPrice < price - 0.15 * atr ? pocPrice : null;
+
+      const bearishTurn = lastCandle ? lastCandle.close <= lastCandle.open : true;
+      const useLimit = price < zMid - 0.25 * atr && (!bearishTurn || setupType === 'PULLBACK' || entryTimingLabel === 'EXTENDED / LATE');
+      const limitAnchor = Math.max(price + minDiscount, Math.min(zHigh, zMid));
+      const orderType: ExecutionOrderType = useLimit && limitAnchor > price ? 'LIMIT' : 'MARKET';
+      const executionPrice =
+        orderType === 'MARKET' ? Number(price.toFixed(4)) : Number(limitAnchor.toFixed(4));
+      const distancePct =
+        orderType === 'MARKET' ? 0 : Number((((executionPrice - price) / price) * 100).toFixed(2));
+
+      const effTp = pocTakeProfit ?? takeProfit;
+      const effSl = stopLoss !== null && stopLoss > executionPrice ? stopLoss : zHigh + 0.5 * atr;
+      let limitRiskReward: number | null = null;
+      if (effTp !== null && effTp < executionPrice && effSl > executionPrice) {
+        limitRiskReward = Number(((executionPrice - effTp) / (effSl - executionPrice)).toFixed(2));
+      }
+
+      const summary = `In Supply Zone ($${formatExecPrice(zLow)}–$${formatExecPrice(zHigh)}) → Bearish Reversal SELL${
+        pocTakeProfit ? ` · TP @ POC $${formatExecPrice(pocTakeProfit)}` : ''
+      }`;
+      return {
+        orderType,
+        action: 'SELL',
+        executionPrice,
+        distancePct,
+        limitRiskReward,
+        pocTakeProfit,
+        zoneStrategy: {
+          trigger: 'IN_SUPPLY_ZONE',
+          priceLocation,
+          rsiState,
+          rsiValue: Number(rsi!.toFixed(1)),
+          pocPrice,
+          activeZoneLow: Number(zLow.toFixed(4)),
+          activeZoneHigh: Number(zHigh.toFixed(4)),
+          summary,
+        },
+        label: orderType === 'MARKET' ? 'MARKET ORDER' : 'LIMIT ORDER',
+        instruction:
+          orderType === 'MARKET'
+            ? `SELL MARKET @ $${formatExecPrice(executionPrice)}`
+            : `SELL LIMIT @ $${formatExecPrice(executionPrice)}`,
+        reason: `Price inside Supply Zone ($${formatExecPrice(zLow)}–$${formatExecPrice(zHigh)}) — bearish reversal setup (RSI ${rsi!.toFixed(
+          1
+        )})${pocTakeProfit ? `; TP at POC $${formatExecPrice(pocTakeProfit)}` : ''}.`,
+      };
+    }
+
+    // 3. Outside Demand/Supply Zone -> Check RSI Oversold / Overbought
+    if (rsiOversold) {
+      // Oversold reversal -> BUY, TP at POC zone
+      const pocTakeProfit = pocPrice !== null && pocPrice > price ? pocPrice : takeProfit;
+      const stillFallingCandle = Boolean(lastCandle && lastCandle.close < lastCandle.open);
+      const valTarget =
+        vp && !vp.isTickEstimated && vp.VAL < price && vp.VAL >= price - 1.2 * atr ? vp.VAL : null;
+      const rawLimit = valTarget ?? Math.max(price * 0.5, price - Math.max(minDiscount, 0.25 * atr));
+      const orderType: ExecutionOrderType = stillFallingCandle ? 'LIMIT' : 'MARKET';
+      const executionPrice =
+        orderType === 'MARKET' ? Number(price.toFixed(4)) : Number(rawLimit.toFixed(4));
+      const distancePct =
+        orderType === 'MARKET' ? 0 : Number((((executionPrice - price) / price) * 100).toFixed(2));
+
+      const effSl = stopLoss !== null && stopLoss < executionPrice ? stopLoss : Math.max(0.0001, executionPrice - 1.4 * atr);
+      let limitRiskReward: number | null = null;
+      if (pocTakeProfit !== null && pocTakeProfit > executionPrice && executionPrice > effSl) {
+        limitRiskReward = Number(((pocTakeProfit - executionPrice) / (executionPrice - effSl)).toFixed(2));
+      }
+
+      const summary = `Outside Zone + RSI Oversold (${rsi!.toFixed(1)}) → Reversal BUY${
+        pocLabel ? ` · TP @ POC ${pocLabel}` : ''
+      }`;
+      return {
+        orderType,
+        action: 'BUY',
+        executionPrice,
+        distancePct,
+        limitRiskReward,
+        pocTakeProfit: pocTakeProfit ?? null,
+        zoneStrategy: {
+          trigger: 'BELOW_ZONE_RSI_OVERSOLD',
+          priceLocation,
+          rsiState: 'OVERSOLD',
+          rsiValue: Number(rsi!.toFixed(1)),
+          pocPrice,
+          activeZoneLow: nearestDemand ? Number(nearestDemand.low.toFixed(4)) : vp ? Number(vp.VAL.toFixed(4)) : null,
+          activeZoneHigh: nearestDemand ? Number(nearestDemand.high.toFixed(4)) : vp ? Number(vp.VAH.toFixed(4)) : null,
+          summary,
+        },
+        label: orderType === 'MARKET' ? 'MARKET ORDER' : 'LIMIT ORDER',
+        instruction:
+          orderType === 'MARKET'
+            ? `BUY MARKET @ $${formatExecPrice(executionPrice)}`
+            : `BUY LIMIT @ $${formatExecPrice(executionPrice)}`,
+        reason: `Price outside zone with Oversold RSI (${rsi!.toFixed(1)} ≤ 30) — expect bullish reversal${
+          pocTakeProfit ? ` with TP at POC ($${formatExecPrice(pocTakeProfit)})` : ''
+        }.`,
+      };
+    }
+
+    if (rsiOverbought) {
+      // Overbought reversal -> SELL, TP at POC zone
+      const pocTakeProfit = pocPrice !== null && pocPrice < price ? pocPrice : takeProfit;
+      const stillRisingCandle = Boolean(lastCandle && lastCandle.close > lastCandle.open);
+      const vahTarget =
+        vp && !vp.isTickEstimated && vp.VAH > price && vp.VAH <= price + 1.2 * atr ? vp.VAH : null;
+      const rawLimit = vahTarget ?? price + Math.max(minDiscount, 0.25 * atr);
+      const orderType: ExecutionOrderType = stillRisingCandle ? 'LIMIT' : 'MARKET';
+      const executionPrice =
+        orderType === 'MARKET' ? Number(price.toFixed(4)) : Number(rawLimit.toFixed(4));
+      const distancePct =
+        orderType === 'MARKET' ? 0 : Number((((executionPrice - price) / price) * 100).toFixed(2));
+
+      const effSl = stopLoss !== null && stopLoss > executionPrice ? stopLoss : executionPrice + 1.4 * atr;
+      let limitRiskReward: number | null = null;
+      if (pocTakeProfit !== null && pocTakeProfit < executionPrice && effSl > executionPrice) {
+        limitRiskReward = Number(((executionPrice - pocTakeProfit) / (effSl - executionPrice)).toFixed(2));
+      }
+
+      const summary = `Outside Zone + RSI Overbought (${rsi!.toFixed(1)}) → Reversal SELL${
+        pocLabel ? ` · TP @ POC ${pocLabel}` : ''
+      }`;
+      return {
+        orderType,
+        action: 'SELL',
+        executionPrice,
+        distancePct,
+        limitRiskReward,
+        pocTakeProfit: pocTakeProfit ?? null,
+        zoneStrategy: {
+          trigger: 'ABOVE_ZONE_RSI_OVERBOUGHT',
+          priceLocation,
+          rsiState: 'OVERBOUGHT',
+          rsiValue: Number(rsi!.toFixed(1)),
+          pocPrice,
+          activeZoneLow: nearestSupply ? Number(nearestSupply.low.toFixed(4)) : vp ? Number(vp.VAL.toFixed(4)) : null,
+          activeZoneHigh: nearestSupply ? Number(nearestSupply.high.toFixed(4)) : vp ? Number(vp.VAH.toFixed(4)) : null,
+          summary,
+        },
+        label: orderType === 'MARKET' ? 'MARKET ORDER' : 'LIMIT ORDER',
+        instruction:
+          orderType === 'MARKET'
+            ? `SELL MARKET @ $${formatExecPrice(executionPrice)}`
+            : `SELL LIMIT @ $${formatExecPrice(executionPrice)}`,
+        reason: `Price outside zone with Overbought RSI (${rsi!.toFixed(1)} ≥ 70) — expect bearish reversal${
+          pocTakeProfit ? ` with TP at POC ($${formatExecPrice(pocTakeProfit)})` : ''
+        }.`,
+      };
+    }
+
+    // 4. Special fallback when no D&S zones exist and price is right at POC with directional signal
+    if (priceLocation === 'IN_POC' && signal !== 'NEUTRAL / WAIT') {
+      const dir = getSignalActionLabel(signal);
+      if (dir.action !== 'WAIT') {
+        const execPrice = Number(price.toFixed(4));
+        const pocStrategy: OrderExecutionZoneStrategy = {
+          trigger: 'IN_POC_ZONE',
+          priceLocation: 'IN_POC',
+          rsiState: 'NEUTRAL',
+          rsiValue: Number(rsi!.toFixed(1)),
+          pocPrice,
+          activeZoneLow: vp ? Number(vp.VAL.toFixed(4)) : null,
+          activeZoneHigh: vp ? Number(vp.VAH.toFixed(4)) : null,
+          summary: `At POC Zone (${pocLabel ?? '-'}) → ${dir.action} Pivot Reversal`,
+        };
+        return {
+          orderType: 'MARKET',
+          action: dir.action,
+          executionPrice: execPrice,
+          distancePct: 0,
+          limitRiskReward: null,
+          pocTakeProfit: pocPrice,
+          zoneStrategy: pocStrategy,
+          label: 'MARKET ORDER',
+          instruction: `${dir.signalWord} MARKET @ $${formatExecPrice(execPrice)}`,
+          reason: `Price testing Volume Profile POC ($${formatExecPrice(pocPrice)}) with ${dir.action} confirmation.`,
+        };
+      }
+    }
+
+    // 5. Outside Zone & RSI is NOT Oversold/Overbought -> WAIT
+    const refZone =
+      priceLocation === 'BELOW_ZONE'
+        ? nearestDemand ?? (vp ? { low: vp.VAL, high: vp.VAH } : null)
+        : nearestSupply ?? nearestDemand ?? (vp ? { low: vp.VAL, high: vp.VAH } : null);
+    const waitLocText =
+      priceLocation === 'BELOW_ZONE'
+        ? 'below zone'
+        : priceLocation === 'ABOVE_ZONE'
+        ? 'above zone'
+        : 'outside Demand/Supply zone';
+
+    return {
+      orderType: 'WAIT',
+      action: 'WAIT',
+      executionPrice: null,
+      distancePct: null,
+      limitRiskReward: null,
+      pocTakeProfit: pocPrice,
+      zoneStrategy: {
+        trigger: 'OUTSIDE_ZONE_RSI_NEUTRAL',
+        priceLocation,
+        rsiState: 'NEUTRAL',
+        rsiValue: Number(rsi!.toFixed(1)),
+        pocPrice,
+        activeZoneLow: refZone ? Number(refZone.low.toFixed(4)) : null,
+        activeZoneHigh: refZone ? Number(refZone.high.toFixed(4)) : null,
+        summary: `Price ${waitLocText} & RSI neutral (${rsi!.toFixed(1)}) → WAIT`,
+      },
+      label: 'WAIT · NO ORDER',
+      instruction: 'WAIT · RSI NEUTRAL',
+      reason: `Price is ${waitLocText} and RSI (${rsi!.toFixed(
+        1
+      )}) is neither oversold (≤30) nor overbought (≥70) — wait for zone touch or RSI extreme${
+        pocLabel ? ` (POC: ${pocLabel})` : ''
+      }.`,
+    };
+  }
+
+  // Fallback structural execution for callers that do not pass RSI / Zone context
   const { action, signalWord } = getSignalActionLabel(signal);
 
-  if (action === 'WAIT' || !entryZone || !Number.isFinite(price) || price <= 0 || !Number.isFinite(atr) || atr <= 0) {
+  if (action === 'WAIT' || !entryZone) {
     return {
       orderType: 'WAIT',
       action: 'WAIT',
@@ -101,8 +502,6 @@ export function computeOrderExecution(input: ComputeOrderExecutionInput): OrderE
   const zoneHigh = Math.max(entryZone.low, entryZone.high);
   const zoneMid = (zoneLow + zoneHigh) / 2;
 
-  // Compute ideal structural limit anchor strictly better than current market price
-  // Incorporating Framework Entry levels: Fibonacci retracement (38.2/50/61.8%) + Volume Profile (POC/VAH/VAL)
   const minDiscount = Math.max(price * 0.0015, (isSwing ? 0.18 : 0.1) * atr);
   let rawLimitPrice: number;
   let limitAnchorLabel = '';
@@ -154,7 +553,6 @@ export function computeOrderExecution(input: ComputeOrderExecutionInput): OrderE
     }
   }
 
-  // Determine MARKET vs LIMIT order execution
   const inEntryZone = price >= zoneLow && price <= zoneHigh;
   const distToZoneMidAtr = Math.abs(price - zoneMid) / atr;
   const distFromAnchor = isLong
@@ -282,6 +680,8 @@ export function evaluateScreenerOrderMatch(
       stopLoss: ev.stopLoss,
       emaFast: ev.indicators?.[ev.indicators.length - 1]?.emaFast,
       vwap: ev.vwap,
+      rsi: ev.marketStructure ? ev.rsi : undefined,
+      marketStructure: ev.marketStructure,
       entryTimingLabel: ev.falseSignalReport?.entryTimingLabel,
       entryConfluence: ev.entryConfluence,
       relVol: ev.relVol,
@@ -301,7 +701,8 @@ export function evaluateScreenerOrderMatch(
   }
 
   if (orderTypeFilter === 'market') {
-    const matched = ev.signal === 'NEUTRAL / WAIT' ? true : exec.orderType === 'MARKET';
+    const matched =
+      ev.signal === 'NEUTRAL / WAIT' && exec.orderType === 'WAIT' ? true : exec.orderType === 'MARKET';
     return {
       matched,
       resolvedLimitPrice: exec.executionPrice,
@@ -311,17 +712,23 @@ export function evaluateScreenerOrderMatch(
   }
 
   // orderTypeFilter === 'limit'
-  if (ev.signal === 'NEUTRAL / WAIT') {
+  if (exec.action === 'WAIT' || exec.orderType === 'WAIT') {
     return {
       matched: false,
       resolvedLimitPrice: null,
-      resolvedInstruction: 'WAIT · NO ORDER',
+      resolvedInstruction: exec.instruction || 'WAIT · NO ORDER',
       resolvedDistancePct: null,
     };
   }
 
-  const isLong = ev.signal === 'STRONG BUY' || ev.signal === 'BUY / BULLISH BIAS';
-  const { signalWord } = getSignalActionLabel(ev.signal);
+  const isLong = exec.action === 'BUY';
+  const { signalWord } = getSignalActionLabel(
+    ev.signal !== 'NEUTRAL / WAIT'
+      ? ev.signal
+      : isLong
+      ? 'BUY / BULLISH BIAS'
+      : 'SELL / BEARISH BIAS'
+  );
   const hasSpecificPrice =
     typeof targetLimitPrice === 'number' && Number.isFinite(targetLimitPrice) && targetLimitPrice > 0;
 

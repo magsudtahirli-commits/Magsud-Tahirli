@@ -79,7 +79,19 @@ export const SpecsModal: React.FC<SpecsModalProps> = ({ isOpen, onClose }) => {
                 <strong className="text-cyan-400 shrink-0 ml-2">Causal Pivots</strong>
               </div>
               <div className="flex justify-between py-0.5 border-b border-[#1b202c]">
-                <span>Indicators: EMA 5..200, SMA 20..200, Supertrend, VWAP, RSI, StochRSI, MACD, ROC, ADX, ATR, BB, Keltner, TTM, OBV, Donchian, Fib, VP</span>
+                <span>Trend Engine: VWAP (Above=Bull / Below=Bear), Supertrend &amp; EMA 1/9/19/21/200</span>
+                <strong className="text-emerald-400 shrink-0 ml-2">Trend Trio</strong>
+              </div>
+              <div className="flex justify-between py-0.5 border-b border-[#1b202c]">
+                <span>Trend Reversal: RSI, EMA 200 Cross, MACD, Breakouts &amp; Patterns, Buyer/Seller VWAP</span>
+                <strong className="text-cyan-400 shrink-0 ml-2">Multi-Signal</strong>
+              </div>
+              <div className="flex justify-between py-0.5 border-b border-[#1b202c]">
+                <span>Exhaustion &amp; POC Rule: Low Vol / Momentum exhaustion + VP POC &amp; RSI Reversal Targets</span>
+                <strong className="text-amber-400 shrink-0 ml-2">POC + RSI</strong>
+              </div>
+              <div className="flex justify-between py-0.5 border-b border-[#1b202c]">
+                <span>Indicators: EMA 5..200, SMA 20..200, Supertrend, VWAP, B/S VWAP, RSI, StochRSI, MACD, ROC, ADX, ATR, BB, Keltner, TTM, OBV, Donchian, Fib, VP</span>
                 <strong className="text-emerald-400 shrink-0 ml-2">MTF (1m..1d)</strong>
               </div>
               <div className="flex justify-between py-0.5 border-b border-[#1b202c]">
