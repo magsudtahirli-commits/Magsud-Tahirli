@@ -540,13 +540,7 @@ export interface NotificationDeliveryReceipt {
 
 export interface WorkspaceTab {
   id: string;
-  kind:
-    | 'screener'
-    | 'analyzer'
-    | 'fundamental-screener'
-    | 'fundamental-analyzer'
-    | 'combined-screener'
-    | 'combined-analyzer';
+  kind: 'screener' | 'analyzer' | 'watchlist';
   title: string;
   symbol?: string;
   market?: MarketType;

@@ -239,9 +239,7 @@ export function passesPrecisionFilter(
   criteria: PrecisionFilterCriteria = {}
 ): boolean {
   const minConfidence = criteria.minConfidence ?? 0;
-  const minWinRate = criteria.minWinRate ?? DEFAULT_MIN_WIN_RATE;
-  const minAbsScore = criteria.minAbsScore ?? 3;
-  const precisionMode = criteria.precisionMode ?? 'sniper';
+  const minWinRate = criteria.minWinRate ?? 0;
   const targetProfitPct = criteria.targetProfitPct ?? 0;
   const maxRiskPct = criteria.maxRiskPct ?? 0;
 
@@ -250,15 +248,28 @@ export function passesPrecisionFilter(
   }
 
   if (targetProfitPct > 0) {
-    const signalDir = ev.score > 0 ? 'BUY' : ev.score < 0 ? 'SELL' : 'NO TRADE';
-    const predDir = ev.probabilities?.predictedDirection;
-    const dirMatches =
-      predDir !== undefined &&
-      predDir !== 'NO TRADE' &&
-      (signalDir === 'NO TRADE' || predDir === signalDir);
-    const mlProjectedPct = dirMatches ? (ev.probabilities?.expectedMovePct ?? 0) : 0;
-    if (mlProjectedPct < targetProfitPct) {
-      return false;
+    const probs = ev.probabilities;
+    if (probs) {
+      const ruleDir = ev.score > 0 ? 'BUY' : ev.score < 0 ? 'SELL' : 'NEUTRAL';
+      const bestTargetPct = Math.max(
+        ev.tpPct ?? 0,
+        ev.tp2Pct ?? 0,
+        probs.potentialMaxMovePct ?? 0,
+        probs.expectedMovePct ?? 0
+      );
+      if (
+        (ruleDir !== 'NEUTRAL' &&
+          probs.predictedDirection !== 'NO TRADE' &&
+          probs.predictedDirection !== ruleDir) ||
+        bestTargetPct < targetProfitPct
+      ) {
+        return false;
+      }
+    } else {
+      const bestTargetPct = Math.max(ev.tpPct ?? 0, ev.tp2Pct ?? 0);
+      if (bestTargetPct < targetProfitPct) {
+        return false;
+      }
     }
   }
 
@@ -282,12 +293,7 @@ export function passesPrecisionFilter(
     }
   }
 
-  if (precisionMode === 'sniper') {
-    const cl = evaluateSniperChecklist(ev, { minWinRate, minAbsScore });
-    if (!cl.sniperQualified) {
-      return false;
-    }
-  } else if (
+  if (
     ev.falseSignalReport &&
     ev.signal !== 'NEUTRAL / WAIT' &&
     hasCriticalFalseSignalRejection(ev.falseSignalReport)

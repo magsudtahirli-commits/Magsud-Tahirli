@@ -126,39 +126,20 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
         ? ev.framework.bearAlignedCount
         : 0) * 4
     : 0;
-  // Soft evidence adjustments only: these affect ordering, never eligibility.
-  // This keeps the screener broad while putting better-supported setups first.
-  const directionalProb = isBull
-    ? ev.probabilities?.buyProbability
-    : isBear
-      ? ev.probabilities?.sellProbability
-      : undefined;
-  const probabilityQuality = typeof directionalProb === 'number'
-    ? (directionalProb - 50) * 0.16
-    : 0;
-  const probabilitySeparation = ev.probabilities
-    ? Math.abs(ev.probabilities.buyProbability - ev.probabilities.sellProbability) * 0.06
-    : 0;
-  const macd = lastRow?.macdHist ?? 0;
-  const vwap = lastRow?.vwap;
-  const vwapAligned = typeof vwap === 'number' && Number.isFinite(vwap)
-    ? (isBull && ev.price >= vwap) || (isBear && ev.price <= vwap)
-    : false;
-  const macdAligned = (isBull && macd > 0) || (isBear && macd < 0);
-  const indicatorAgreement = (vwapAligned ? 2.5 : 0) + (macdAligned ? 2.5 : 0);
-  const volumeConfirmation = ev.relVol >= 1.5 ? 3 : ev.relVol >= 1.15 ? 1.5 : 0;
-  const probabilityPenalty = ev.probabilities &&
-    ev.probabilities.noTradeProbability > Math.max(
-      ev.probabilities.buyProbability,
-      ev.probabilities.sellProbability
-    ) ? 4 : 0;
-  const penalty = ev.warnings.length * 1.5;
+  const penalty = ev.warnings.length * 2.5;
   return Number(
     (
-      dirScore + confPart + mlProbPart + probabilityQuality + probabilitySeparation +
-      indicatorAgreement + volumeConfirmation + confluenceBonus + htfBonus + volBonus +
-      alphaQualityAdj + liquidityAdj + entryQualBonus + frameworkBonus -
-      probabilityPenalty - penalty
+      dirScore +
+      confPart +
+      mlProbPart +
+      confluenceBonus +
+      htfBonus +
+      volBonus +
+      alphaQualityAdj +
+      liquidityAdj +
+      entryQualBonus +
+      frameworkBonus -
+      penalty
     ).toFixed(2)
   );
 }
@@ -367,10 +348,10 @@ export async function runMarketScreener(
   const wantedCalls = choiceConfig.calls;
   const minAbsScore =
     signalChoice === '1' || signalChoice === '4' || signalChoice === '7'
-      ? 2.4
+      ? 3
       : precisionMode === 'sniper'
-      ? 1.5
-      : 0.65;
+      ? 2
+      : 1;
   const minBars = timeframe === '1d' ? 100 : 50;
   const barsPerDay = timeframe === '1d' ? 1 : timeframe === '4h' ? 2 : timeframe === '1h' ? 6.5 : 26;
   const remainingCount = Math.max(0, total - initialOffset);

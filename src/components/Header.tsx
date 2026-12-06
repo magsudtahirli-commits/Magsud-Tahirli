@@ -1,191 +1,249 @@
-import React, { useState } from 'react';
-import { Activity, Search, LineChart, Info, Plus, X, History, BarChart3, SlidersHorizontal } from 'lucide-react';
-import { WorkspaceTab } from '../types/market';
+import React, { useEffect, useState } from 'react';
+import { Activity, Search, LineChart, Bell, Info, Plus, X, History, Clock, Building2, Newspaper } from 'lucide-react';
+import { WorkspaceTab, WorkspaceTabKind } from '../types/market';
 import { getAsOfMs } from '../engine/timeTravel';
 import TimeTravelPanel, { useTimeTravel } from './TimeTravelPanel';
+
+function formatLiveEtClock(date: Date): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).formatToParts(date);
+    const map: Record<string, string> = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    const hh = map.hour === '24' ? '00' : map.hour || '00';
+    return `${hh}:${map.minute || '00'}:${map.second || '00'} ET`;
+  } catch {
+    return date.toTimeString().slice(0, 8);
+  }
+}
+
+function normalizeTimeSec(t: string): string {
+  const s = (t || '09:30:00').trim();
+  return /^\d{1,2}:\d{2}$/.test(s) ? `${s}:00` : s;
+}
 
 interface HeaderProps {
   tabs: WorkspaceTab[];
   activeTabId: string;
+  watchlistCount?: number;
+  unreadNotificationsCount?: number;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
-  onAddTab: (kind: 'screener' | 'analyzer' | 'fundamental-screener' | 'fundamental-analyzer') => void;
+  onAddTab: (kind: WorkspaceTabKind) => void;
   onOpenSpecs: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   tabs,
   activeTabId,
+  watchlistCount = 0,
+  unreadNotificationsCount = 0,
   onSelectTab,
   onCloseTab,
   onAddTab,
   onOpenSpecs,
 }) => {
   const [timePanelOpen, setTimePanelOpen] = useState(false);
+  const [liveClock, setLiveClock] = useState<string>(() => formatLiveEtClock(new Date()));
   const timeTravel = useTimeTravel();
   const asOfMs = getAsOfMs(timeTravel);
   const isBacktestActive = asOfMs !== null;
 
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setLiveClock(formatLiveEtClock(new Date()));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   return (
-    <header className="w-full bg-[#06080d]/90 border-b border-white/[0.07] relative sm:sticky sm:top-0 z-40 backdrop-blur-xl">
-      {/* Row 1: Brand Lockup & Workspace Launchers */}
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 min-w-0">
-        <div className="flex items-center justify-between gap-4 min-w-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 shrink-0 rounded-lg bg-gradient-to-br from-cyan-400/20 via-cyan-500/15 to-emerald-500/20 border border-cyan-400/30 flex items-center justify-center shadow-sm">
-              <Activity className="w-3.5 h-3.5 text-cyan-300 stroke-[2.2]" />
+    <header className="w-full bg-[#0b0d13] border-b border-[#1f2533] relative sm:sticky sm:top-0 z-40 backdrop-blur-md">
+      {/* Row 1: Brand + New Tab Launchers + Backtest Time + Rules */}
+      <div className="max-w-6xl mx-auto px-3 sm:px-5 py-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 min-w-0">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-5 h-5 sm:w-6 sm:h-6 shrink-0 rounded bg-gradient-to-br from-cyan-500 via-blue-600 to-indigo-700 flex items-center justify-center shadow-md shadow-cyan-500/10">
+              <Activity className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-white stroke-[2.2]" />
             </div>
-            <h1 className="text-sm sm:text-[15px] font-bold text-white tracking-tight whitespace-nowrap shrink-0">
-              Maqsud Trading AI
-            </h1>
+            <div className="min-w-0">
+              <h1 className="text-[11px] sm:text-xs font-extrabold text-white tracking-wider font-mono whitespace-nowrap">
+                MAQSUD TRADING AI
+              </h1>
+              <p className="text-[9.5px] text-slate-400 font-mono hidden sm:block truncate">
+                Stocks · Crypto · Forex · Multi-Tab Screener &amp; Signal Engine
+              </p>
+            </div>
           </div>
 
           <button
             type="button"
             onClick={onOpenSpecs}
             aria-label="Engine Rules"
-            className="lg:hidden px-2.5 py-1.5 bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] rounded-lg text-xs font-medium text-slate-300 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="sm:hidden px-2 py-0.5 bg-[#141722] hover:bg-[#1a1f2e] border border-[#232938] rounded text-[10px] text-slate-300 font-mono flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             title="View Trading AI Indicator Rules & Scoring"
           >
-            <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <Info className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
             <span>Rules</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:pb-0 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <span
+            data-testid="live-clock-seconds"
+            className="px-2 py-1 bg-[#0e121b] border border-[#1f2636] rounded text-[10px] font-mono text-cyan-300 inline-flex items-center gap-1 tabular-nums whitespace-nowrap shrink-0"
+            title="Live US Eastern Time down to the second"
+          >
+            <Clock className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
+            <span>{liveClock}</span>
+          </span>
           <button
             type="button"
             data-testid="backtest-time-button"
             aria-expanded={timePanelOpen}
             onClick={() => setTimePanelOpen((prev) => !prev)}
-            className={`px-3 py-1.5 border rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`justify-center px-2 py-1 border rounded text-[10px] font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
               isBacktestActive
-                ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/40 text-amber-200 font-semibold'
+                ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-500/50 text-amber-200 font-bold'
                 : timePanelOpen
-                ? 'bg-white/[0.08] border-cyan-400/40 text-cyan-200'
-                : 'bg-white/[0.03] hover:bg-white/[0.07] border-white/[0.08] text-slate-200'
+                ? 'bg-[#1c2333] border-cyan-500/50 text-cyan-200'
+                : 'bg-[#141722] hover:bg-[#1b2130] border-[#252d3e] hover:border-amber-500/40 text-slate-200'
             }`}
             title="Pin AI & market data to any historical date and time for backtesting"
           >
-            <History className={`w-3.5 h-3.5 shrink-0 ${isBacktestActive ? 'text-amber-300' : 'text-amber-400'}`} />
-            <span className={isBacktestActive ? 'font-mono tabular-nums' : ''}>
-              {isBacktestActive ? `As Of: ${timeTravel.date} ${timeTravel.time}` : 'Backtest Time: Live'}
-            </span>
+            <History className={`w-2.5 h-2.5 shrink-0 ${isBacktestActive ? 'text-amber-300' : 'text-amber-400'}`} />
+            <span>{isBacktestActive ? `As Of: ${timeTravel.date} ${normalizeTimeSec(timeTravel.time)}` : 'Backtest: Live'}</span>
           </button>
-
-          <div className="h-4 w-px bg-white/[0.08] mx-0.5 hidden sm:block shrink-0" aria-hidden="true" />
-
           <button
             type="button"
             onClick={() => onAddTab('screener')}
-            className="px-3 py-1.5 bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] hover:border-emerald-400/35 rounded-lg text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
-            title="Open a new Screener tab"
+            className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-cyan-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Open a new Technical Screener tab"
           >
-            <Plus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <Plus className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
             <span>Screener</span>
           </button>
-
           <button
             type="button"
             onClick={() => onAddTab('analyzer')}
-            className="px-3 py-1.5 bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] hover:border-cyan-400/35 rounded-lg text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-cyan-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             title="Open a new Technical Analyzer tab"
           >
-            <Plus className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <Plus className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
             <span>Analyzer</span>
           </button>
-
           <button
             type="button"
-            data-testid="launch-fundamental-screener"
-            onClick={() => onAddTab('fundamental-screener')}
-            className="px-3 py-1.5 bg-emerald-500/[0.07] hover:bg-emerald-500/[0.14] border border-emerald-400/25 hover:border-emerald-400/45 rounded-lg text-xs font-medium text-emerald-200 inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
-            title="Open Fundamental Screener"
+            onClick={() => onAddTab('fundamental_screener')}
+            className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-emerald-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Open Mode A: Fundamental Stock Screener"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span>Fundamental Screener</span>
+            <Building2 className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
+            <span>Fund. Screener</span>
           </button>
-
           <button
             type="button"
-            data-testid="launch-fundamental-analyzer"
-            onClick={() => onAddTab('fundamental-analyzer')}
-            className="px-3 py-1.5 bg-cyan-500/[0.07] hover:bg-cyan-500/[0.14] border border-cyan-400/25 hover:border-cyan-400/45 rounded-lg text-xs font-medium text-cyan-200 inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
-            title="Open Fundamental Analyzer"
+            onClick={() => onAddTab('fundamental_analyzer')}
+            className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-emerald-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Open Mode B: Deep Fundamental Analyzer"
           >
-            <BarChart3 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <span>Fundamental Analyzer</span>
+            <Building2 className="w-2.5 h-2.5 text-teal-400 shrink-0" />
+            <span>Fund. Analyzer</span>
           </button>
-
+          <button
+            type="button"
+            onClick={() => onAddTab('premarket_news')}
+            className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-amber-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Open Pre-Market News & Catalyst Screener"
+          >
+            <Newspaper className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+            <span>Pre-Market News</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddTab('watchlist')}
+            className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-amber-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Open Watchlist & Signal Change Notifications"
+          >
+            <Bell className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+            <span>
+              Watchlist
+              {unreadNotificationsCount > 0
+                ? ` (${unreadNotificationsCount} new)`
+                : watchlistCount > 0
+                ? ` (${watchlistCount})`
+                : ''}
+            </span>
+          </button>
           <button
             type="button"
             onClick={onOpenSpecs}
             aria-label="Engine Rules"
-            className="hidden lg:inline-flex px-3 py-1.5 bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] rounded-lg text-xs font-medium text-slate-300 items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden sm:flex px-2 py-1 bg-[#141722] hover:bg-[#1a1f2e] border border-[#232938] rounded text-[10px] text-slate-300 font-mono items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             title="View Trading AI Indicator Rules & Scoring"
           >
-            <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <Info className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
             <span>Engine Rules</span>
           </button>
         </div>
       </div>
 
       {timePanelOpen && (
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 pb-3">
+        <div className="max-w-6xl mx-auto px-3 sm:px-5 pb-2.5">
           <TimeTravelPanel onClose={() => setTimePanelOpen(false)} />
         </div>
       )}
 
-      {/* Row 2: Sleek Workspace Tab Strip */}
-      <div className="w-full bg-[#080b11]/90 border-t border-white/[0.05]">
+      {/* Row 2: Browser-style Workspace Tab Strip */}
+      <div className="w-full bg-[#080a0f] border-t border-[#171c28]">
         <div
           role="tablist"
           aria-label="Open workspace tabs"
-          className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 pt-1.5 flex items-center gap-1.5 overflow-x-auto min-w-0"
+          className="max-w-6xl mx-auto px-3 sm:px-5 py-1 flex items-center gap-1 overflow-x-auto min-w-0"
         >
           {tabs.map((tab) => {
             const isActive = tab.id === activeTabId;
             const Icon =
               tab.kind === 'screener'
                 ? Search
-                : tab.kind === 'fundamental-screener'
-                ? SlidersHorizontal
-                : tab.kind === 'fundamental-analyzer'
-                ? BarChart3
+                : tab.kind === 'watchlist'
+                ? Bell
+                : tab.kind === 'fundamental_screener' || tab.kind === 'fundamental_analyzer'
+                ? Building2
+                : tab.kind === 'premarket_news'
+                ? Newspaper
                 : LineChart;
             return (
               <div
                 key={tab.id}
-                className={`group relative inline-flex items-center rounded-t-lg border border-b-0 transition-all shrink-0 ${
+                className={`inline-flex items-center rounded-t rounded-b-sm border transition-colors shrink-0 ${
                   isActive
-                    ? 'bg-[#0d1118] border-white/[0.1] text-white'
-                    : 'bg-transparent border-transparent text-slate-400 hover:text-slate-200 hover:bg-white/[0.03]'
+                    ? 'bg-[#141720] border-[#2a3347] border-b-cyan-400 text-white shadow-sm'
+                    : 'bg-[#0d1017] border-[#1a1f2d] text-slate-400 hover:text-slate-200 hover:bg-[#121621]'
                 }`}
               >
-                {isActive && (
-                  <span
-                    aria-hidden="true"
-                    className={`absolute inset-x-2 bottom-0 h-[2px] rounded-full ${
-                      tab.kind === 'screener' || tab.kind === 'fundamental-screener'
-                        ? 'bg-emerald-400'
-                        : 'bg-cyan-400'
-                    }`}
-                  />
-                )}
                 <button
                   type="button"
                   role="tab"
                   aria-selected={isActive}
                   onClick={() => onSelectTab(tab.id)}
-                  className="inline-flex items-center gap-2 pl-3 pr-2 py-2 text-xs font-medium whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1.5 pl-2 pr-1.5 py-0.5 text-[10px] font-mono font-medium whitespace-nowrap cursor-pointer"
                 >
                   <Icon
-                    className={`w-3.5 h-3.5 shrink-0 ${
+                    className={`w-2.5 h-2.5 shrink-0 ${
                       isActive
-                        ? tab.kind === 'screener' || tab.kind === 'fundamental-screener'
+                        ? tab.kind === 'screener' || tab.kind === 'fundamental_screener'
                           ? 'text-emerald-400'
+                          : tab.kind === 'watchlist' || tab.kind === 'premarket_news'
+                          ? 'text-amber-400'
                           : 'text-cyan-400'
-                        : 'text-slate-500 group-hover:text-slate-400'
+                        : 'text-slate-500'
                     }`}
                   />
                   <span>{tab.title}</span>
@@ -195,10 +253,10 @@ export const Header: React.FC<HeaderProps> = ({
                     type="button"
                     onClick={() => onCloseTab(tab.id)}
                     aria-label={`Close tab ${tab.title}`}
-                    className="p-1 mr-1.5 rounded-md text-slate-500 hover:text-rose-300 hover:bg-white/[0.08] transition-colors cursor-pointer"
+                    className="p-0.5 mr-0.5 rounded text-slate-500 hover:text-rose-300 hover:bg-[#232a3b] transition-colors cursor-pointer"
                     title={`Close ${tab.title}`}
                   >
-                    <X className="w-3 h-3" />
+                    <X className="w-2.5 h-2.5" />
                   </button>
                 )}
               </div>

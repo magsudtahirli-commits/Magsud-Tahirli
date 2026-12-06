@@ -1,446 +1,171 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  AnnualFinancialPoint,
   FundamentalAnalysisResult,
-  FundamentalMetricField,
-  MetricSentiment,
-  QuarterlyFinancialPoint,
+  FundamentalHistoryPoint,
+  FundamentalMetricItem,
+  FundamentalThesis,
 } from '../types/fundamental';
 import { formatCompactCurrency } from '../engine/fundamentalEngine';
-import { safeReadJsonResponse } from '../engine/streamUtils';
 import {
-  Search,
-  RefreshCw,
-  AlertTriangle,
-  CheckCircle2,
-  XCircle,
-  ShieldCheck,
-  TrendingUp,
-  Scale,
-  Users,
+  Activity,
   Award,
   BarChart3,
+  Building2,
+  CheckCircle2,
   Clock,
-  Info,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  TrendingUp,
+  Users,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface FundamentalAnalyzerViewProps {
   initialSymbol?: string;
-  onUpdateTabTitle?: (title: string, symbol: string) => void;
+  onOpenTechnicalAnalyzer?: (symbol: string) => void;
+  onUpdateTabMeta?: (title: string, symbol: string) => void;
 }
 
-const QUICK_TICKERS = ['AAPL', 'NVDA', 'MSFT', 'TSLA', 'AMZN', 'JPM', 'PLD', 'RIVN'];
+const QUICK_TICKERS = ['AAPL', 'MSFT', 'NVDA', 'JPM', 'LLY', 'O', 'XOM', 'BA'];
 
-function sentimentTextClass(s: MetricSentiment): string {
-  if (s === 'strong') return 'text-emerald-400';
-  if (s === 'weak') return 'text-rose-400';
-  if (s === 'average') return 'text-amber-300';
-  return 'text-slate-500';
-}
-
-function sentimentBorderClass(s: MetricSentiment): string {
-  if (s === 'strong') return 'border-emerald-500/25 bg-emerald-500/[0.03]';
-  if (s === 'weak') return 'border-rose-500/25 bg-rose-500/[0.03]';
-  if (s === 'average') return 'border-white/[0.07] bg-[#090d14]';
-  return 'border-white/[0.05] bg-[#080b10]';
-}
-
-function sentimentLabel(s: MetricSentiment): string {
-  if (s === 'strong') return 'Strong';
-  if (s === 'weak') return 'Weak';
-  if (s === 'average') return 'Average';
-  return 'Unavailable';
-}
-
-function basisLabel(basis: FundamentalMetricField['basis']): string {
-  if (basis === 'forward') return 'Forward Est.';
-  if (basis === 'trailing') return 'Trailing';
-  if (basis === 'historical') return 'Historical';
-  if (basis === 'derived') return 'Derived';
-  return 'Point-in-Time';
-}
-
-function verdictStyle(verdict: FundamentalAnalysisResult['explanation']['verdictClass']): string {
-  if (verdict === 'STRONG BUY CANDIDATE' || verdict === 'BUY CANDIDATE') {
-    return 'text-emerald-300 border-emerald-500/35 bg-emerald-500/10';
+function verdictBadgeClasses(verdict: FundamentalAnalysisResult['verdict']): string {
+  switch (verdict) {
+    case 'STRONG BUY CANDIDATE':
+      return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/45';
+    case 'BUY CANDIDATE':
+      return 'bg-cyan-500/20 text-cyan-300 border-cyan-500/45';
+    case 'NEUTRAL':
+      return 'bg-amber-500/20 text-amber-300 border-amber-500/45';
+    case 'WEAK':
+      return 'bg-orange-500/20 text-orange-300 border-orange-500/45';
+    case 'AVOID':
+    default:
+      return 'bg-rose-500/20 text-rose-300 border-rose-500/45';
   }
-  if (verdict === 'NEUTRAL') {
-    return 'text-amber-200 border-amber-500/35 bg-amber-500/10';
+}
+
+function metricCardClasses(status: FundamentalMetricItem['status']): string {
+  switch (status) {
+    case 'positive':
+      return 'border-emerald-500/35 bg-emerald-500/[0.06]';
+    case 'negative':
+      return 'border-rose-500/35 bg-rose-500/[0.06]';
+    default:
+      return 'border-[#232a3b] bg-[#0a0d14]';
   }
-  return 'text-rose-300 border-rose-500/35 bg-rose-500/10';
 }
 
-function scoreColorHex(score: number): string {
-  if (score >= 80) return '#34d399';
-  if (score >= 70) return '#6ee7b7';
-  if (score >= 60) return '#fcd34d';
-  if (score >= 40) return '#fb923c';
-  return '#fb7185';
+function metricValueColor(status: FundamentalMetricItem['status']): string {
+  switch (status) {
+    case 'positive':
+      return 'text-emerald-300';
+    case 'negative':
+      return 'text-rose-300';
+    default:
+      return 'text-slate-100';
+  }
 }
 
-const ScoreGauge: React.FC<{ score: number }> = ({ score }) => {
-  const radius = 44;
-  const circumference = 2 * Math.PI * radius;
-  const pct = Math.max(0, Math.min(100, score));
-  const strokeDashoffset = circumference * (1 - pct / 100);
-  const color = scoreColorHex(pct);
-
-  return (
-    <div className="relative w-28 h-28 shrink-0 flex items-center justify-center">
-      <svg viewBox="0 0 110 110" className="w-full h-full -rotate-90">
-        <circle
-          cx="55"
-          cy="55"
-          r={radius}
-          fill="none"
-          stroke="#182030"
-          strokeWidth="8.5"
-        />
-        <circle
-          cx="55"
-          cy="55"
-          r={radius}
-          fill="none"
-          stroke={color}
-          strokeWidth="8.5"
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={strokeDashoffset}
-        />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="text-2xl font-bold font-mono tabular-nums text-white leading-none">
-          {pct.toFixed(0)}
-        </span>
-        <span className="text-[10.5px] font-mono text-slate-400 mt-1">/ 100</span>
-      </div>
-    </div>
-  );
-};
-
-const HistoricalFinancialsChart: React.FC<{
-  annual: AnnualFinancialPoint[];
-  quarterly: QuarterlyFinancialPoint[];
-  currency: string;
-}> = ({ annual, quarterly, currency }) => {
-  const [mode, setMode] = useState<'annual' | 'quarterly'>('annual');
-
-  const points =
-    mode === 'annual'
-      ? annual.map((a) => ({
-          label: String(a.fiscalYear),
-          revenue: a.revenue,
-          netIncome: a.netIncome,
-          fcf: a.freeCashFlow,
-        }))
-      : quarterly.map((q) => ({
-          label: q.period.slice(0, 7),
-          revenue: q.revenue,
-          netIncome: q.netIncome,
-          fcf: q.freeCashFlow,
-        }));
-
-  const validPoints = points.filter(
-    (p) => p.revenue !== null || p.netIncome !== null || p.fcf !== null
-  );
-
+function MiniBarChart({
+  title,
+  points,
+  valueKey,
+  formatVal,
+  positiveColor = '#10b981',
+  negativeColor = '#f43f5e',
+}: {
+  title: string;
+  points: FundamentalHistoryPoint[];
+  valueKey: keyof FundamentalHistoryPoint;
+  formatVal: (v: number | null) => string;
+  positiveColor?: string;
+  negativeColor?: string;
+}) {
+  const validPoints = points.filter((p) => typeof p[valueKey] === 'number');
   if (validPoints.length === 0) {
     return (
-      <div className="p-4 bg-[#090d14] border border-white/[0.07] rounded-xl text-xs text-slate-500">
-        No multi-period income or cash flow history available for charting.
+      <div className="p-3 rounded-lg bg-[#090c12] border border-[#1f2636] text-[10.5px] font-mono text-slate-500">
+        <div className="text-slate-300 font-bold mb-2">{title}</div>
+        <div>Historical series unavailable from filing feed.</div>
       </div>
     );
   }
 
-  const allVals: number[] = [];
-  for (const p of validPoints) {
-    if (p.revenue !== null) allVals.push(p.revenue);
-    if (p.netIncome !== null) allVals.push(p.netIncome);
-    if (p.fcf !== null) allVals.push(p.fcf);
-  }
-  const minVal = Math.min(0, ...allVals);
-  const maxVal = Math.max(1, ...allVals);
-  const span = Math.max(1, maxVal - minVal);
-
-  const chartW = 560;
-  const chartH = 190;
-  const padL = 62;
-  const padR = 16;
-  const padT = 16;
-  const padB = 28;
-  const plotW = chartW - padL - padR;
-  const plotH = chartH - padT - padB;
-  const zeroY = padT + ((maxVal - 0) / span) * plotH;
-  const groupW = plotW / validPoints.length;
-  const barW = Math.min(18, Math.max(6, (groupW - 10) / 3));
-
-  const yPos = (v: number) => padT + ((maxVal - v) / span) * plotH;
+  const values = validPoints.map((p) => Number(p[valueKey] ?? 0));
+  const maxAbs = Math.max(1e-6, ...values.map((v) => Math.abs(v)));
 
   return (
-    <div className="p-4 bg-[#0d1118] border border-white/[0.08] rounded-xl flex flex-col gap-3 min-w-0">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-3">
-          <h4 className="text-xs font-semibold text-slate-100">
-            Historical Revenue, Net Income &amp; FCF
-          </h4>
-          <div className="flex items-center gap-3 text-[11px] text-slate-400">
-            <span className="text-cyan-400">■ Revenue</span>
-            <span className="text-emerald-400">■ Net Income</span>
-            <span className="text-amber-400">■ Free Cash Flow</span>
-          </div>
-        </div>
-        <div className="inline-flex items-center gap-1 p-0.5 bg-[#080b10] border border-white/[0.08] rounded-lg">
-          <button
-            type="button"
-            onClick={() => setMode('annual')}
-            className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
-              mode === 'annual' ? 'bg-cyan-500/20 text-cyan-200' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Annual
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('quarterly')}
-            className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
-              mode === 'quarterly' ? 'bg-cyan-500/20 text-cyan-200' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Quarterly
-          </button>
-        </div>
+    <div className="p-3 rounded-lg bg-[#090c12] border border-[#1f2636] space-y-2 font-mono">
+      <div className="flex items-center justify-between text-[10.5px]">
+        <span className="text-slate-200 font-bold">{title}</span>
+        <span className="text-cyan-300 font-bold tabular-nums">
+          Latest: {formatVal(values[values.length - 1])}
+        </span>
       </div>
-
-      <svg viewBox={`0 0 ${chartW} ${chartH}`} className="w-full h-48 overflow-visible">
-        {[0, 0.5, 1].map((frac, idx) => {
-          const val = maxVal - frac * span;
-          const y = padT + frac * plotH;
+      <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${validPoints.length}, minmax(0, 1fr))` }}>
+        {validPoints.map((p) => {
+          const val = Number(p[valueKey] ?? 0);
+          const heightPct = Math.max(10, Math.round((Math.abs(val) / maxAbs) * 100));
+          const color = val >= 0 ? positiveColor : negativeColor;
           return (
-            <g key={idx}>
-              <line x1={padL} x2={chartW - padR} y1={y} y2={y} stroke="#1c2231" strokeDasharray="3,3" />
-              <text
-                x={padL - 6}
-                y={y + 3}
-                textAnchor="end"
-                className="fill-slate-500 text-[9px] font-mono"
-              >
-                {formatCompactCurrency(val, currency)}
-              </text>
-            </g>
+            <div key={p.period} className="flex flex-col items-center gap-1 min-w-0">
+              <span className="text-[9px] text-slate-300 tabular-nums truncate w-full text-center">
+                {formatVal(val)}
+              </span>
+              <div className="w-full h-20 flex items-end justify-center bg-[#06080d] rounded px-1 py-1 border border-[#171d2a]">
+                <div
+                  className="w-full rounded-sm transition-all"
+                  style={{ height: `${heightPct}%`, backgroundColor: color }}
+                />
+              </div>
+              <span className="text-[9px] text-slate-500 truncate w-full text-center">{p.period}</span>
+            </div>
           );
         })}
-        <line x1={padL} x2={chartW - padR} y1={zeroY} y2={zeroY} stroke="#334155" strokeWidth="1" />
-
-        {validPoints.map((pt, i) => {
-          const cx = padL + i * groupW + groupW / 2;
-          const series: { val: number | null; fill: string; offset: number; name: string }[] = [
-            { val: pt.revenue, fill: '#22d3ee', offset: -barW * 1.15, name: 'Revenue' },
-            { val: pt.netIncome, fill: pt.netIncome !== null && pt.netIncome < 0 ? '#fb7185' : '#34d399', offset: 0, name: 'Net Income' },
-            { val: pt.fcf, fill: pt.fcf !== null && pt.fcf < 0 ? '#f97316' : '#fbbf24', offset: barW * 1.15, name: 'FCF' },
-          ];
-          return (
-            <g key={pt.label}>
-              {series.map((s) => {
-                if (s.val === null) return null;
-                const yVal = yPos(s.val);
-                const top = Math.min(yVal, zeroY);
-                const height = Math.max(2, Math.abs(zeroY - yVal));
-                return (
-                  <rect
-                    key={s.name}
-                    x={cx + s.offset - barW / 2}
-                    y={top}
-                    width={barW}
-                    height={height}
-                    rx="1.5"
-                    fill={s.fill}
-                    opacity={0.9}
-                  >
-                    <title>{`${pt.label} ${s.name}: ${formatCompactCurrency(s.val, currency)}`}</title>
-                  </rect>
-                );
-              })}
-              <text
-                x={cx}
-                y={chartH - 8}
-                textAnchor="middle"
-                className="fill-slate-400 text-[9.5px] font-mono"
-              >
-                {pt.label}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
+      </div>
     </div>
   );
-};
+}
 
-const MarginConsistencyChart: React.FC<{ annual: AnnualFinancialPoint[] }> = ({ annual }) => {
-  const pts = annual.filter(
-    (a) =>
-      a.grossMarginPct !== null ||
-      a.operatingMarginPct !== null ||
-      a.netMarginPct !== null ||
-      a.roicPct !== null
-  );
-
-  if (pts.length < 2) {
-    return (
-      <div className="p-4 bg-[#0d1118] border border-white/[0.08] rounded-xl text-xs text-slate-500 flex items-center justify-center">
-        Multi-year margin &amp; ROIC series requires at least 2 annual statements.
-      </div>
-    );
-  }
-
-  const allVals: number[] = [];
-  for (const p of pts) {
-    if (p.grossMarginPct !== null) allVals.push(p.grossMarginPct);
-    if (p.operatingMarginPct !== null) allVals.push(p.operatingMarginPct);
-    if (p.netMarginPct !== null) allVals.push(p.netMarginPct);
-    if (p.roicPct !== null) allVals.push(p.roicPct);
-  }
-  const minVal = Math.min(0, Math.floor(Math.min(...allVals) / 5) * 5);
-  const maxVal = Math.max(15, Math.ceil(Math.max(...allVals) / 5) * 5);
-  const span = Math.max(10, maxVal - minVal);
-
-  const w = 560;
-  const h = 190;
-  const padL = 44;
-  const padR = 16;
-  const padT = 16;
-  const padB = 28;
-  const plotW = w - padL - padR;
-  const plotH = h - padT - padB;
-  const xPos = (idx: number) =>
-    pts.length === 1 ? padL + plotW / 2 : padL + (idx / (pts.length - 1)) * plotW;
-  const yPos = (val: number) => padT + ((maxVal - val) / span) * plotH;
-
-  const lines: { key: keyof AnnualFinancialPoint; label: string; color: string }[] = [
-    { key: 'grossMarginPct', label: 'Gross Margin', color: '#22d3ee' },
-    { key: 'operatingMarginPct', label: 'Operating Margin', color: '#34d399' },
-    { key: 'netMarginPct', label: 'Net Margin', color: '#a78bfa' },
-    { key: 'roicPct', label: 'ROIC', color: '#fbbf24' },
-  ];
-
-  return (
-    <div className="p-4 bg-[#0d1118] border border-white/[0.08] rounded-xl flex flex-col gap-3 min-w-0">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 className="text-xs font-semibold text-slate-100">
-          Margin &amp; ROIC Consistency (%)
-        </h4>
-        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
-          {lines.map((l) => (
-            <span key={l.key} style={{ color: l.color }}>
-              ● {l.label}
-            </span>
-          ))}
-        </div>
-      </div>
-
-      <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-48 overflow-visible">
-        {[0, 0.5, 1].map((frac, idx) => {
-          const val = maxVal - frac * span;
-          const y = padT + frac * plotH;
-          return (
-            <g key={idx}>
-              <line x1={padL} x2={w - padR} y1={y} y2={y} stroke="#1c2231" strokeDasharray="3,3" />
-              <text x={padL - 6} y={y + 3} textAnchor="end" className="fill-slate-500 text-[9px] font-mono">
-                {val.toFixed(0)}%
-              </text>
-            </g>
-          );
-        })}
-
-        {lines.map((l) => {
-          const validCoords = pts
-            .map((p, idx) => {
-              const v = p[l.key];
-              return typeof v === 'number' && Number.isFinite(v)
-                ? { x: xPos(idx), y: yPos(v), val: v, yr: p.fiscalYear }
-                : null;
-            })
-            .filter((c): c is { x: number; y: number; val: number; yr: number } => c !== null);
-
-          if (validCoords.length === 0) return null;
-          const pathD = validCoords
-            .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
-            .join(' ');
-
-          return (
-            <g key={l.key}>
-              {validCoords.length >= 2 && (
-                <path d={pathD} fill="none" stroke={l.color} strokeWidth="2" />
-              )}
-              {validCoords.map((c) => (
-                <circle key={`${l.key}-${c.yr}`} cx={c.x} cy={c.y} r="3.2" fill={l.color}>
-                  <title>{`${c.yr} ${l.label}: ${c.val.toFixed(1)}%`}</title>
-                </circle>
-              ))}
-            </g>
-          );
-        })}
-
-        {pts.map((p, idx) => (
-          <text
-            key={p.fiscalYear}
-            x={xPos(idx)}
-            y={h - 8}
-            textAnchor="middle"
-            className="fill-slate-400 text-[9.5px] font-mono"
-          >
-            {p.fiscalYear}
-          </text>
-        ))}
-      </svg>
-    </div>
-  );
-};
-
-const PillarCard: React.FC<{
+const MetricSectionGrid: React.FC<{
   title: string;
+  subtitle: string;
   icon: React.ReactNode;
-  scoreDetail?: { score: number; maxScore: number; pct: number };
-  fields: FundamentalMetricField[];
-}> = ({ title, icon, scoreDetail, fields }) => (
-  <section className="p-4 sm:p-5 bg-[#0d1118] border border-white/[0.08] rounded-xl flex flex-col gap-3.5 min-w-0">
-    <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/[0.07]">
+  items: FundamentalMetricItem[];
+}> = ({ title, subtitle, icon, items }) => (
+  <section className="bg-[#0e1118] border border-[#1f2533] rounded-xl p-3.5 sm:p-4 space-y-3">
+    <div className="flex items-center justify-between gap-2 border-b border-[#1b2230] pb-2">
       <div className="flex items-center gap-2">
         {icon}
-        <h3 className="text-sm font-semibold text-white">{title}</h3>
+        <div>
+          <h3 className="text-xs font-bold text-white font-mono">{title}</h3>
+          <p className="text-[10px] text-slate-400 font-mono">{subtitle}</p>
+        </div>
       </div>
-      {scoreDetail && (
-        <span className="text-xs font-mono font-semibold tabular-nums text-cyan-300">
-          {scoreDetail.score.toFixed(1)} / {scoreDetail.maxScore} ({scoreDetail.pct.toFixed(0)}%)
-        </span>
-      )}
     </div>
-
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-      {fields.map((f) => (
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+      {items.map((item) => (
         <div
-          key={f.key}
-          className={`p-3 rounded-lg border flex flex-col gap-1 ${sentimentBorderClass(f.sentiment)}`}
+          key={item.key}
+          className={`p-2.5 rounded-lg border transition-colors font-mono flex flex-col justify-between gap-1.5 ${metricCardClasses(
+            item.status
+          )}`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-300 truncate">{f.label}</span>
-            <span className="text-[10.5px] text-slate-500 shrink-0">
-              {basisLabel(f.basis)}
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[10px] text-slate-300 leading-tight">{item.label}</span>
+            <span className="px-1.5 py-0.5 rounded bg-[#141926] border border-[#252e42] text-[8.5px] text-slate-400 shrink-0">
+              {item.periodType}
             </span>
           </div>
-          <div className="flex items-baseline justify-between gap-2 mt-0.5">
-            <span className={`text-base font-bold font-mono tabular-nums ${sentimentTextClass(f.sentiment)}`}>
-              {f.formatted}
-            </span>
-            <span className={`text-[11px] font-medium ${sentimentTextClass(f.sentiment)}`}>
-              {sentimentLabel(f.sentiment)}
-            </span>
+          <div className={`text-sm sm:text-base font-extrabold tabular-nums ${metricValueColor(item.status)}`}>
+            {item.displayValue}
           </div>
-          {(f.note || f.unavailableReason) && (
-            <span className="text-[11px] text-slate-500 leading-snug mt-0.5">
-              {f.unavailableReason || f.note}
-            </span>
-          )}
+          <div className="text-[9.5px] text-slate-400 leading-snug">
+            {item.benchmarkNote}
+            <span className="block text-[9px] text-slate-500 mt-0.5">{item.periodLabel}</span>
+          </div>
         </div>
       ))}
     </div>
@@ -449,598 +174,538 @@ const PillarCard: React.FC<{
 
 export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = ({
   initialSymbol = 'AAPL',
-  onUpdateTabTitle,
+  onOpenTechnicalAnalyzer,
+  onUpdateTabMeta,
 }) => {
-  const [inputSymbol, setInputSymbol] = useState(initialSymbol);
-  const [currentSymbol, setCurrentSymbol] = useState(initialSymbol);
+  const [symbolInput, setSymbolInput] = useState(initialSymbol);
   const [loading, setLoading] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<FundamentalAnalysisResult | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const lastRequestedSymbolRef = useRef<string | null>(null);
-  const onUpdateTabTitleRef = useRef(onUpdateTabTitle);
-  onUpdateTabTitleRef.current = onUpdateTabTitle;
+  const [aiConfigured, setAiConfigured] = useState(false);
+  const [historyMode, setHistoryMode] = useState<'QUARTERLY' | 'ANNUAL'>('QUARTERLY');
 
-  const runAnalysis = useCallback(
-    async (rawSym: string, forceRefresh = false) => {
+  const loadSymbol = useCallback(
+    async (rawSym: string) => {
       const clean = rawSym.trim().toUpperCase();
       if (!clean) return;
-
-      lastRequestedSymbolRef.current = clean;
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      setCurrentSymbol(clean);
-      setInputSymbol(clean);
+      setSymbolInput(clean);
       setLoading(true);
       setError(null);
-      onUpdateTabTitleRef.current?.(`${clean} · Fundamentals`, clean);
-
       try {
-        const res = await fetch(
-          `/api/fundamental/analyze?symbol=${encodeURIComponent(clean)}${forceRefresh ? '&refresh=1' : ''}`,
-          { signal: controller.signal }
-        );
-        const json = await safeReadJsonResponse<{ analysis?: FundamentalAnalysisResult; error?: string }>(res);
+        const res = await fetch(`/api/fundamental/analyze?symbol=${encodeURIComponent(clean)}`);
+        const json = await res.json();
         if (!res.ok || !json?.analysis) {
-          throw new Error(json?.error || `Failed to load fundamental data for ${clean}`);
+          throw new Error(json?.error || `No fundamental data available for ${clean}`);
         }
-        setAnalysis(json.analysis);
+        const loaded = json.analysis as FundamentalAnalysisResult;
+        setAnalysis(loaded);
+        setAiConfigured(Boolean(json.aiConfigured));
+        onUpdateTabMeta?.(`${loaded.symbol} · Fund (${loaded.overallScore})`, loaded.symbol);
+        if (loaded.quarterlyHistory.length === 0 && loaded.annualHistory.length > 0) {
+          setHistoryMode('ANNUAL');
+        }
       } catch (err: any) {
-        if (err?.name !== 'AbortError') {
-          setError(err?.message || `Unable to retrieve fundamentals for ${clean}`);
-        }
+        setError(err?.message || 'Failed to load company fundamentals');
       } finally {
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-        }
         setLoading(false);
       }
     },
-    []
+    [onUpdateTabMeta]
   );
 
   useEffect(() => {
-    const cleanInit = initialSymbol.trim().toUpperCase();
-    if (cleanInit && lastRequestedSymbolRef.current !== cleanInit) {
-      void runAnalysis(cleanInit);
-    }
-    return () => {
-      abortRef.current?.abort();
-    };
-  }, [initialSymbol, runAnalysis]);
+    void loadSymbol(initialSymbol);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialSymbol]);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    void runAnalysis(inputSymbol);
+  const handleGenerateAiThesis = async () => {
+    if (!analysis) return;
+    setAiLoading(true);
+    try {
+      const res = await fetch('/api/fundamental/ai-thesis', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ analysis }),
+      });
+      const json = await res.json();
+      if (res.ok && json?.thesis) {
+        const enriched = json.thesis as FundamentalThesis;
+        setAnalysis((prev) => (prev ? { ...prev, thesis: enriched, verdict: enriched.verdict } : prev));
+      }
+    } catch {
+      // keep deterministic thesis cleanly
+    } finally {
+      setAiLoading(false);
+    }
   };
 
-  const raw = analysis?.raw;
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void loadSymbol(symbolInput);
+  };
+
+  const historySeries = analysis
+    ? historyMode === 'QUARTERLY' && analysis.quarterlyHistory.length > 0
+      ? analysis.quarterlyHistory
+      : analysis.annualHistory
+    : [];
 
   return (
-    <div className="flex flex-col gap-5 min-w-0">
-      {/* Search Bar & Quick Tickers */}
-      <section className="p-4 sm:p-5 bg-[#0d1118] border border-white/[0.08] rounded-xl flex flex-col gap-3.5 min-w-0">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-semibold text-white tracking-tight">
-              Fundamental Stock Analyzer
+    <div className="space-y-4">
+      {/* Search Header Bar */}
+      <div className="bg-[#0e1118] border border-[#1f2533] rounded-xl p-3.5 space-y-2.5 shadow-lg">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-xs sm:text-sm font-bold text-white font-mono flex items-center gap-1.5">
+              <Building2 className="w-4 h-4 text-cyan-400" />
+              <span>MODE B · COMPANY FUNDAMENTAL ANALYZER</span>
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              6-pillar institutional research · Valuation, Profitability, Growth, Health, Ownership &amp; Competitive Moat
+            <p className="text-[10.5px] text-slate-400 font-mono">
+              Complete 100-point institutional financial quality evaluation using audited Yahoo Finance &amp; SEC EDGAR statements.
             </p>
           </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {QUICK_TICKERS.map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => void loadSymbol(t)}
+                className={`px-2 py-0.5 rounded text-[10px] font-mono border transition-colors cursor-pointer ${
+                  analysis?.symbol === t
+                    ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 font-bold'
+                    : 'bg-[#090c12] border-[#22293a] text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+        </div>
 
-          <form onSubmit={handleSubmit} className="flex items-center gap-2 w-full lg:w-auto">
-            <div className="relative flex-1 lg:w-64">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                data-testid="fundamental-ticker-input"
-                value={inputSymbol}
-                onChange={(e) => setInputSymbol(e.target.value.toUpperCase())}
-                placeholder="Enter ticker (AAPL, NVDA, JPM)..."
-                className="h-9 w-full pl-9 pr-3 bg-[#080b10] border border-white/[0.08] rounded-lg text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400/60"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="h-9 px-4 bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 rounded-lg text-xs font-semibold text-slate-950 whitespace-nowrap shrink-0 cursor-pointer transition-colors shadow-sm shadow-cyan-500/20"
-            >
-              {loading ? 'Analyzing...' : 'Analyze'}
-            </button>
+        <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-2">
+          <div className="flex-1 min-w-[200px] flex items-center gap-2 bg-[#090c12] border border-[#252e42] rounded-lg px-3 py-1.5">
+            <Search className="w-3.5 h-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={symbolInput}
+              onChange={(e) => setSymbolInput(e.target.value.toUpperCase())}
+              placeholder="Enter US equity ticker (e.g. AAPL, NVDA, JPM, O, LLY)..."
+              className="w-full bg-transparent text-xs font-mono text-white focus:outline-none uppercase"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={loading}
+            className="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-60 text-white rounded-lg text-[11px] font-mono font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            {loading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
+            <span>{loading ? 'Analyzing...' : 'Analyze Fundamentals'}</span>
+          </button>
+          {analysis && onOpenTechnicalAnalyzer && (
             <button
               type="button"
-              onClick={() => void runAnalysis(currentSymbol, true)}
-              disabled={loading}
-              title="Refresh live filings & quotes"
-              className="h-9 w-9 flex items-center justify-center bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] rounded-lg text-slate-300 cursor-pointer disabled:opacity-50 transition-colors"
+              onClick={() => onOpenTechnicalAnalyzer(analysis.symbol)}
+              className="px-3 py-1.5 bg-[#141925] hover:bg-[#1c2334] border border-[#293248] text-cyan-300 rounded-lg text-[11px] font-mono inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-cyan-400' : ''}`} />
+              <TrendingUp className="w-3.5 h-3.5" />
+              <span>Open Technical Chart</span>
             </button>
-          </form>
-        </div>
+          )}
+        </form>
 
-        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/[0.06]">
-          <span className="text-xs text-slate-500 mr-1">Quick Tickers:</span>
-          {QUICK_TICKERS.map((sym) => (
-            <button
-              key={sym}
-              type="button"
-              onClick={() => void runAnalysis(sym)}
-              className={`h-7 px-2.5 rounded-md text-xs font-mono border transition-colors cursor-pointer ${
-                currentSymbol === sym
-                  ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200 font-semibold'
-                  : 'bg-[#080b10] border-white/[0.07] text-slate-300 hover:border-white/[0.18]'
-              }`}
-            >
-              {sym}
-            </button>
-          ))}
-        </div>
-      </section>
+        {error && (
+          <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-200 text-[11px] font-mono flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+      </div>
 
-      {error && (
-        <div className="p-3.5 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {loading && !analysis && (
-        <div className="p-10 bg-[#0d1118] border border-white/[0.08] rounded-xl flex flex-col items-center justify-center gap-2.5">
-          <RefreshCw className="w-6 h-6 text-cyan-400 animate-spin" />
-          <p className="text-xs text-slate-300">
-            Retrieving live statements, SEC EDGAR 10-K history &amp; peer benchmarks for {currentSymbol}...
-          </p>
-        </div>
-      )}
-
-      {analysis && raw && (
+      {analysis && (
         <>
-          {/* Top Overview + Score Gauge + 5-Category Bars */}
-          <section className="p-5 sm:p-6 bg-[#0d1118] border border-white/[0.08] rounded-xl flex flex-col gap-5 min-w-0">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-              <div className="flex items-start gap-5 min-w-0">
-                <ScoreGauge score={analysis.totalScore} />
-                <div className="flex flex-col gap-2 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                      <span className="font-mono">{raw.symbol}</span> · {raw.name}
-                    </h3>
-                    <span className={`px-2.5 py-0.5 rounded-md border text-[11px] font-semibold ${verdictStyle(analysis.explanation.verdictClass)}`}>
-                      {analysis.explanation.verdictClass}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm font-mono text-slate-300 tabular-nums">
-                    <span className="text-white font-bold">
-                      {raw.price !== null ? `${raw.currency === 'USD' ? '$' : `${raw.currency} `}${raw.price.toFixed(2)}` : 'Price N/A'}
-                    </span>
-                    <span className="text-slate-600">·</span>
-                    <span>Mkt Cap {formatCompactCurrency(raw.marketCap, raw.currency)}</span>
-                    <span className="text-slate-600">·</span>
-                    <span>EV {formatCompactCurrency(raw.enterpriseValue, raw.currency)}</span>
-                    <span className="text-slate-600">·</span>
-                    <span className="text-cyan-300 font-semibold">
-                      {analysis.classification} ({analysis.totalScore.toFixed(1)}/100)
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-400">
-                    <span>{raw.sector || 'Sector N/A'}</span>
-                    <span className="text-slate-600">·</span>
-                    <span>{raw.industry || 'Industry N/A'}</span>
-                    <span className="text-slate-600">·</span>
-                    <span>{raw.country || 'Country N/A'}</span>
-                    <span className="text-slate-600">·</span>
-                    <span className="text-slate-300">Benchmark: {analysis.benchmarkLabel}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* 5-Category Weighted Breakdown */}
-              <div className="grid grid-cols-1 sm:grid-cols-5 lg:grid-cols-1 gap-2.5 lg:w-72 shrink-0">
-                {[
-                  { label: 'Profitability', cat: analysis.categories.profitability },
-                  { label: 'Growth', cat: analysis.categories.growth },
-                  { label: 'Financial Health', cat: analysis.categories.financialHealth },
-                  { label: 'Valuation', cat: analysis.categories.valuation },
-                  { label: 'Management & Ownership', cat: analysis.categories.management },
-                ].map(({ label, cat }) => (
-                  <div key={label} className="flex flex-col gap-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-300 truncate">{label}</span>
-                      <span className="font-mono text-white font-semibold tabular-nums">
-                        {cat.score.toFixed(1)}/{cat.maxScore}
+          {/* Executive Summary & 100-Point Pillar Score Breakdown */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {/* Left: Overall Score & Meta */}
+            <div className="bg-[#0e1118] border border-[#1f2533] rounded-xl p-4 space-y-3 flex flex-col justify-between">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-lg font-extrabold text-white font-mono">{analysis.symbol}</span>
+                    {analysis.exchange && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#151a26] border border-[#252d3f] text-[9.5px] font-mono text-slate-400">
+                        {analysis.exchange}
                       </span>
-                    </div>
-                    <div className="w-full h-1.5 bg-[#080b10] rounded-full overflow-hidden">
-                      <div
-                        className="h-full transition-all rounded-full"
-                        style={{
-                          width: `${Math.min(100, Math.max(0, cat.pct))}%`,
-                          backgroundColor: scoreColorHex(cat.pct),
-                        }}
-                      />
-                    </div>
+                    )}
+                    <span className="px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-[9.5px] font-mono text-cyan-300">
+                      {analysis.industryBucketLabel}
+                    </span>
                   </div>
-                ))}
+                  <div className="text-xs text-slate-200 font-medium mt-0.5 truncate">{analysis.companyName}</div>
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                    {analysis.sector || 'N/A'} · {analysis.industry || 'N/A'} · {analysis.country || 'N/A'}
+                  </div>
+                </div>
+                <div className="text-right shrink-0 font-mono">
+                  <div className="text-lg font-extrabold text-white tabular-nums">
+                    {analysis.price !== null ? `$${analysis.price.toFixed(2)}` : 'N/A'}
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    MCap {formatCompactCurrency(analysis.marketCap)}
+                  </div>
+                </div>
               </div>
-            </div>
 
-            {/* Data Provenance & Freshness Strip */}
-            <div className="pt-3 border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="inline-flex items-center gap-1.5 text-slate-300 font-mono">
-                  <Clock className="w-3.5 h-3.5 text-cyan-400" />
-                  Latest Quarter: {raw.latestQuarterlyPeriod || 'N/A'} · Annual FY: {raw.latestAnnualPeriod || 'N/A'}
+              <div className="p-3 rounded-lg bg-[#090c12] border border-[#1f2636] flex items-center justify-between gap-3 font-mono">
+                <div>
+                  <div className="text-[9.5px] text-slate-400 uppercase">Fundamental Quality Score</div>
+                  <div className="flex items-baseline gap-2 mt-0.5">
+                    <span
+                      className={`text-3xl font-extrabold tabular-nums ${
+                        analysis.overallScore >= 80
+                          ? 'text-emerald-400'
+                          : analysis.overallScore >= 65
+                          ? 'text-cyan-300'
+                          : analysis.overallScore >= 45
+                          ? 'text-amber-300'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {analysis.overallScore}
+                    </span>
+                    <span className="text-xs text-slate-400">/ 100</span>
+                    <span className="text-xs font-bold text-white">· {analysis.classification}</span>
+                  </div>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-md border text-[10px] font-bold text-center ${verdictBadgeClasses(
+                    analysis.verdict
+                  )}`}
+                >
+                  {analysis.verdict}
                 </span>
-                <span>Sources: {raw.sources.join(', ') || 'Yahoo Finance'}</span>
-                <span className="font-mono tabular-nums">Coverage: {analysis.dataCoveragePct}%</span>
-              </div>
-              <span className="font-mono tabular-nums text-[11px]">
-                Fetched: {new Date(raw.fetchedAt).toLocaleString()}
-              </span>
-            </div>
-
-            {analysis.missingMetrics.length > 0 && (
-              <div className="px-3.5 py-2.5 bg-[#090d14] border border-white/[0.06] rounded-lg text-xs text-slate-400 flex items-start gap-2">
-                <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <span>
-                  Unavailable / Excluded Metrics ({analysis.missingMetrics.length}):{' '}
-                  <span className="text-slate-300">{analysis.missingMetrics.join(' · ')}</span> — never treated as zero in scoring.
-                </span>
-              </div>
-            )}
-          </section>
-
-          {/* AI Analysis & Institutional Research Explanation */}
-          <section className="p-4 sm:p-5 bg-[#0d1118] border border-white/[0.08] rounded-xl flex flex-col gap-4 min-w-0">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/[0.07]">
-              <h3 className="text-sm font-semibold text-white">
-                AI Fundamental Research Verdict &amp; Explanation
-              </h3>
-              <span className="text-xs text-slate-400">
-                Moat Rating: <strong className="text-cyan-300">{analysis.competitiveAdvantage.moatRating}</strong>
-              </span>
-            </div>
-
-            <p className="text-sm text-slate-200 leading-relaxed">
-              {analysis.explanation.overallVerdict}
-            </p>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="p-3.5 bg-emerald-500/[0.04] border border-emerald-500/20 rounded-xl flex flex-col gap-2">
-                <h4 className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Biggest Strengths</span>
-                </h4>
-                <ul className="flex flex-col gap-1.5 text-xs text-slate-200 leading-relaxed">
-                  {analysis.explanation.biggestStrengths.map((s, i) => (
-                    <li key={i}>• {s}</li>
-                  ))}
-                </ul>
               </div>
 
-              <div className="p-3.5 bg-rose-500/[0.04] border border-rose-500/20 rounded-xl flex flex-col gap-2">
-                <h4 className="text-xs font-semibold text-rose-300 flex items-center gap-1.5">
-                  <XCircle className="w-4 h-4" />
-                  <span>Biggest Weaknesses</span>
-                </h4>
-                <ul className="flex flex-col gap-1.5 text-xs text-slate-200 leading-relaxed">
-                  {analysis.explanation.biggestWeaknesses.map((w, i) => (
-                    <li key={i}>• {w}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-
-            <div className="bg-[#090d14] border border-white/[0.07] rounded-xl grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-white/[0.06] text-xs leading-relaxed">
-              <div className="p-3.5 flex flex-col gap-3">
-                <div className="flex flex-col gap-1">
-                  <span className="font-semibold text-cyan-300">Financial Health Assessment</span>
-                  <p className="text-slate-300">{analysis.explanation.financialHealthAssessment}</p>
+              <div className="text-[10px] font-mono text-slate-400 space-y-1 pt-1 border-t border-[#1b2230]">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="w-3 h-3 text-cyan-400" />
+                    Fetched:
+                  </span>
+                  <span className="text-slate-200 tabular-nums">{analysis.fetchedAt}</span>
                 </div>
-                <div className="pt-3 border-t border-white/[0.06] flex flex-col gap-1">
-                  <span className="font-semibold text-cyan-300">Valuation Assessment</span>
-                  <p className="text-slate-300">{analysis.explanation.valuationAssessment}</p>
+                <div className="flex items-center justify-between">
+                  <span>Latest Filing Period:</span>
+                  <span className="text-slate-200">{analysis.latestReportingPeriod || 'TTM'}</span>
                 </div>
-              </div>
-              <div className="p-3.5 flex flex-col gap-3">
-                <div className="flex flex-col gap-1">
-                  <span className="font-semibold text-cyan-300">Earnings Growth Sustainability</span>
-                  <p className="text-slate-300">{analysis.explanation.earningsGrowthSustainability}</p>
-                </div>
-                <div className="pt-3 border-t border-white/[0.06] flex flex-col gap-1">
-                  <span className="font-semibold text-cyan-300">Competitive Advantage &amp; Moat</span>
-                  <p className="text-slate-300">{analysis.explanation.competitiveAdvantageAssessment}</p>
+                <div className="flex items-center justify-between">
+                  <span>Sources ({analysis.dataCompletenessPct}% fields):</span>
+                  <span className="text-emerald-300">{analysis.sourceNotes.join(' + ')}</span>
                 </div>
               </div>
             </div>
 
-            <div className="bg-[#090d14] border border-white/[0.07] rounded-xl grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-white/[0.06] text-xs leading-relaxed">
-              <div className="p-3.5 flex flex-col gap-1.5">
-                <span className="font-semibold text-amber-300">Potential Financial Risks</span>
-                <ul className="flex flex-col gap-1 text-slate-300">
-                  {analysis.explanation.potentialRisks.map((risk, i) => (
-                    <li key={i}>• {risk}</li>
-                  ))}
-                </ul>
+            {/* Right: 5-Pillar Weighted Score Visualization */}
+            <div className="lg:col-span-2 bg-[#0e1118] border border-[#1f2533] rounded-xl p-4 space-y-3 font-mono">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <BarChart3 className="w-4 h-4 text-emerald-400" />
+                  <span>WEIGHTED 100-POINT FUNDAMENTAL PILLAR BREAKDOWN</span>
+                </h3>
+                <span className="text-[10px] text-slate-400">Sector-Adjusted Benchmarks</span>
               </div>
-              <div className="p-3.5 flex flex-col gap-1.5">
-                <span className="font-semibold text-cyan-300">Industry Competitor Comparison</span>
-                <p className="text-slate-300">{analysis.explanation.competitorComparisonSummary}</p>
-                <p className="text-[11px] text-slate-500 mt-auto pt-1.5">
-                  {analysis.explanation.disclaimer}
-                </p>
-              </div>
-            </div>
-          </section>
-
-          {/* Historical Growth & Consistency Charts */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <HistoricalFinancialsChart
-              annual={raw.annualHistory}
-              quarterly={raw.quarterlyHistory}
-              currency={raw.currency}
-            />
-            <MarginConsistencyChart annual={raw.annualHistory} />
-          </div>
-
-          {/* 6 Detailed Metric Pillars (A - F) */}
-          <PillarCard
-            title="A. Valuation (Trailing vs Forward Estimates)"
-            icon={<Scale className="w-4 h-4 text-cyan-400" />}
-            scoreDetail={analysis.categories.valuation}
-            fields={analysis.pillars.valuation}
-          />
-
-          <PillarCard
-            title="B. Profitability"
-            icon={<BarChart3 className="w-4 h-4 text-emerald-400" />}
-            scoreDetail={analysis.categories.profitability}
-            fields={analysis.pillars.profitability}
-          />
-
-          <div className="flex flex-col gap-4">
-            <PillarCard
-              title="C. Growth & Earnings Surprises"
-              icon={<TrendingUp className="w-4 h-4 text-cyan-400" />}
-              scoreDetail={analysis.categories.growth}
-              fields={analysis.pillars.growth}
-            />
-
-            {raw.earningsSurprises.length > 0 && (
-              <div className="p-4 sm:p-5 bg-[#0d1118] border border-white/[0.08] rounded-xl flex flex-col gap-3">
-                <h4 className="text-xs font-semibold text-slate-200">
-                  Quarterly EPS Actual vs Consensus Estimate
-                </h4>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {raw.earningsSurprises.map((q) => {
-                    const beat = (q.surprisePct ?? 0) >= 0;
-                    return (
-                      <div key={q.quarter} className="p-3 bg-[#090d14] border border-white/[0.07] rounded-lg text-xs">
-                        <div className="text-[11px] font-mono text-slate-400">{q.quarter}</div>
-                        <div className="flex items-baseline justify-between mt-1.5 font-mono tabular-nums">
-                          <span className="text-white font-bold">
-                            Act: {q.epsActual !== null ? `$${q.epsActual.toFixed(2)}` : 'N/A'}
-                          </span>
-                          <span className="text-slate-400 text-[11px]">
-                            Est: {q.epsEstimate !== null ? `$${q.epsEstimate.toFixed(2)}` : 'N/A'}
-                          </span>
+              <div className="space-y-2.5">
+                {Object.values(analysis.categories).map((cat) => {
+                  const pct = Math.round(cat.normalizedPct);
+                  const barColor =
+                    pct >= 72
+                      ? 'bg-emerald-500'
+                      : pct >= 54
+                      ? 'bg-cyan-500'
+                      : pct >= 40
+                      ? 'bg-amber-500'
+                      : 'bg-rose-500';
+                  return (
+                    <div key={cat.key} className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <div className="flex items-center gap-2">
+                          <span className="text-slate-100 font-bold">{cat.label}</span>
+                          <span className="text-[9.5px] text-slate-500">({cat.weight} pts max)</span>
+                          <span className="text-[9.5px] text-slate-400 hidden sm:inline">· {cat.summary}</span>
                         </div>
-                        <div className={`text-[11px] font-mono font-semibold mt-1 tabular-nums ${beat ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {q.surprisePct !== null ? `${q.surprisePct >= 0 ? '+' : ''}${q.surprisePct.toFixed(1)}% Surprise` : 'N/A'}
+                        <div className="tabular-nums">
+                          <strong className="text-white">{cat.score.toFixed(1)}</strong>
+                          <span className="text-slate-500">/{cat.weight}</span>
+                          <span
+                            className={`ml-2 text-[10px] font-bold ${
+                              pct >= 72
+                                ? 'text-emerald-400'
+                                : pct >= 54
+                                ? 'text-cyan-300'
+                                : pct >= 40
+                                ? 'text-amber-300'
+                                : 'text-rose-400'
+                            }`}
+                          >
+                            ({pct}/100)
+                          </span>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
+                      <div className="w-full h-2 bg-[#080b10] rounded-full overflow-hidden border border-[#1c2333]">
+                        <div
+                          className={`h-full ${barColor} transition-all duration-500`}
+                          style={{ width: `${Math.max(4, pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            )}
+            </div>
           </div>
 
-          <PillarCard
-            title="D. Financial Health & Balance Sheet"
-            icon={<ShieldCheck className="w-4 h-4 text-emerald-400" />}
-            scoreDetail={analysis.categories.financialHealth}
-            fields={analysis.pillars.financialHealth}
-          />
-
-          <PillarCard
-            title="E. Management, Ownership & Capital Allocation"
-            icon={<Users className="w-4 h-4 text-cyan-400" />}
-            scoreDetail={analysis.categories.management}
-            fields={analysis.pillars.management}
-          />
-
-          {/* F. Competitive Advantage */}
-          <section className="p-4 sm:p-5 bg-[#0d1118] border border-white/[0.08] rounded-xl flex flex-col gap-3.5">
-            <div className="flex items-center justify-between pb-2.5 border-b border-white/[0.07]">
-              <div className="flex items-center gap-2">
-                <Award className="w-4 h-4 text-amber-400" />
-                <h3 className="text-sm font-semibold text-white">
-                  F. Competitive Advantage &amp; Economic Moat
+          {/* Historical Performance Charts (Quarterly / Annual) */}
+          <div className="bg-[#0e1118] border border-[#1f2533] rounded-xl p-3.5 sm:p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-white font-mono">
+                  FINANCIAL STATEMENT TRENDS ({historyMode})
                 </h3>
+                <p className="text-[10px] text-slate-400 font-mono">
+                  Revenue, Free Cash Flow, EPS, and Operating Margin trajectory from SEC &amp; company filings
+                </p>
               </div>
-              <span className="text-xs font-semibold text-cyan-300">
-                Moat: {analysis.competitiveAdvantage.moatRating}
-              </span>
-            </div>
-
-            <div className="bg-[#090d14] border border-white/[0.07] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.06]">
-              <div className="p-3.5">
-                <div className="text-xs text-slate-400">Gross Margin Consistency</div>
-                <div className="text-base font-bold font-mono text-white tabular-nums mt-1">
-                  {analysis.competitiveAdvantage.grossMarginConsistencyScore !== null
-                    ? `${analysis.competitiveAdvantage.grossMarginConsistencyScore.toFixed(0)} / 100`
-                    : 'N/A'}
-                </div>
-                <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                  {analysis.competitiveAdvantage.grossMarginStdDevPct !== null
-                    ? `Std Dev: ±${analysis.competitiveAdvantage.grossMarginStdDevPct.toFixed(1)}%`
-                    : 'Insufficient multi-year gross margin data'}
-                </div>
-              </div>
-
-              <div className="p-3.5">
-                <div className="text-xs text-slate-400">ROIC Consistency</div>
-                <div className="text-base font-bold font-mono text-white tabular-nums mt-1">
-                  {analysis.competitiveAdvantage.roicConsistencyScore !== null
-                    ? `${analysis.competitiveAdvantage.roicConsistencyScore.toFixed(0)} / 100`
-                    : 'N/A'}
-                </div>
-                <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                  {analysis.competitiveAdvantage.roicAvgPct !== null
-                    ? `Multi-Year Avg ROIC: ${analysis.competitiveAdvantage.roicAvgPct.toFixed(1)}%`
-                    : 'ROIC history unavailable'}
-                </div>
-              </div>
-
-              <div className="p-3.5">
-                <div className="text-xs text-slate-400">Revenue Stability</div>
-                <div className="text-base font-bold font-mono text-white tabular-nums mt-1">
-                  {analysis.competitiveAdvantage.revenueStabilityScore !== null
-                    ? `${analysis.competitiveAdvantage.revenueStabilityScore.toFixed(0)} / 100`
-                    : 'N/A'}
-                </div>
-                <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                  {analysis.competitiveAdvantage.revenueGrowthYearsPositive !== null
-                    ? `${analysis.competitiveAdvantage.revenueGrowthYearsPositive} positive growth transitions (${analysis.competitiveAdvantage.revenueYearsObserved} yrs)`
-                    : 'Insufficient multi-year revenue'}
-                </div>
+              <div className="inline-flex rounded-lg bg-[#080a0f] border border-[#22293a] p-0.5 text-[10px] font-mono">
+                <button
+                  type="button"
+                  onClick={() => setHistoryMode('QUARTERLY')}
+                  className={`px-2.5 py-1 rounded cursor-pointer ${
+                    historyMode === 'QUARTERLY' ? 'bg-cyan-500/20 text-cyan-300 font-bold' : 'text-slate-400'
+                  }`}
+                >
+                  Quarterly
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistoryMode('ANNUAL')}
+                  className={`px-2.5 py-1 rounded cursor-pointer ${
+                    historyMode === 'ANNUAL' ? 'bg-cyan-500/20 text-cyan-300 font-bold' : 'text-slate-400'
+                  }`}
+                >
+                  Annual
+                </button>
               </div>
             </div>
 
-            <div className="bg-[#090d14] border border-white/[0.07] rounded-xl grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-white/[0.06] text-xs leading-relaxed">
-              <div className="p-3.5">
-                <div className="font-semibold text-cyan-300 mb-1">Market Share Trend Proxy</div>
-                <p className="text-slate-300">{analysis.competitiveAdvantage.marketShareTrend}</p>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+              <MiniBarChart
+                title="Revenue"
+                points={historySeries}
+                valueKey="revenue"
+                formatVal={(v) => formatCompactCurrency(v)}
+                positiveColor="#06b6d4"
+              />
+              <MiniBarChart
+                title="Free Cash Flow"
+                points={historySeries}
+                valueKey="freeCashFlow"
+                formatVal={(v) => formatCompactCurrency(v)}
+                positiveColor="#10b981"
+              />
+              <MiniBarChart
+                title="Net Income"
+                points={historySeries}
+                valueKey="netIncome"
+                formatVal={(v) => formatCompactCurrency(v)}
+                positiveColor="#3b82f6"
+              />
+              <MiniBarChart
+                title="Operating Margin %"
+                points={historySeries}
+                valueKey="operatingMarginPct"
+                formatVal={(v) => (v !== null ? `${v.toFixed(1)}%` : 'N/A')}
+                positiveColor="#a855f7"
+              />
+            </div>
+          </div>
+
+          {/* AI Fundamental Thesis */}
+          <section className="bg-[#0e1118] border border-[#232b3d] rounded-xl p-4 space-y-3 font-mono">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#1c2333] pb-2.5">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-cyan-400" />
+                <div>
+                  <h3 className="text-xs font-bold text-white">
+                    FUNDAMENTAL RESEARCH THESIS &amp; VERDICT
+                  </h3>
+                  <p className="text-[10px] text-slate-400">
+                    Source: {analysis.thesis.source === 'gemini-ai' ? 'Gemini AI Fundamental Strategist' : 'Deterministic Audited Fundamental Engine'}
+                  </p>
+                </div>
               </div>
-              <div className="p-3.5">
-                <div className="font-semibold text-amber-300 mb-1">Customer Concentration</div>
-                <p className="text-slate-300">{analysis.competitiveAdvantage.customerConcentration}</p>
+              {aiConfigured && analysis.thesis.source !== 'gemini-ai' && (
+                <button
+                  type="button"
+                  onClick={handleGenerateAiThesis}
+                  disabled={aiLoading}
+                  className="px-3 py-1 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 rounded text-[10.5px] text-cyan-200 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {aiLoading ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                  <span>{aiLoading ? 'Synthesizing...' : 'Deepen with Gemini AI'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="p-3 rounded-lg bg-[#090c12] border border-[#1e2638] text-xs text-slate-100 font-bold">
+              {analysis.thesis.headline}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+              <div className="p-3 rounded-lg bg-emerald-500/[0.06] border border-emerald-500/30 space-y-1.5">
+                <div className="text-emerald-300 font-bold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>BIGGEST STRENGTHS</span>
+                </div>
+                <ul className="space-y-1 text-slate-200 list-disc list-inside">
+                  {analysis.thesis.biggestStrengths.map((s, idx) => (
+                    <li key={idx}>{s}</li>
+                  ))}
+                </ul>
               </div>
-              <div className="p-3.5">
-                <div className="font-semibold text-emerald-300 mb-1">Competitive Positioning</div>
-                <p className="text-slate-300">{analysis.competitiveAdvantage.competitivePositioning}</p>
+              <div className="p-3 rounded-lg bg-rose-500/[0.06] border border-rose-500/30 space-y-1.5">
+                <div className="text-rose-300 font-bold flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>BIGGEST WEAKNESSES &amp; KEY RISKS</span>
+                </div>
+                <ul className="space-y-1 text-slate-200 list-disc list-inside">
+                  {analysis.thesis.biggestWeaknesses.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                  {analysis.thesis.keyRisks.slice(0, 2).map((r, idx) => (
+                    <li key={`r-${idx}`} className="text-amber-200/90">Risk: {r}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[10.5px] text-slate-300">
+              <div className="p-2.5 rounded-lg bg-[#090c12] border border-[#1d2434]">
+                <span className="text-cyan-300 font-bold block mb-0.5">Financial Health Assessment</span>
+                {analysis.thesis.financialHealthAssessment}
+              </div>
+              <div className="p-2.5 rounded-lg bg-[#090c12] border border-[#1d2434]">
+                <span className="text-cyan-300 font-bold block mb-0.5">Earnings Quality &amp; Sustainability</span>
+                {analysis.thesis.earningsSustainability}
+              </div>
+              <div className="p-2.5 rounded-lg bg-[#090c12] border border-[#1d2434]">
+                <span className="text-cyan-300 font-bold block mb-0.5">Valuation Verdict</span>
+                {analysis.thesis.valuationVerdict}
+              </div>
+              <div className="p-2.5 rounded-lg bg-[#090c12] border border-[#1d2434]">
+                <span className="text-cyan-300 font-bold block mb-0.5">Competitive Advantage &amp; Moat</span>
+                {analysis.thesis.competitiveAdvantage}
               </div>
             </div>
           </section>
 
-          {/* Industry Competitors Comparison Chart & Table */}
-          {analysis.peers.length > 0 && (
-            <section className="p-4 sm:p-5 bg-[#0d1118] border border-white/[0.08] rounded-xl flex flex-col gap-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/[0.07]">
-                <h3 className="text-sm font-semibold text-white">
-                  Industry Competitor Comparison ({raw.industry || raw.sector || 'Peers'})
-                </h3>
-                <span className="text-xs text-slate-400">
-                  Click any peer to open full analysis
-                </span>
-              </div>
+          {/* Sections A through F */}
+          <MetricSectionGrid
+            title="A. PROFITABILITY INDICATORS"
+            subtitle="Capital returns & margin efficiency relative to sector benchmarks"
+            icon={<Award className="w-4 h-4 text-emerald-400" />}
+            items={analysis.sections.profitability}
+          />
+          <MetricSectionGrid
+            title="B. GROWTH INDICATORS"
+            subtitle="Trailing & forward top-line, EPS, cash-flow compounding & consensus surprises"
+            icon={<TrendingUp className="w-4 h-4 text-cyan-400" />}
+            items={analysis.sections.growth}
+          />
+          <MetricSectionGrid
+            title="C. FINANCIAL HEALTH & BALANCE SHEET STRENGTH"
+            subtitle="Leverage, liquidity, interest coverage, Free Cash Flow & net cash buffer"
+            icon={<ShieldCheck className="w-4 h-4 text-emerald-400" />}
+            items={analysis.sections.financialHealth}
+          />
+          <MetricSectionGrid
+            title="D. VALUATION INDICATORS"
+            subtitle="Trailing/Forward multiples, PEG, EV/EBITDA & EV/FCF (negative earnings shown as N/M)"
+            icon={<BarChart3 className="w-4 h-4 text-amber-400" />}
+            items={analysis.sections.valuation}
+          />
+          <MetricSectionGrid
+            title="E. MANAGEMENT, OWNERSHIP & CAPITAL ALLOCATION"
+            subtitle="Insider ownership, open-market insider buys/sells, institutional backing & share dilution vs buybacks"
+            icon={<Users className="w-4 h-4 text-cyan-400" />}
+            items={analysis.sections.management}
+          />
+          <MetricSectionGrid
+            title="F. COMPETITIVE ADVANTAGE & BUSINESS QUALITY"
+            subtitle="Scale trajectory, multi-period margin consistency, ROIC durability & competitive moat"
+            icon={<Building2 className="w-4 h-4 text-purple-400" />}
+            items={analysis.sections.competitiveAdvantage}
+          />
 
-              {/* Visual Score Comparison Bars */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-                {[
-                  {
-                    symbol: raw.symbol,
-                    name: raw.name,
-                    score: analysis.totalScore,
-                    isTarget: true,
-                  },
-                  ...analysis.peers.map((p) => ({
-                    symbol: p.symbol,
-                    name: p.name,
-                    score: p.fundamentalScore,
-                    isTarget: false,
-                  })),
-                ].map((item) => (
-                  <button
-                    key={item.symbol}
-                    type="button"
-                    onClick={() => !item.isTarget && void runAnalysis(item.symbol)}
-                    className={`p-3 rounded-lg border text-left transition-colors ${
-                      item.isTarget
-                        ? 'bg-cyan-500/[0.08] border-cyan-500/35'
-                        : 'bg-[#090d14] border-white/[0.07] hover:border-cyan-500/35 cursor-pointer'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-xs font-mono">
-                      <span className="font-bold text-white">
-                        {item.symbol} {item.isTarget ? '(Target)' : ''}
-                      </span>
-                      <span className="font-bold tabular-nums" style={{ color: scoreColorHex(item.score) }}>
-                        {item.score.toFixed(1)}
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 bg-[#121824] rounded-full overflow-hidden mt-2">
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${Math.min(100, Math.max(0, item.score))}%`,
-                          backgroundColor: scoreColorHex(item.score),
-                        }}
-                      />
-                    </div>
-                    <div className="text-[11px] text-slate-400 truncate mt-1.5">{item.name}</div>
-                  </button>
-                ))}
+          {/* Industry Competitor Comparison */}
+          {analysis.competitors.length > 0 && (
+            <section className="bg-[#0e1118] border border-[#1f2533] rounded-xl overflow-hidden font-mono">
+              <div className="px-4 py-2.5 border-b border-[#1b2230] bg-[#111520]">
+                <h3 className="text-xs font-bold text-white">INDUSTRY COMPETITOR COMPARISON</h3>
+                <p className="text-[10px] text-slate-400">
+                  Live peer benchmarks for {analysis.symbol} — click any competitor row to analyze it deeply
+                </p>
               </div>
-
-              <div className="overflow-x-auto bg-[#090d14] border border-white/[0.07] rounded-xl">
-                <table className="w-full text-left border-collapse min-w-[780px] text-xs">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-[11px]">
                   <thead>
-                    <tr className="border-b border-white/[0.07] text-[11px] font-medium text-slate-400">
-                      <th className="py-2.5 px-3">Company</th>
-                      <th className="py-2.5 px-2.5 text-right">Score</th>
-                      <th className="py-2.5 px-2.5">Verdict</th>
-                      <th className="py-2.5 px-2.5 text-right">Mkt Cap</th>
-                      <th className="py-2.5 px-2.5 text-right">P/E</th>
-                      <th className="py-2.5 px-2.5 text-right">Fwd P/E</th>
-                      <th className="py-2.5 px-2.5 text-right">Gross Mgn</th>
-                      <th className="py-2.5 px-2.5 text-right">Op Mgn</th>
-                      <th className="py-2.5 px-2.5 text-right">ROIC</th>
-                      <th className="py-2.5 px-2.5 text-right">Rev YoY</th>
-                      <th className="py-2.5 px-2.5 text-right">Debt/EBITDA</th>
+                    <tr className="bg-[#090c12] border-b border-[#1b2230] text-[9.5px] uppercase text-slate-400">
+                      <th className="py-2 px-3">Ticker</th>
+                      <th className="py-2 px-3">Company</th>
+                      <th className="py-2 px-3 text-right">Price</th>
+                      <th className="py-2 px-3 text-right">MCap</th>
+                      <th className="py-2 px-3 text-center">Score</th>
+                      <th className="py-2 px-3 text-right">P/E</th>
+                      <th className="py-2 px-3 text-right">Fwd P/E</th>
+                      <th className="py-2 px-3 text-right">Rev YoY</th>
+                      <th className="py-2 px-3 text-right">Op Margin</th>
+                      <th className="py-2 px-3 text-right">ROIC</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/[0.05] font-mono">
-                    <tr className="bg-cyan-500/[0.06]">
-                      <td className="py-2.5 px-3 font-bold text-cyan-200">{raw.symbol} (Target)</td>
-                      <td className="py-2.5 px-2.5 text-right font-bold tabular-nums text-white">{analysis.totalScore.toFixed(1)}</td>
-                      <td className="py-2.5 px-2.5 font-sans text-[11px] font-medium text-cyan-300">{analysis.explanation.verdictClass}</td>
-                      <td className="py-2.5 px-2.5 text-right tabular-nums text-slate-200">{formatCompactCurrency(raw.marketCap, raw.currency)}</td>
-                      <td className="py-2.5 px-2.5 text-right tabular-nums">{raw.trailingPE !== null ? `${raw.trailingPE.toFixed(1)}x` : 'N/A'}</td>
-                      <td className="py-2.5 px-2.5 text-right tabular-nums">{raw.forwardPE !== null ? `${raw.forwardPE.toFixed(1)}x` : 'N/A'}</td>
-                      <td className="py-2.5 px-2.5 text-right tabular-nums">{raw.grossMarginPct !== null ? `${raw.grossMarginPct.toFixed(1)}%` : 'N/A'}</td>
-                      <td className="py-2.5 px-2.5 text-right tabular-nums">{raw.operatingMarginPct !== null ? `${raw.operatingMarginPct.toFixed(1)}%` : 'N/A'}</td>
-                      <td className="py-2.5 px-2.5 text-right tabular-nums">{raw.roicPct !== null ? `${raw.roicPct.toFixed(1)}%` : 'N/A'}</td>
-                      <td className="py-2.5 px-2.5 text-right tabular-nums">{raw.revenueGrowthYoYPct !== null ? `${raw.revenueGrowthYoYPct.toFixed(1)}%` : 'N/A'}</td>
-                      <td className="py-2.5 px-2.5 text-right tabular-nums">{raw.debtToEbitda !== null ? `${raw.debtToEbitda.toFixed(2)}x` : 'N/A'}</td>
-                    </tr>
-                    {analysis.peers.map((p) => (
+                  <tbody className="divide-y divide-[#181e2c]">
+                    {analysis.competitors.map((peer) => (
                       <tr
-                        key={p.symbol}
-                        onClick={() => void runAnalysis(p.symbol)}
-                        className="hover:bg-white/[0.03] cursor-pointer transition-colors"
+                        key={peer.symbol}
+                        onClick={() => void loadSymbol(peer.symbol)}
+                        className="hover:bg-[#151a26] cursor-pointer transition-colors"
                       >
-                        <td className="py-2.5 px-3 font-semibold text-white">{p.symbol}</td>
-                        <td className="py-2.5 px-2.5 text-right font-bold tabular-nums" style={{ color: scoreColorHex(p.fundamentalScore) }}>
-                          {p.fundamentalScore.toFixed(1)}
+                        <td className="py-2 px-3 font-bold text-cyan-300">{peer.symbol}</td>
+                        <td className="py-2 px-3 text-slate-200 truncate max-w-[180px]">{peer.companyName}</td>
+                        <td className="py-2 px-3 text-right tabular-nums">
+                          {peer.price !== null ? `$${peer.price.toFixed(2)}` : 'N/A'}
                         </td>
-                        <td className="py-2.5 px-2.5 font-sans text-[11px] text-slate-300">{p.verdictClass}</td>
-                        <td className="py-2.5 px-2.5 text-right tabular-nums text-slate-300">{formatCompactCurrency(p.marketCap)}</td>
-                        <td className="py-2.5 px-2.5 text-right tabular-nums text-slate-300">{p.peRatio !== null ? `${p.peRatio.toFixed(1)}x` : 'N/A'}</td>
-                        <td className="py-2.5 px-2.5 text-right tabular-nums text-slate-300">{p.forwardPE !== null ? `${p.forwardPE.toFixed(1)}x` : 'N/A'}</td>
-                        <td className="py-2.5 px-2.5 text-right tabular-nums text-slate-300">{p.grossMarginPct !== null ? `${p.grossMarginPct.toFixed(1)}%` : 'N/A'}</td>
-                        <td className="py-2.5 px-2.5 text-right tabular-nums text-slate-300">{p.operatingMarginPct !== null ? `${p.operatingMarginPct.toFixed(1)}%` : 'N/A'}</td>
-                        <td className="py-2.5 px-2.5 text-right tabular-nums text-slate-300">{p.roicPct !== null ? `${p.roicPct.toFixed(1)}%` : 'N/A'}</td>
-                        <td className="py-2.5 px-2.5 text-right tabular-nums text-slate-300">{p.revenueGrowthYoYPct !== null ? `${p.revenueGrowthYoYPct.toFixed(1)}%` : 'N/A'}</td>
-                        <td className="py-2.5 px-2.5 text-right tabular-nums text-slate-300">{p.debtToEbitda !== null ? `${p.debtToEbitda.toFixed(2)}x` : 'N/A'}</td>
+                        <td className="py-2 px-3 text-right tabular-nums">
+                          {formatCompactCurrency(peer.marketCap)}
+                        </td>
+                        <td className="py-2 px-3 text-center">
+                          <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-bold">
+                            {peer.overallScore ?? 'N/A'}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums">
+                          {peer.peRatio !== null ? `${peer.peRatio.toFixed(1)}x` : 'N/M'}
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums">
+                          {peer.forwardPe !== null ? `${peer.forwardPe.toFixed(1)}x` : 'N/A'}
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums">
+                          {peer.revenueGrowthYoYPct !== null ? `${peer.revenueGrowthYoYPct.toFixed(1)}%` : 'N/A'}
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums">
+                          {peer.operatingMarginPct !== null ? `${peer.operatingMarginPct.toFixed(1)}%` : 'N/A'}
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums">
+                          {peer.roicPct !== null ? `${peer.roicPct.toFixed(1)}%` : 'N/A'}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

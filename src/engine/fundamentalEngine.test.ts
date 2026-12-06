@@ -1,515 +1,291 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  analyzeFundamentals,
-  classifyFundamentalScore,
-  resolveIndustryProfile,
-} from './fundamentalEngine.ts';
+  classifyIndustryBucket,
+  evaluateFundamentals,
+} from './fundamentalEngine';
 import {
-  analyzeStockFundamentalsWithPeers,
-  buildCandidateSymbolList,
-  runFundamentalScreener,
-  runFundamentalScreenerChunked,
+  isBadStockCandidate,
+  isGoodStockCandidate,
+  matchesFundamentalFilters,
   sortFundamentalRows,
-  toFundamentalScreenerRow,
-} from './fundamentalScreener.ts';
-import { RawFundamentalData } from '../types/fundamental.ts';
+  toScreenerRow,
+} from './fundamentalScreener';
+import {
+  FundamentalScreenerFilters,
+  RawFundamentalPayload,
+} from '../types/fundamental';
 
-function makeBaseRaw(overrides: Partial<RawFundamentalData> = {}): RawFundamentalData {
+function makeBaseRaw(overrides: Partial<RawFundamentalPayload> = {}): RawFundamentalPayload {
   return {
     symbol: 'TEST',
-    name: 'Test Corp',
-    exchange: 'NASDAQ',
-    currency: 'USD',
-    price: 100,
-    marketCap: 50_000_000_000,
-    enterpriseValue: 52_000_000_000,
+    companyName: 'Test Corp.',
+    exchange: 'NMS',
     sector: 'Technology',
     industry: 'Software - Infrastructure',
     country: 'United States',
-    businessSummary: 'Enterprise software provider.',
-    employees: 5000,
-    latestAnnualPeriod: '2025-12-31',
-    latestQuarterlyPeriod: '2026-09-30',
-    fetchedAt: new Date().toISOString(),
-    sources: ['Yahoo Finance QuoteSummary', 'Yahoo Finance Fundamentals Timeseries'],
-    trailingPE: 24,
-    forwardPE: 20,
-    pegRatio: 1.2,
-    priceToSales: 5.5,
-    priceToBook: 6.0,
-    evToEbitda: 17,
-    evToFcf: 20,
-    evToRevenue: 5.7,
-    dividendYieldPct: 0.5,
-    trailingEps: 4.16,
-    forwardEps: 5.0,
-    negativeTrailingEarnings: false,
-    negativeForwardEarnings: false,
-    ffo: null,
-    ffoPerShare: null,
-    priceToFfo: null,
-    evToFfo: null,
-    affoProxy: null,
-    roePct: 28,
-    roaPct: 14,
-    roicPct: 24,
-    grossMarginPct: 76,
-    operatingMarginPct: 28,
-    netMarginPct: 22,
-    ebitdaMarginPct: 32,
-    revenueGrowthYoYPct: 18,
-    revenueCagr5yPct: 19,
-    revenueCagrYears: 5,
-    epsGrowthYoYPct: 22,
-    epsGrowth5yPct: 21,
-    epsGrowthYears: 5,
+    website: 'https://example.com',
+    currency: 'USD',
+    price: 150,
+    marketCap: 250e9,
+    enterpriseValue: 245e9,
+    sharesOutstanding: 1.66e9,
+    priorSharesOutstanding: 1.71e9,
+    latestReportingPeriod: '2026-09-30',
+    fetchedAt: '2026-12-04 08:30:15 ET',
+    dataSource: 'yahoo-sec-blended',
+    sourceNotes: ['Yahoo Finance quoteSummary', 'SEC EDGAR XBRL'],
+    roePct: 32,
+    roaPct: 16,
+    roicPct: 26,
+    grossMarginPct: 74,
+    operatingMarginPct: 31,
+    netMarginPct: 25,
+    ebitdaMarginPct: 36,
+    revenueGrowthYoYPct: 22,
+    revenueCagr5YPct: 19,
+    epsGrowthYoYPct: 24,
+    epsCagr5YPct: 21,
     forwardEpsGrowthPct: 20,
-    forwardRevenueGrowthPct: 17,
-    fcfGrowthYoYPct: 24,
-    earningsSurprises: [
-      { quarter: '2026-09-30', epsActual: 1.15, epsEstimate: 1.05, surprisePct: 9.5 },
-      { quarter: '2026-06-30', epsActual: 1.08, epsEstimate: 1.01, surprisePct: 6.9 },
-    ],
-    debtToEquityRatio: 0.35,
-    debtToEbitda: 0.9,
-    currentRatio: 2.1,
-    quickRatio: 1.9,
-    interestCoverage: 22,
-    freeCashFlow: 2_500_000_000,
-    operatingCashFlow: 2_900_000_000,
-    cashToDebtRatio: 1.4,
-    totalCash: 7_000_000_000,
-    totalDebt: 5_000_000_000,
-    ebitda: 3_000_000_000,
-    totalRevenue: 9_000_000_000,
-    equityToAssetsPct: 48,
-    insiderOwnershipPct: 4.2,
-    insiderBuyCount6m: 5,
-    insiderSellCount6m: 2,
-    insiderNetShares6m: 150000,
-    insiderNetActivityPct: 0.8,
-    institutionalOwnershipPct: 74,
-    institutionalCount: 950,
-    institutionalChangePct: 3.5,
-    sharesOutstanding: 500_000_000,
-    shareDilutionYoYPct: -1.6,
-    shareBuybackYieldPct: 2.4,
-    netBuybackAmount: 1_200_000_000,
+    fcfGrowthYoYPct: 23,
+    earningsSurpriseAvgPct: 6.5,
+    earningsBeatCount: 4,
+    earningsTotalQuarters: 4,
+    debtToEquity: 0.3,
+    debtToEbitda: 0.7,
+    currentRatio: 2.4,
+    quickRatio: 2.1,
+    interestCoverage: 28,
+    freeCashFlowTTM: 22e9,
+    fcfMarginPct: 27,
+    totalCash: 35e9,
+    totalDebt: 15e9,
+    netCash: 20e9,
+    operatingCashFlowTTM: 26e9,
+    netIncomeTTM: 20e9,
+    ebitdaTTM: 28e9,
+    trailingEps: 12.0,
+    forwardEps: 14.4,
+    peRatio: 20.5,
+    forwardPe: 17.2,
+    pegRatio: 1.05,
+    priceToSales: 4.5,
+    priceToBook: 4.2,
+    evToEbitda: 13.5,
+    evToFcf: 14.0,
+    dividendYieldPct: 0.8,
+    insiderOwnershipPct: 4.5,
+    institutionalOwnershipPct: 76,
+    netInsiderShares6M: 250000,
+    insiderBuyTxCount6M: 3,
+    insiderSellTxCount6M: 0,
+    shareDilutionYoYPct: -2.9,
+    analystTargetPrice: 185,
+    analystCount: 28,
     annualHistory: [
-      {
-        period: '2023-12-31',
-        fiscalYear: 2023,
-        revenue: 6_400_000_000,
-        grossProfit: 4_736_000_000,
-        operatingIncome: 1_600_000_000,
-        ebit: 1_600_000_000,
-        ebitda: 1_900_000_000,
-        netIncome: 1_280_000_000,
-        eps: 2.5,
-        operatingCashFlow: 1_800_000_000,
-        capex: -250_000_000,
-        freeCashFlow: 1_550_000_000,
-        depreciationAmortization: 300_000_000,
-        ffo: null,
-        totalDebt: 5_500_000_000,
-        totalCash: 5_000_000_000,
-        totalAssets: 14_000_000_000,
-        stockholdersEquity: 8_000_000_000,
-        investedCapital: 8_500_000_000,
-        sharesDiluted: 515_000_000,
-        shareRepurchases: -800_000_000,
-        grossMarginPct: 74,
-        operatingMarginPct: 25,
-        netMarginPct: 20,
-        roicPct: 19,
-        source: 'yahoo',
-      },
-      {
-        period: '2024-12-31',
-        fiscalYear: 2024,
-        revenue: 7_600_000_000,
-        grossProfit: 5_700_000_000,
-        operatingIncome: 2_050_000_000,
-        ebit: 2_050_000_000,
-        ebitda: 2_400_000_000,
-        netIncome: 1_650_000_000,
-        eps: 3.3,
-        operatingCashFlow: 2_300_000_000,
-        capex: -300_000_000,
-        freeCashFlow: 2_000_000_000,
-        depreciationAmortization: 350_000_000,
-        ffo: null,
-        totalDebt: 5_200_000_000,
-        totalCash: 6_000_000_000,
-        totalAssets: 16_000_000_000,
-        stockholdersEquity: 9_000_000_000,
-        investedCapital: 8_200_000_000,
-        sharesDiluted: 508_000_000,
-        shareRepurchases: -1_000_000_000,
-        grossMarginPct: 75,
-        operatingMarginPct: 27,
-        netMarginPct: 21.7,
-        roicPct: 22,
-        source: 'yahoo',
-      },
-      {
-        period: '2025-12-31',
-        fiscalYear: 2025,
-        revenue: 9_000_000_000,
-        grossProfit: 6_840_000_000,
-        operatingIncome: 2_520_000_000,
-        ebit: 2_520_000_000,
-        ebitda: 3_000_000_000,
-        netIncome: 1_980_000_000,
-        eps: 4.16,
-        operatingCashFlow: 2_900_000_000,
-        capex: -400_000_000,
-        freeCashFlow: 2_500_000_000,
-        depreciationAmortization: 480_000_000,
-        ffo: null,
-        totalDebt: 5_000_000_000,
-        totalCash: 7_000_000_000,
-        totalAssets: 18_500_000_000,
-        stockholdersEquity: 10_500_000_000,
-        investedCapital: 8_500_000_000,
-        sharesDiluted: 500_000_000,
-        shareRepurchases: -1_200_000_000,
-        grossMarginPct: 76,
-        operatingMarginPct: 28,
-        netMarginPct: 22,
-        roicPct: 24,
-        source: 'yahoo',
-      },
+      { period: 'FY 2023', endDate: '2023-09-30', fiscalType: 'ANNUAL', revenue: 58e9, netIncome: 14e9, eps: 8.1, grossMarginPct: 72, operatingMarginPct: 29, netMarginPct: 24, freeCashFlow: 15e9 },
+      { period: 'FY 2024', endDate: '2024-09-30', fiscalType: 'ANNUAL', revenue: 69e9, netIncome: 17e9, eps: 10.0, grossMarginPct: 73, operatingMarginPct: 30, netMarginPct: 24.6, freeCashFlow: 18.5e9 },
+      { period: 'FY 2025', endDate: '2025-09-30', fiscalType: 'ANNUAL', revenue: 84e9, netIncome: 20e9, eps: 12.0, grossMarginPct: 74, operatingMarginPct: 31, netMarginPct: 25, freeCashFlow: 22e9 },
     ],
     quarterlyHistory: [],
+    peerSymbols: ['MSFT', 'ORCL'],
     ...overrides,
   };
 }
 
-test('Score classification bands match 0-100 institutional rubric', () => {
-  assert.equal(classifyFundamentalScore(94), 'Exceptional');
-  assert.equal(classifyFundamentalScore(83), 'Excellent');
-  assert.equal(classifyFundamentalScore(74), 'Good');
-  assert.equal(classifyFundamentalScore(63), 'Average');
-  assert.equal(classifyFundamentalScore(48), 'Weak');
-  assert.equal(classifyFundamentalScore(28), 'Very weak');
+test('evaluateFundamentals rewards strong compounders and populates A-F sections accurately', () => {
+  const strong = evaluateFundamentals(makeBaseRaw());
+  assert.equal(classifyIndustryBucket('Technology', 'Software - Infrastructure'), 'TECH_SOFTWARE');
+  assert.ok(strong.overallScore >= 85, `Expected score >= 85, got ${strong.overallScore}`);
+  assert.ok(strong.classification === 'Exceptional' || strong.classification === 'Excellent');
+  assert.equal(strong.verdict, 'STRONG BUY CANDIDATE');
+  assert.equal(isGoodStockCandidate(strong), true);
+  assert.equal(isBadStockCandidate(strong), false);
+  assert.equal(strong.sections.profitability.length, 7);
+  assert.equal(strong.sections.growth.length, 7);
+  assert.equal(strong.sections.financialHealth.length, 7);
+  assert.equal(strong.sections.valuation.length, 7);
+  assert.equal(strong.sections.management.length, 5);
+  assert.equal(strong.sections.competitiveAdvantage.length, 5);
 });
 
-test('Industry benchmark resolver distinguishes Banks, REITs, Software, Energy, and General', () => {
-  assert.equal(resolveIndustryProfile('Financial Services', 'Banks - Diversified').profile, 'FINANCIAL_BANK');
-  assert.equal(resolveIndustryProfile('Real Estate', 'REIT - Industrial').profile, 'REAL_ESTATE_REIT');
-  assert.equal(resolveIndustryProfile('Technology', 'Software - Infrastructure').profile, 'TECH_SOFTWARE');
-  assert.equal(resolveIndustryProfile('Energy', 'Oil & Gas Integrated').profile, 'ENERGY_MATERIALS');
-});
-
-test('High-quality software compounder achieves high score and BUY / STRONG BUY CANDIDATE', () => {
-  const res = analyzeFundamentals(makeBaseRaw());
-  assert.ok(res.totalScore >= 80, `Expected >= 80, got ${res.totalScore}`);
-  assert.ok(
-    res.explanation.verdictClass === 'STRONG BUY CANDIDATE' ||
-      res.explanation.verdictClass === 'BUY CANDIDATE'
-  );
-  assert.equal(res.competitiveAdvantage.moatRating, 'Wide');
-});
-
-test('Negative earnings and high-debt deteriorating company scores Weak/Very weak and flags P/E & PEG as N/A', () => {
-  const distressed = makeBaseRaw({
-    symbol: 'DEBTCO',
-    name: 'Distressed Co',
-    trailingPE: null,
-    forwardPE: null,
-    pegRatio: null,
-    trailingEps: -2.4,
-    forwardEps: -1.8,
-    negativeTrailingEarnings: true,
-    negativeForwardEarnings: true,
-    priceToSales: 14,
-    priceToBook: 9,
-    evToEbitda: null,
-    evToFcf: null,
-    roePct: -42,
-    roaPct: -18,
-    roicPct: -15,
-    grossMarginPct: 11,
-    operatingMarginPct: -22,
-    netMarginPct: -28,
-    ebitdaMarginPct: -15,
-    revenueGrowthYoYPct: -18,
-    revenueCagr5yPct: -12,
+test('evaluateFundamentals handles negative earnings as N/M (never cheap P/E) and flags weak/dilutive stocks', () => {
+  const weakRaw = makeBaseRaw({
+    symbol: 'WEAKCO',
+    companyName: 'Weak Distress Corp.',
+    roePct: -22,
+    roaPct: -9,
+    roicPct: -14,
+    grossMarginPct: 18,
+    operatingMarginPct: -16,
+    netMarginPct: -20,
+    ebitdaMarginPct: -10,
+    revenueGrowthYoYPct: -14,
+    revenueCagr5YPct: -6,
     epsGrowthYoYPct: -45,
-    epsGrowth5yPct: -30,
+    epsCagr5YPct: -20,
     forwardEpsGrowthPct: -15,
-    fcfGrowthYoYPct: -50,
-    debtToEquityRatio: 4.5,
-    debtToEbitda: null,
-    ebitda: -400_000_000,
-    freeCashFlow: -650_000_000,
+    fcfGrowthYoYPct: -60,
+    earningsSurpriseAvgPct: -12,
+    earningsBeatCount: 0,
+    debtToEquity: 4.8,
+    debtToEbitda: 8.5,
     currentRatio: 0.65,
-    quickRatio: 0.45,
-    interestCoverage: -2.1,
-    cashToDebtRatio: 0.08,
-    shareDilutionYoYPct: 16.5,
-    shareBuybackYieldPct: 0,
-    insiderNetActivityPct: -4.5,
-  });
-
-  const res = analyzeFundamentals(distressed);
-  assert.ok(res.totalScore < 40, `Expected < 40 for distressed company, got ${res.totalScore}`);
-  assert.ok(res.explanation.verdictClass === 'AVOID' || res.explanation.verdictClass === 'WEAK');
-
-  const peField = res.pillars.valuation.find((f) => f.key === 'peRatio');
-  const fpeField = res.pillars.valuation.find((f) => f.key === 'forwardPE');
-  const pegField = res.pillars.valuation.find((f) => f.key === 'pegRatio');
-  assert.equal(peField?.formatted, 'N/A (Neg. EPS)');
-  assert.equal(fpeField?.formatted, 'N/A (Neg. Est. EPS)');
-  assert.equal(pegField?.formatted, 'N/A (Neg. EPS)');
-  assert.equal(peField?.sentiment, 'weak');
-});
-
-test('Missing metrics are never treated as zero and are explicitly reported', () => {
-  const sparse = makeBaseRaw({
-    roicPct: null,
+    quickRatio: 0.42,
+    interestCoverage: 0.5,
+    freeCashFlowTTM: -850e6,
+    fcfMarginPct: -18,
+    totalCash: 120e6,
+    totalDebt: 3.8e9,
+    netCash: -3.68e9,
+    netIncomeTTM: -920e6,
+    ebitdaTTM: -400e6,
+    trailingEps: -3.4,
+    forwardEps: -2.1,
+    peRatio: null,
+    forwardPe: null,
     pegRatio: null,
-    interestCoverage: null,
-    insiderOwnershipPct: null,
-    shareDilutionYoYPct: null,
-    earningsSurprises: [],
-  });
-  const res = analyzeFundamentals(sparse);
-  assert.ok(res.missingMetrics.length >= 5);
-  assert.ok(res.dataCoveragePct < 100);
-  const roicField = res.pillars.profitability.find((f) => f.key === 'roic');
-  assert.equal(roicField?.value, null);
-  assert.equal(roicField?.formatted, 'N/A');
-  assert.equal(roicField?.sentiment, 'unavailable');
-});
-
-test('Bank profile skips non-bank metrics and evaluates Equity/Assets without penalizing N/A Debt/EBITDA', () => {
-  const bank = makeBaseRaw({
-    symbol: 'JPM',
-    name: 'JPMorgan Chase & Co.',
-    sector: 'Financial Services',
-    industry: 'Banks - Diversified',
-    grossMarginPct: null,
-    ebitdaMarginPct: null,
-    ebitda: null,
-    freeCashFlow: null,
-    debtToEbitda: null,
-    debtToEquityRatio: null,
-    currentRatio: null,
-    quickRatio: null,
+    priceToSales: 12.5,
+    priceToBook: 18.0,
     evToEbitda: null,
     evToFcf: null,
-    roePct: 18.0,
-    roaPct: 1.35,
-    operatingMarginPct: 38,
-    netMarginPct: 31,
-    trailingPE: 13.6,
-    forwardPE: 12.6,
-    pegRatio: 1.3,
-    priceToBook: 1.9,
-    equityToAssetsPct: 11.2,
-    revenueGrowthYoYPct: 8,
-    epsGrowthYoYPct: 12,
+    shareDilutionYoYPct: 14.5,
+    netInsiderShares6M: -600000,
+    insiderBuyTxCount6M: 0,
+    insiderSellTxCount6M: 9,
   });
 
-  const res = analyzeFundamentals(bank);
-  assert.equal(res.benchmarkProfile, 'FINANCIAL_BANK');
-  assert.ok(res.totalScore >= 70, `Expected healthy bank score >= 70, got ${res.totalScore}`);
-  const eqField = res.pillars.financialHealth.find((f) => f.key === 'equityToAssets');
-  assert.ok(eqField && eqField.sentiment === 'strong');
+  const weak = evaluateFundamentals(weakRaw);
+  assert.ok(weak.overallScore <= 38, `Expected weak score <= 38, got ${weak.overallScore}`);
+  assert.ok(weak.classification === 'Weak' || weak.classification === 'Very weak');
+  assert.equal(weak.verdict, 'AVOID');
+  assert.equal(isBadStockCandidate(weak), true);
+  assert.equal(isGoodStockCandidate(weak), false);
+
+  const peMetric = weak.sections.valuation.find((m) => m.key === 'peRatio');
+  const pegMetric = weak.sections.valuation.find((m) => m.key === 'pegRatio');
+  assert.ok(peMetric?.displayValue.startsWith('N/M'));
+  assert.ok(pegMetric?.displayValue.startsWith('N/M'));
+  assert.equal(peMetric?.status, 'negative');
 });
 
-test('REIT profile uses P/FFO and EV/FFO and tolerates REIT leverage', () => {
-  const reit = makeBaseRaw({
-    symbol: 'PLD',
-    name: 'Prologis Inc.',
-    sector: 'Real Estate',
-    industry: 'REIT - Industrial',
-    trailingPE: 32,
-    forwardPE: 30,
-    ffo: 5_200_000_000,
-    ffoPerShare: 5.5,
-    priceToFfo: 18.2,
-    evToFfo: 19.5,
-    affoProxy: 4_500_000_000,
-    debtToEbitda: 4.8,
-    debtToEquityRatio: 0.65,
-    roicPct: 7.5,
-    roePct: 9.5,
-    grossMarginPct: 75,
-    operatingMarginPct: 39,
-    netMarginPct: 28,
-    revenueGrowthYoYPct: 7.5,
-    epsGrowthYoYPct: 8.0,
-  });
+test('evaluateFundamentals applies industry-aware bank and REIT exemptions without distorting debt health', () => {
+  const bank = evaluateFundamentals(
+    makeBaseRaw({
+      symbol: 'JPM',
+      sector: 'Financial Services',
+      industry: 'Banks - Diversified',
+      roePct: 16.2,
+      roaPct: 1.35,
+      roicPct: null,
+      grossMarginPct: null,
+      operatingMarginPct: 38,
+      netMarginPct: 31,
+      ebitdaMarginPct: null,
+      debtToEquity: 2.9, // high for corporate, normal for banks
+      debtToEbitda: null,
+      currentRatio: null,
+      quickRatio: null,
+      interestCoverage: null,
+      peRatio: 12.4,
+      forwardPe: 11.8,
+      priceToBook: 1.75,
+      evToEbitda: null,
+    })
+  );
+  assert.equal(bank.industryBucket, 'BANK_FINANCIAL');
+  assert.ok(bank.overallScore >= 75, `Healthy bank should score well, got ${bank.overallScore}`);
+  const bankDe = bank.sections.financialHealth.find((m) => m.key === 'debtToEquity');
+  assert.ok(bankDe?.displayValue.includes('N/M'));
 
-  const res = analyzeFundamentals(reit);
-  assert.equal(res.benchmarkProfile, 'REAL_ESTATE_REIT');
-  const peField = res.pillars.valuation.find((f) => f.key === 'peRatio');
-  assert.equal(peField?.label, 'Price / FFO (REIT)');
-  assert.equal(peField?.formatted, '18.20x');
-  assert.ok(res.categories.financialHealth.pct >= 55, 'REIT leverage 4.8x should not collapse health score');
+  const reit = evaluateFundamentals(
+    makeBaseRaw({
+      symbol: 'O',
+      sector: 'Real Estate',
+      industry: 'REIT - Retail',
+      roePct: 5.8,
+      roaPct: 2.9,
+      roicPct: 5.5,
+      grossMarginPct: 68,
+      operatingMarginPct: 35,
+      netMarginPct: 20,
+      revenueGrowthYoYPct: 9.5,
+      epsGrowthYoYPct: 6.5,
+      forwardEpsGrowthPct: 6.0,
+      debtToEquity: 0.95,
+      debtToEbitda: 5.2, // typical safe REIT leverage
+      currentRatio: 1.2,
+      peRatio: 28,
+      forwardPe: 25,
+      priceToBook: 1.8,
+    })
+  );
+  assert.equal(reit.industryBucket, 'REIT');
+  const reitDebt = reit.sections.financialHealth.find((m) => m.key === 'debtToEbitda');
+  assert.notEqual(reitDebt?.status, 'negative');
 });
 
-test('Screener sorting orders correctly across all sort modes', () => {
-  const a = toFundamentalScreenerRow(analyzeFundamentals(makeBaseRaw({ symbol: 'HIGH', roePct: 35, revenueGrowthYoYPct: 28 })));
-  const b = toFundamentalScreenerRow(analyzeFundamentals(makeBaseRaw({ symbol: 'LOW', roePct: 2, revenueGrowthYoYPct: -8, trailingPE: 55, operatingMarginPct: 2 })));
-  const byScoreDesc = sortFundamentalRows([b, a], 'score_desc');
-  assert.equal(byScoreDesc[0].symbol, 'HIGH');
-  const byScoreAsc = sortFundamentalRows([a, b], 'score_asc');
-  assert.equal(byScoreAsc[0].symbol, 'LOW');
-  const byGrowth = sortFundamentalRows([b, a], 'growth_desc');
-  assert.equal(byGrowth[0].symbol, 'HIGH');
+test('missing null metrics are never treated as 0 and display N/A', () => {
+  const sparse = evaluateFundamentals(
+    makeBaseRaw({
+      roicPct: null,
+      pegRatio: null,
+      evToEbitda: null,
+      quickRatio: null,
+      interestCoverage: null,
+      netInsiderShares6M: null,
+    })
+  );
+  const roicItem = sparse.sections.profitability.find((m) => m.key === 'roicPct');
+  const icItem = sparse.sections.financialHealth.find((m) => m.key === 'interestCoverage');
+  assert.equal(roicItem?.value, null);
+  assert.equal(roicItem?.displayValue, 'N/A');
+  assert.equal(icItem?.value, null);
+  assert.equal(icItem?.displayValue, 'N/A');
 });
 
-test('Live integration: analyzes AAPL (Tech), JPM (Bank), PLD (REIT), and RIVN (Negative EPS) using real APIs', async () => {
-  const [aapl, jpm, pld, rivn] = await Promise.all([
-    analyzeStockFundamentalsWithPeers('AAPL'),
-    analyzeStockFundamentalsWithPeers('JPM'),
-    analyzeStockFundamentalsWithPeers('PLD'),
-    analyzeStockFundamentalsWithPeers('RIVN'),
-  ]);
+test('screener filters and all 6 sort orders work deterministically', () => {
+  const a = evaluateFundamentals(makeBaseRaw({ symbol: 'ALPHA', revenueGrowthYoYPct: 35, peRatio: 30 }));
+  const b = evaluateFundamentals(makeBaseRaw({ symbol: 'VALUE', revenueGrowthYoYPct: 9, peRatio: 11, forwardPe: 10, pegRatio: 0.85 }));
+  const c = evaluateFundamentals(
+    makeBaseRaw({
+      symbol: 'BAD',
+      roePct: -12,
+      roicPct: -8,
+      operatingMarginPct: -9,
+      netMarginPct: -15,
+      revenueGrowthYoYPct: -12,
+      epsGrowthYoYPct: -30,
+      freeCashFlowTTM: -300e6,
+      debtToEbitda: 7.2,
+      trailingEps: -1.5,
+      peRatio: null,
+    })
+  );
 
-  assert.ok(aapl && aapl.raw.price && aapl.raw.price > 0, 'AAPL live price must load');
-  assert.ok(aapl.raw.annualHistory.length >= 4, 'AAPL should have multi-year annual history');
-  assert.ok(aapl.peers.length >= 1, 'AAPL should load real industry peers');
-  assert.ok(aapl.totalScore >= 55, `AAPL score expected >= 55, got ${aapl.totalScore}`);
-
-  assert.ok(jpm && jpm.benchmarkProfile === 'FINANCIAL_BANK', 'JPM must resolve to FINANCIAL_BANK');
-  assert.ok(jpm.totalScore >= 50, `JPM bank score expected >= 50, got ${jpm.totalScore}`);
-
-  assert.ok(pld && pld.benchmarkProfile === 'REAL_ESTATE_REIT', 'PLD must resolve to REAL_ESTATE_REIT');
-  assert.ok(pld.raw.ffo !== null && pld.raw.ffo > 0, 'PLD should compute live FFO from Net Income + D&A');
-
-  assert.ok(rivn && rivn.raw.negativeTrailingEarnings, 'RIVN should detect negative trailing earnings');
-  const rivnPe = rivn.pillars.valuation.find((f) => f.key === 'peRatio');
-  assert.equal(rivnPe?.formatted, 'N/A (Neg. EPS)');
-});
-
-test('Live integration: Fundamental Screener returns Good Stocks and Bad Stocks with working filters & sort', async () => {
-  const goodRows = await runFundamentalScreener({
+  const baseFilters: FundamentalScreenerFilters = {
     qualityFilter: 'good',
-    marketCap: 'MEGA',
-    industry: 'Technology',
-    country: 'ALL',
-    minScore: 60,
-    maxScore: null,
-    minRevenueGrowthPct: null,
-    minEpsGrowthPct: null,
-    maxPE: null,
-    maxForwardPE: null,
-    maxPEG: null,
-    minROIC: null,
-    maxDebtToEbitda: null,
-    sortBy: 'score_desc',
-    maxScan: 20,
-  });
-
-  assert.ok(goodRows.length >= 1, 'Good Tech Mega-cap scan should return matches');
-  for (let i = 1; i < goodRows.length; i++) {
-    assert.ok(goodRows[i - 1].fundamentalScore >= goodRows[i].fundamentalScore);
-  }
-
-  const badRows = await runFundamentalScreener({
-    qualityFilter: 'bad',
-    marketCap: 'ALL',
+    marketCap: 'all',
     industry: 'ALL',
     country: 'ALL',
-    minScore: null,
-    maxScore: 65,
+    minScore: 0,
+    maxScore: 100,
     minRevenueGrowthPct: null,
     minEpsGrowthPct: null,
-    maxPE: null,
-    maxForwardPE: null,
-    maxPEG: null,
-    minROIC: null,
+    maxPe: null,
+    maxForwardPe: null,
+    maxPeg: null,
+    minRoicPct: null,
     maxDebtToEbitda: null,
-    sortBy: 'score_asc',
-    maxScan: 30,
-  });
+    sortBy: 'highest_score',
+  };
 
-  assert.ok(badRows.length >= 1, 'Bad stocks scan should identify weak/negative-FCF/dilutive equities');
-  for (let i = 1; i < badRows.length; i++) {
-    assert.ok(badRows[i - 1].fundamentalScore <= badRows[i].fundamentalScore);
-  }
-});
+  assert.equal(matchesFundamentalFilters(a, baseFilters), true);
+  assert.equal(matchesFundamentalFilters(c, baseFilters), false);
+  assert.equal(matchesFundamentalFilters(c, { ...baseFilters, qualityFilter: 'bad' }), true);
 
-test('Live integration: Whole US market candidate loading and chunked startOffset/nextOffset scanning', async () => {
-  const { symbols, universeSource } = await buildCandidateSymbolList({
-    qualityFilter: 'all',
-    marketCap: 'ALL',
-    industry: 'ALL',
-    country: 'ALL',
-    minScore: null,
-    maxScore: null,
-    minRevenueGrowthPct: null,
-    minEpsGrowthPct: null,
-    maxPE: null,
-    maxForwardPE: null,
-    maxPEG: null,
-    minROIC: null,
-    maxDebtToEbitda: null,
-    sortBy: 'score_desc',
-    universeScope: 'whole_market',
-  });
-
-  if (universeSource !== 'fallback') {
-    assert.ok(
-      symbols.length >= 15000,
-      `Expected >= 15000 whole-market US symbols matching regular screener, got ${symbols.length} (${universeSource})`
-    );
-  } else {
-    assert.ok(symbols.length >= 150);
-  }
-  assert.ok(!symbols.includes('BTC-USD'), 'Crypto should be excluded from equity fundamental screener');
-
-  const chunk1 = await runFundamentalScreenerChunked({
-    qualityFilter: 'all',
-    marketCap: 'ALL',
-    industry: 'ALL',
-    country: 'ALL',
-    minScore: null,
-    maxScore: null,
-    minRevenueGrowthPct: null,
-    minEpsGrowthPct: null,
-    maxPE: null,
-    maxForwardPE: null,
-    maxPEG: null,
-    minROIC: null,
-    maxDebtToEbitda: null,
-    sortBy: 'score_desc',
-    universeScope: 'whole_market',
-    maxScan: 30,
-    startOffset: 0,
-    chunkMs: 2500,
-  });
-
-  assert.ok(chunk1.total === 30);
-  assert.ok(chunk1.analyzed > 0);
-  if (chunk1.hasMore) {
-    assert.equal(chunk1.nextOffset, chunk1.analyzed);
-    const chunk2 = await runFundamentalScreenerChunked({
-      qualityFilter: 'all',
-      marketCap: 'ALL',
-      industry: 'ALL',
-      country: 'ALL',
-      minScore: null,
-      maxScore: null,
-      minRevenueGrowthPct: null,
-      minEpsGrowthPct: null,
-      maxPE: null,
-      maxForwardPE: null,
-      maxPEG: null,
-      minROIC: null,
-      maxDebtToEbitda: null,
-      sortBy: 'score_desc',
-      universeScope: 'whole_market',
-      maxScan: 30,
-      startOffset: chunk1.nextOffset,
-      chunkMs: 15000,
-    });
-    assert.ok(chunk2.analyzed >= chunk1.nextOffset);
-  }
+  const rows = [toScreenerRow(a), toScreenerRow(b), toScreenerRow(c)];
+  assert.equal(sortFundamentalRows(rows, 'lowest_score')[0].ticker, 'BAD');
+  assert.equal(sortFundamentalRows(rows, 'highest_growth')[0].ticker, 'ALPHA');
+  assert.equal(sortFundamentalRows(rows, 'best_valuation')[0].ticker, 'VALUE');
 });

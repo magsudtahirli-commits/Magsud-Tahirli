@@ -287,18 +287,18 @@ export function extractOrthogonalFeaturesAt(
   ]);
   const w = regime.weights;
   const weights = [
-    w.trend * 1.05, // EMA stack + Supertrend + VWAP remain a primary direction anchor.
-    w.trend * 0.38, // ADX/DI confirms trend strength, but is correlated with the trend stack.
-    w.momentum * 1.35, // MACD histogram + contextual RSI + acceleration get a stronger vote.
-    hasRealVolume ? w.volume * 1.45 : 0, // Real volume is highly weighted only when it exists.
-    w.structure * 1.05,
-    w.mtf * 0.95,
-    w.meanReversion * 0.95,
-    w.structure * 0.50,
-    w.meanReversion * 0.65,
-    0.06, // Cost-adjusted edge is derived from other features; avoid double counting it.
-    longMom.distanceFrom52wHigh !== undefined ? 0.06 : 0,
-    longMom.momentum12_1 !== undefined ? 0.06 : 0,
+    w.trend,
+    w.trend * 0.45, // ADX/DI confirms the trend; it should not count as a second full trend vote.
+    w.momentum * 1.10,
+    hasRealVolume ? w.volume * 1.25 : 0,
+    w.structure,
+    w.mtf,
+    w.meanReversion,
+    w.structure * 0.55,
+    w.meanReversion * 0.75,
+    0.08, // Edge is derived partly from trend/momentum/structure; keep it secondary.
+    longMom.distanceFrom52wHigh !== undefined ? 0.08 : 0,
+    longMom.momentum12_1 !== undefined ? 0.08 : 0,
   ].map(value => Math.max(0, finiteOr(value, 0)));
   let buySum = 0;
   let sellSum = 0;
@@ -746,7 +746,7 @@ export function runWalkForwardMLPredictor(
   };
 
   const fallback = (): { mlMetrics: MLPredictionMetrics; probabilities: SignalProbabilities } => {
-    const probabilities = makeProbabilities(featBuy, featSell, featNoTrade, 6);
+    const probabilities = makeProbabilities(featBuy, featSell, featNoTrade, 10);
     const magnitudes = new Float64Array(FEATURE_COUNT);
     for (let f = 0; f < FEATURE_COUNT; f++) magnitudes[f] = Math.abs(finiteOr(currentOrtho.features[f], 0));
     return {
@@ -833,7 +833,7 @@ export function runWalkForwardMLPredictor(
     authority * rawPred.pBuy + (1 - authority) * heuristicBuy,
     authority * rawPred.pSell + (1 - authority) * heuristicSell,
     authority * rawPred.pNoTrade + (1 - authority) * heuristicNoTrade,
-    6
+    8
   );
 
   // Relative model-weight/split indicator, not causal feature importance.

@@ -102,9 +102,7 @@ export async function sendWatchlistNotificationChannels(
     try {
       let res: Response;
       const title = `${notification.symbol} -> ${notification.toSignal}`;
-      const bodyText = notification.orderInstruction
-        ? `${notification.message} | Order: ${notification.orderInstruction}`
-        : notification.message;
+      const bodyText = notification.message;
 
       if (push.kind === 'ntfy') {
         res = await fetch(push.url, {

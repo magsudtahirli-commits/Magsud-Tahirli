@@ -100,17 +100,19 @@ export interface FalseSignalContext {
   setupType?: SetupType;
   revBullHits?: number;
   revBearHits?: number;
-  uptrendPullbackSetup?: boolean;
-  bearBounceShortSetup?: boolean;
+  pocReversalValidated?: boolean;
+  ema200CrossValidated?: boolean;
+  avgDailyDollarVolume?: number;
   marketContext?: MarketContext;
+  relativeStrengthScore?: number;
+  relativeStrengthExcessPct?: number;
 }
 
 /**
  * Standard Screener and single-ticker Analysis preserve directional rule setups
  * with explicit warning flags for non-critical edge/R:R/volume warnings, while
- * hard-blocking corrupt data, failed breakouts, high-volatility equity traps,
- * falling knives, extreme parabolic overextension, and severe contradictions.
- * Sniper mode enforces the complete false-signal report.
+ * hard-blocking corrupt data, failed breakouts, falling knives, extreme parabolic
+ * overextension, and severe contradictions.
  */
 export function hasCriticalFalseSignalRejection(
   report: Pick<FalseSignalReport, 'rejectionReasons'> | null | undefined
@@ -125,7 +127,6 @@ export function hasCriticalFalseSignalRejection(
     /^Strong (?:bearish|bullish) momentum contradicts/i,
     /^Failed bullish breakout:/i,
     /^Failed bearish breakdown:/i,
-    /^High-volatility equity BUY trap\b/i,
     /^Falling knife:/i,
     /^Overextended (?:BUY|SELL)\b/i,
     /^Extreme volatility dislocation\b/i,
@@ -139,6 +140,7 @@ export function evaluateFalseSignalFilter(
   const {
     signal,
     row,
+    prevRow,
     regime,
     structure,
     mtf,
@@ -153,8 +155,9 @@ export function evaluateFalseSignalFilter(
     setupType,
     revBullHits,
     revBearHits,
-    uptrendPullbackSetup = false,
-    bearBounceShortSetup = false,
+    pocReversalValidated,
+    ema200CrossValidated,
+    avgDailyDollarVolume,
     marketContext,
   } = ctx;
 
@@ -180,7 +183,7 @@ export function evaluateFalseSignalFilter(
     'TIMING UNVERIFIED';
 
   const estimatedRoundTripCostPct =
-    getRoundTripTransactionCostPct(market);
+    getRoundTripTransactionCostPct(market, avgDailyDollarVolume);
 
   const validExpectedMove = isFiniteNumber(expectedMovePct)
     ? expectedMovePct
@@ -497,49 +500,47 @@ export function evaluateFalseSignalFilter(
     ? adx >= 25 ? 3.2 : 2.6
     : adx >= 25 ? 3.6 : 3.0;
 
+  if (isBuy && market === 'stocks' && marketContext?.regime === 'RISK_OFF') {
+    caution('Broad market in RISK_OFF regime — headwind for long breakouts', 8);
+  }
+
   if (isBuy) {
     const parabolicBlowoff =
-      (distEma21Atr > maxStretchAtr + 0.3 && rsi >= 78) ||
-      (distEma21Atr > 3.9 && rsi >= 74) ||
-      (bbZ > 2.9 && rsi >= 80);
+      (distEma21Atr > maxStretchAtr + 0.8 && rsi >= 80) ||
+      (distEma21Atr > 4.5 && rsi >= 78) ||
+      (bbZ > 3.2 && rsi >= 82);
 
+    const prevRsiVal = safeNumber(prevRow?.rsi, rsi);
     const fallingKnife =
-      !uptrendPullbackSetup &&
       rsi < 34 &&
       distEma21Atr < -0.6 &&
-      price < emaMid;
+      price < emaMid &&
+      !(pocReversalValidated && (revBullHits ?? 0) >= 2 && rsi >= prevRsiVal);
 
-    // A high-vol equity breakout that is NOT confirmed by a
-    // chart pattern is the classic long trap. Volume-confirmed
-    // patterns are excluded so this never contradicts section 4.
     const ranWithoutConfirmation =
       (row.brkUp && !matchingConfirmedPattern) ||
       (structure.bos === 'BULLISH' && !matchingConfirmedPattern);
 
-    const highVolLongTrap =
-      !uptrendPullbackSetup &&
+    const highVolLongCaution =
       !isDaytrade &&
       market === 'stocks' &&
       dataIntegrity.hasRealVolume &&
-      (
-        (
-          volRating >= 7 &&
+      ((volRating >= 8 &&
+        !structure.inDemandZone &&
+        !mtf.validatedReversalAllowed &&
+        !(pocReversalValidated && (revBullHits ?? 0) >= 2) &&
+        (ranWithoutConfirmation || distEma21Atr > 2.2 || distEma200Atr > 3.5)) ||
+        (volRating >= 7 &&
+          adx < 16 &&
           !structure.inDemandZone &&
-          !mtf.validatedReversalAllowed &&
-          (ranWithoutConfirmation || distEma21Atr > 1.2 || distEma200Atr > 2.5)
-        ) ||
-        (
-          volRating >= 6 &&
-          adx < 19 &&
-          !structure.inDemandZone &&
-          (revBullHits ?? 0) < 3
-        )
-      );
+          (revBullHits ?? 0) < 2));
 
     const unconfirmedCounterReversal =
       setupType === 'REVERSAL' &&
       mtf.macroBias === 'BEARISH' &&
       !mtf.validatedReversalAllowed &&
+      !ema200CrossValidated &&
+      !(pocReversalValidated && (revBullHits ?? 0) >= 2) &&
       revBullHits !== undefined &&
       revBullHits < 2;
 
@@ -551,28 +552,25 @@ export function evaluateFalseSignalFilter(
       entryTimingLabel = 'EXTENDED / LATE';
     } else if (fallingKnife) {
       reject('Falling knife: bearish momentum remains active', 30);
-    } else if (highVolLongTrap) {
-      reject(
-        `High-volatility equity BUY trap (volatility ${volRating}/10)`,
-        28
-      );
-    } else if (uptrendPullbackSetup) {
-      entryTimingLabel = 'OPTIMAL PULLBACK';
-      entryQualityScore += SCORE.OPTIMAL_PULLBACK;
     } else if (unconfirmedCounterReversal) {
-      reject(
-        `Unconfirmed counter-trend BUY reversal (${revBullHits}/4 confirmations)`,
-        22
+      caution(
+        `Counter-trend BUY reversal (${revBullHits}/4 confirmations)`,
+        12
       );
-    } else if (distEma200Atr > 4.6 && rsi > 72) {
-      caution('Late-stage macro extension above EMA200', 16);
-      entryTimingLabel = 'EXTENDED / LATE';
+    } else if (highVolLongCaution) {
+      caution(
+        `Elevated volatility equity BUY (${volRating}/10) — manage position size`,
+        8
+      );
     } else if (
       distEma21Atr > maxStretchAtr &&
-      rsi > 75 &&
+      rsi > 77 &&
       stochK > 90
     ) {
       caution('Late BUY entry above EMA21', 14);
+      entryTimingLabel = 'EXTENDED / LATE';
+    } else if (distEma200Atr > 4.0 && distEma21Atr > 2.3 && rsi >= 75 && !matchingConfirmedPattern) {
+      caution('Extended above EMA200 with high RSI — pullback risk', 12);
       entryTimingLabel = 'EXTENDED / LATE';
     } else if (
       directionalBreakout ||
@@ -582,8 +580,9 @@ export function evaluateFalseSignalFilter(
       entryTimingLabel = 'BREAKOUT TRIGGER';
       entryQualityScore += SCORE.BREAKOUT;
     } else if (
-      distEma21Atr >= -0.4 &&
-      distEma21Atr <= 1.6
+      distEma21Atr >= 0.1 &&
+      distEma21Atr <= 1.8 &&
+      rsi >= 55
     ) {
       entryTimingLabel = 'OPTIMAL PULLBACK';
       entryQualityScore += SCORE.OPTIMAL_PULLBACK;
@@ -597,6 +596,10 @@ export function evaluateFalseSignalFilter(
       );
       entryTimingLabel = 'EXTENDED / LATE';
     }
+
+    if (distEma200Atr > 4.4 && distEma21Atr > 2.5 && !matchingConfirmedPattern) {
+      caution('Late-stage macro extension above EMA200', 8);
+    }
   }
 
   if (isSell) {
@@ -604,33 +607,21 @@ export function evaluateFalseSignalFilter(
       (distEma21Atr < -(maxStretchAtr + 0.4) && rsi <= 22) ||
       (bbZ < -2.9 && rsi <= 20);
 
-    const oversoldEquityShortTrap =
-      !isDaytrade &&
-      market === 'stocks' &&
-      !bearBounceShortSetup &&
-      ((rsi <= 33 && distEma21Atr < -0.9) ||
-        (row.emaSlow !== undefined && distEma200Atr < -2.4 && rsi < 42));
-
-    const panicWashoutShortTrap =
-      !isDaytrade &&
-      market === 'stocks' &&
-      !bearBounceShortSetup &&
-      marketContext !== undefined &&
-      ((marketContext.spyRsi5 !== undefined && marketContext.spyRsi5 < 34) ||
-        (marketContext.vixSpikeRatio !== undefined && marketContext.vixSpikeRatio >= 1.15));
-
     // Mirror of the buy-side parabolic check: selling after a
     // stretched rally is chasing, not a fresh edge.
+    const prevRsiVal = safeNumber(prevRow?.rsi, rsi);
     const overboughtChase =
-      !bearBounceShortSetup &&
       ((distEma21Atr > maxStretchAtr + 0.3 && rsi >= 78) ||
         (distEma21Atr > 3.9 && rsi >= 74) ||
-        (bbZ > 2.9 && rsi >= 80));
+        (bbZ > 2.9 && rsi >= 80)) &&
+      !(pocReversalValidated && (revBearHits ?? 0) >= 2 && rsi <= prevRsiVal);
 
     const unconfirmedBearReversal =
       setupType === 'REVERSAL' &&
       mtf.macroBias === 'BULLISH' &&
       !mtf.validatedReversalAllowed &&
+      !ema200CrossValidated &&
+      !(pocReversalValidated && (revBearHits ?? 0) >= 2) &&
       revBearHits !== undefined &&
       revBearHits < 2;
 
@@ -640,36 +631,30 @@ export function evaluateFalseSignalFilter(
         35
       );
       entryTimingLabel = 'EXTENDED / LATE';
-    } else if (oversoldEquityShortTrap) {
-      reject(
-        `Overextended SELL (oversold ${distEma200Atr.toFixed(1)} ATR from EMA200, RSI ${rsi.toFixed(0)})`,
-        30
-      );
-      entryTimingLabel = 'EXTENDED / LATE';
-    } else if (panicWashoutShortTrap) {
-      reject(
-        'Overextended SELL: broad market panic washout favors snapback bounce',
-        30
-      );
-      entryTimingLabel = 'EXTENDED / LATE';
     } else if (overboughtChase) {
       reject(
         `Overextended SELL (chasing a stretched rally, +${distEma21Atr.toFixed(1)} ATR from EMA21, RSI ${rsi.toFixed(0)})`,
         35
       );
       entryTimingLabel = 'EXTENDED / LATE';
-    } else if (bearBounceShortSetup) {
-      entryTimingLabel = 'OPTIMAL PULLBACK';
-      entryQualityScore += SCORE.OPTIMAL_PULLBACK;
     } else if (unconfirmedBearReversal) {
       reject(
         `Unconfirmed counter-trend SELL reversal (${revBearHits}/4 confirmations)`,
         22
       );
-    } else if (distEma200Atr < -4.2 && rsi < 28) {
-      caution('Extended macro selloff below EMA200', 14);
+    } else if (
+      row.emaSlow !== undefined &&
+      price < row.emaSlow &&
+      rsi > 52 &&
+      rsi > prevRsiVal &&
+      !matchingConfirmedPattern
+    ) {
+      caution('Bullish bounce reclaiming above RSI 52 below EMA200 — short squeeze risk', 18);
       entryTimingLabel = 'EXTENDED / LATE';
-    } else if (distEma200Atr > 4.6 && rsi > 72) {
+    } else if (distEma200Atr < -3.2 && rsi < 35) {
+      caution('Extended macro selloff below EMA200 — snapback risk', 16);
+      entryTimingLabel = 'EXTENDED / LATE';
+    } else if (distEma200Atr > 4.0 && rsi > 70) {
       // Selling far above EMA200 in a strong uptrend.
       caution('SELL against macro uptrend extended above EMA200', 16);
       entryTimingLabel = 'EXTENDED / LATE';

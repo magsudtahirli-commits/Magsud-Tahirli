@@ -23,6 +23,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const [canvasWidth, setCanvasWidth] = useState<number>(0);
   const [showIndicators, setShowIndicators] = useState({
     ema: true,
+    vwap: true,
+    supertrend: true,
     bb: false,
     donchian: true,
     fib: true,
@@ -78,7 +80,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     const volumeTop = paddingTop + mainHeight;
 
     // Clear background
-    ctx.fillStyle = '#090d14';
+    ctx.fillStyle = '#0d1017';
     ctx.fillRect(0, 0, width, height);
 
     // Compute min / max prices in visible window
@@ -92,10 +94,26 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       if (d.volume > maxVol) maxVol = d.volume;
 
       if (showIndicators.ema) {
+        if (d.ema9 && d.ema9 < minPrice) minPrice = d.ema9;
+        if (d.ema9 && d.ema9 > maxPrice) maxPrice = d.ema9;
+        if (d.ema19 && d.ema19 < minPrice) minPrice = d.ema19;
+        if (d.ema19 && d.ema19 > maxPrice) maxPrice = d.ema19;
         if (d.emaFast && d.emaFast < minPrice) minPrice = d.emaFast;
         if (d.emaFast && d.emaFast > maxPrice) maxPrice = d.emaFast;
         if (d.emaSlow && d.emaSlow < minPrice) minPrice = d.emaSlow;
         if (d.emaSlow && d.emaSlow > maxPrice) maxPrice = d.emaSlow;
+      }
+      if (showIndicators.vwap) {
+        if (d.vwap && d.vwap < minPrice) minPrice = d.vwap;
+        if (d.vwap && d.vwap > maxPrice) maxPrice = d.vwap;
+        if (d.buyerVwap && d.buyerVwap < minPrice) minPrice = d.buyerVwap;
+        if (d.buyerVwap && d.buyerVwap > maxPrice) maxPrice = d.buyerVwap;
+        if (d.sellerVwap && d.sellerVwap < minPrice) minPrice = d.sellerVwap;
+        if (d.sellerVwap && d.sellerVwap > maxPrice) maxPrice = d.sellerVwap;
+      }
+      if (showIndicators.supertrend && d.supertrend) {
+        if (d.supertrend < minPrice) minPrice = d.supertrend;
+        if (d.supertrend > maxPrice) maxPrice = d.supertrend;
       }
       if (showIndicators.donchian && d.donU && d.donL) {
         if (d.donL < minPrice) minPrice = d.donL;
@@ -163,9 +181,17 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         ctx.fillRect(0, y, binW, Math.max(2, binHeight - 1));
       }
 
-      // Draw POC line across
+      // Shaded POC Reversal Zone band + dashed POC line
+      const lastAtrVal = visibleData[visibleData.length - 1]?.atr ?? vp.POC * 0.01;
+      const pocHalfBand = Math.max(0.45 * lastAtrVal, vp.POC * 0.004);
+      const pocZoneTop = priceToY(vp.POC + pocHalfBand);
+      const pocZoneBot = priceToY(vp.POC - pocHalfBand);
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.14)';
+      ctx.fillRect(0, Math.min(pocZoneTop, pocZoneBot), chartWidth, Math.max(4, Math.abs(pocZoneBot - pocZoneTop)));
+
       const pocY = priceToY(vp.POC);
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.7)';
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+      ctx.lineWidth = 1.25;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
       ctx.moveTo(0, pocY);
@@ -173,7 +199,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = '#f59e0b';
-      ctx.fillText('POC', 4, pocY - 3);
+      ctx.fillText(`POC Reversal Zone (${formatPrice(vp.POC)})`, 4, pocY - 4);
 
       // Draw VAH / VAL
       const vahY = priceToY(vp.VAH);
@@ -290,11 +316,15 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       ctx.setLineDash([]);
     }
 
-    // EMA lines (EMA21 cyan, EMA200 amber)
+    // EMA lines (EMA 9 violet, EMA 19 cyan-teal, EMA 21 sky, EMA 200 amber)
     if (showIndicators.ema) {
-      const drawEmaLine = (key: 'emaFast' | 'emaSlow', color: string) => {
+      const drawEmaLine = (
+        key: 'ema9' | 'ema19' | 'emaFast' | 'emaSlow',
+        color: string,
+        lineWidth = 1.5
+      ) => {
         ctx.strokeStyle = color;
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = lineWidth;
         ctx.beginPath();
         let started = false;
         for (let i = 0; i < visibleData.length; i++) {
@@ -313,8 +343,60 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         ctx.stroke();
       };
 
-      drawEmaLine('emaFast', '#38bdf8'); // EMA 21
-      drawEmaLine('emaSlow', '#f59e0b'); // EMA 200
+      drawEmaLine('ema9', 'rgba(167, 139, 250, 0.78)', 1.1); // EMA 9
+      drawEmaLine('ema19', 'rgba(34, 211, 238, 0.68)', 1.1); // EMA 19
+      drawEmaLine('emaFast', '#38bdf8', 1.5); // EMA 21
+      drawEmaLine('emaSlow', '#f59e0b', 1.7); // EMA 200
+    }
+
+    // VWAP + Buyer/Seller VWAP overlays
+    if (showIndicators.vwap) {
+      const drawVwapSeries = (
+        key: 'vwap' | 'buyerVwap' | 'sellerVwap',
+        color: string,
+        dashed: number[] = [],
+        lineWidth = 1.4
+      ) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lineWidth;
+        ctx.setLineDash(dashed);
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i < visibleData.length; i++) {
+          const val = visibleData[i][key];
+          if (val !== undefined) {
+            const x = i * barWidth + barWidth / 2;
+            const y = priceToY(val);
+            if (!started) {
+              ctx.moveTo(x, y);
+              started = true;
+            } else {
+              ctx.lineTo(x, y);
+            }
+          }
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      };
+
+      drawVwapSeries('buyerVwap', 'rgba(16, 185, 129, 0.5)', [3, 3], 1);
+      drawVwapSeries('sellerVwap', 'rgba(244, 63, 94, 0.5)', [3, 3], 1);
+      drawVwapSeries('vwap', '#eab308', [], 1.5);
+    }
+
+    // Supertrend Dynamic Trailing Line
+    if (showIndicators.supertrend) {
+      ctx.lineWidth = 1.6;
+      for (let i = 1; i < visibleData.length; i++) {
+        const prev = visibleData[i - 1];
+        const curr = visibleData[i];
+        if (prev.supertrend === undefined || curr.supertrend === undefined) continue;
+        ctx.strokeStyle = curr.supertrendBull ? 'rgba(16, 185, 129, 0.85)' : 'rgba(244, 63, 94, 0.85)';
+        ctx.beginPath();
+        ctx.moveTo((i - 1) * barWidth + barWidth / 2, priceToY(prev.supertrend));
+        ctx.lineTo(i * barWidth + barWidth / 2, priceToY(curr.supertrend));
+        ctx.stroke();
+      }
     }
 
     // Bollinger Bands (20, 2.0)
@@ -454,32 +536,42 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const activeBar = hoverIndex !== null ? visibleData[hoverIndex] : visibleData[visibleData.length - 1];
 
   return (
-    <div className="w-full max-w-full min-w-0 flex flex-col bg-[#0d1118] border border-white/[0.08] rounded-xl overflow-hidden">
+    <div className="w-full max-w-full min-w-0 flex flex-col bg-[#141720] border border-[#232938] rounded-xl overflow-hidden shadow-lg">
       {/* Chart Legend & Toggles */}
-      <div className="px-4 py-2.5 bg-[#090d14] border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-xs min-w-0">
+      <div className="px-2.5 sm:px-3 py-1.5 bg-[#0f121a] border-b border-[#202534] flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 text-[10px] font-mono min-w-0">
         {/* Active Bar OHLCV readout */}
         {activeBar && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-400 max-w-full text-[11px] font-mono tabular-nums">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-300 max-w-full text-[10px]">
             <span>
-              O <strong className="text-slate-100 font-semibold">{formatPrice(activeBar.open)}</strong>
+              O: <strong className="text-white">{formatPrice(activeBar.open)}</strong>
             </span>
             <span>
-              H <strong className="text-slate-100 font-semibold">{formatPrice(activeBar.high)}</strong>
+              H: <strong className="text-white">{formatPrice(activeBar.high)}</strong>
             </span>
             <span>
-              L <strong className="text-slate-100 font-semibold">{formatPrice(activeBar.low)}</strong>
+              L: <strong className="text-white">{formatPrice(activeBar.low)}</strong>
             </span>
             <span>
-              C <strong className="text-slate-100 font-semibold">{formatPrice(activeBar.close)}</strong>
+              C: <strong className="text-white">{formatPrice(activeBar.close)}</strong>
             </span>
             {activeBar.volume > 0 && (
               <span>
-                Vol <strong className="text-slate-100 font-semibold">{activeBar.volume.toLocaleString()}</strong>
+                Vol: <strong className="text-white">{activeBar.volume.toLocaleString()}</strong>
               </span>
             )}
             {activeBar.rsi !== undefined && (
               <span>
-                RSI <strong className={activeBar.rsi > 70 ? 'text-rose-400' : activeBar.rsi < 30 ? 'text-emerald-400' : 'text-slate-200'}>{activeBar.rsi.toFixed(1)}</strong>
+                RSI: <strong className={activeBar.rsi > 70 ? 'text-rose-400' : activeBar.rsi < 30 ? 'text-emerald-400' : 'text-slate-300'}>{activeBar.rsi.toFixed(1)}</strong>
+              </span>
+            )}
+            {activeBar.vwap !== undefined && (
+              <span>
+                VWAP: <strong className={activeBar.close >= activeBar.vwap ? 'text-emerald-400' : 'text-rose-400'}>{formatPrice(activeBar.vwap)}</strong>
+              </span>
+            )}
+            {activeBar.buyVolPct !== undefined && (
+              <span>
+                BuyVol: <strong className={activeBar.buyVolPct >= 52 ? 'text-emerald-400' : activeBar.buyVolPct <= 48 ? 'text-rose-400' : 'text-slate-300'}>{activeBar.buyVolPct.toFixed(0)}%</strong>
               </span>
             )}
           </div>
@@ -490,43 +582,65 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           <button
             type="button"
             onClick={() => setShowIndicators((p) => ({ ...p, ema: !p.ema }))}
-            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
               showIndicators.ema
-                ? 'bg-sky-500/15 text-sky-300 border border-sky-400/30'
-                : 'text-slate-500 hover:text-slate-300 border border-transparent'
+                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                : 'text-slate-500 hover:text-slate-400'
             }`}
           >
-            EMA 21/200
+            EMA (9/19/21/200)
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowIndicators((p) => ({ ...p, vwap: !p.vwap }))}
+            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
+              showIndicators.vwap
+                ? 'bg-yellow-500/20 text-yellow-300 border border-yellow-500/40'
+                : 'text-slate-500 hover:text-slate-400'
+            }`}
+          >
+            VWAP / B-S
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowIndicators((p) => ({ ...p, supertrend: !p.supertrend }))}
+            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
+              showIndicators.supertrend
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                : 'text-slate-500 hover:text-slate-400'
+            }`}
+          >
+            Supertrend
           </button>
           <button
             type="button"
             onClick={() => setShowIndicators((p) => ({ ...p, bb: !p.bb }))}
-            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
               showIndicators.bb
-                ? 'bg-purple-500/15 text-purple-300 border border-purple-400/30'
-                : 'text-slate-500 hover:text-slate-300 border border-transparent'
+                ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+                : 'text-slate-500 hover:text-slate-400'
             }`}
           >
-            BB 20,2
+            BB (20,2)
           </button>
           <button
             type="button"
             onClick={() => setShowIndicators((p) => ({ ...p, donchian: !p.donchian }))}
-            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
               showIndicators.donchian
-                ? 'bg-blue-500/15 text-blue-300 border border-blue-400/30'
-                : 'text-slate-500 hover:text-slate-300 border border-transparent'
+                ? 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
+                : 'text-slate-500 hover:text-slate-400'
             }`}
           >
-            Donchian 20
+            Donchian (20)
           </button>
           <button
             type="button"
             onClick={() => setShowIndicators((p) => ({ ...p, fib: !p.fib }))}
-            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
               showIndicators.fib
-                ? 'bg-purple-500/15 text-purple-300 border border-purple-400/30'
-                : 'text-slate-500 hover:text-slate-300 border border-transparent'
+                ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+                : 'text-slate-500 hover:text-slate-400'
             }`}
           >
             Fibonacci
@@ -534,10 +648,10 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           <button
             type="button"
             onClick={() => setShowIndicators((p) => ({ ...p, vp: !p.vp }))}
-            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
               showIndicators.vp
-                ? 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
-                : 'text-slate-500 hover:text-slate-300 border border-transparent'
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                : 'text-slate-500 hover:text-slate-400'
             }`}
           >
             Volume Profile
@@ -545,10 +659,10 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           <button
             type="button"
             onClick={() => setShowIndicators((p) => ({ ...p, levels: !p.levels }))}
-            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`px-1.5 py-0.5 rounded text-[9.5px] transition-colors cursor-pointer ${
               showIndicators.levels
-                ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-400/30'
-                : 'text-slate-500 hover:text-slate-300 border border-transparent'
+                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                : 'text-slate-500 hover:text-slate-400'
             }`}
           >
             Entry Zone

@@ -1,11 +1,16 @@
 import {
   BacktestResult,
+  ConfidenceCalibrationBucket,
+  IndicatorAttributionBreakdown,
   MarketType,
   OHLCV,
   RegimePerformanceBreakdown,
+  SignalType,
+  SignalTypePerformanceBreakdown,
   TradeStyle,
 } from '../types/market';
 import { getRoundTripTransactionCostPct } from './falseSignalFilter';
+import { buildConfidenceCalibrationReport, CalibrationObservation } from './calibrationEngine';
 
 export interface BacktestSeriesInput {
   candles: OHLCV[];
@@ -37,8 +42,45 @@ interface SimConfig {
 
 interface CompletedTrade {
   netRet: number;
+  grossRet: number;
   realizedR: number;
   regime: string;
+  signalType: SignalType;
+  projectedMovePct: number;
+  actualMovePct: number;
+  signalConfidencePct: number;
+  orderStyle: 'MARKET' | 'LIMIT';
+  indicatorVotes: {
+    trendAligned: boolean;
+    momentumAligned: boolean;
+    volumeAligned: boolean;
+    supertrendAligned: boolean;
+  };
+}
+
+/**
+ * Simulates whether a pullback limit order touches and fills cleanly inside a bar
+ * without immediately blowing past Stop Loss (when provided).
+ */
+export function simulateLimitOrderTouch(
+  bar: Pick<OHLCV, 'open' | 'high' | 'low'>,
+  side: 'long' | 'short',
+  limitPrice: number
+): { filled: boolean; fillPrice: number | null } {
+  if (!Number.isFinite(limitPrice) || limitPrice <= 0) {
+    return { filled: false, fillPrice: null };
+  }
+  if (side === 'long') {
+    if (bar.low <= limitPrice) {
+      return { filled: true, fillPrice: Math.min(bar.open, limitPrice) };
+    }
+    return { filled: false, fillPrice: null };
+  } else {
+    if (bar.high >= limitPrice) {
+      return { filled: true, fillPrice: Math.max(bar.open, limitPrice) };
+    }
+    return { filled: false, fillPrice: null };
+  }
 }
 
 /** Minimum closed trades before an in-sample parameter set may be ranked at all. */
@@ -240,6 +282,10 @@ function simulateCausalWindow(
   equity: number;
   maxDrawdown: number;
   sharpeRatio: number;
+  totalSignals: number;
+  limitSignalsCount: number;
+  limitFilledCount: number;
+  limitUnfilledCount: number;
 } {
   const {
     timesMs,
@@ -281,9 +327,64 @@ function simulateCausalWindow(
   let initialRisk = 0;
   let peakFavorable = 0;
   let entryRegime = 'DEVELOPING TREND';
+  let entrySignalType: SignalType = isLong ? 'BUY / BULLISH BIAS' : 'SELL / BEARISH BIAS';
+  let entryProjMovePct = 0;
+  let entryConfidencePct = 62;
+  let entryOrderStyle: 'MARKET' | 'LIMIT' = 'MARKET';
+  let entryVotes: CompletedTrade['indicatorVotes'] = {
+    trendAligned: false,
+    momentumAligned: false,
+    volumeAligned: false,
+    supertrendAligned: false,
+  };
+
+  // Pending Limit pullback order state (max 2-bar resting TTL)
+  let pendingLimit: {
+    limitPrice: number;
+    sl: number;
+    tp: number;
+    expiresAtBar: number;
+    regime: string;
+    signalType: SignalType;
+    projMovePct: number;
+    confidencePct: number;
+    votes: CompletedTrade['indicatorVotes'];
+  } | null = null;
+
+  let totalSignals = 0;
+  let limitSignalsCount = 0;
+  let limitFilledCount = 0;
+  let limitUnfilledCount = 0;
 
   const trades: CompletedTrade[] = [];
   const reqScore = Math.max(1.5, scoreThreshold);
+
+  const recordClosedTrade = (exitPrice: number) => {
+    const grossRet = isLong
+      ? (exitPrice - entryPrice) / entryPrice
+      : (entryPrice - exitPrice) / entryPrice;
+    const netRet = isLong
+      ? (exitPrice * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
+      : (entryPrice * (1 - sideFee) - exitPrice * (1 + sideFee)) / (entryPrice * (1 + sideFee));
+    equity *= 1 + netRet;
+    const realizedR =
+      initialRisk > 0
+        ? (isLong ? exitPrice - entryPrice : entryPrice - exitPrice) / initialRisk
+        : 0;
+    trades.push({
+      netRet,
+      grossRet,
+      realizedR,
+      regime: entryRegime,
+      signalType: entrySignalType,
+      projectedMovePct: entryProjMovePct,
+      actualMovePct: Number((grossRet * 100).toFixed(2)),
+      signalConfidencePct: entryConfidencePct,
+      orderStyle: entryOrderStyle,
+      indicatorVotes: entryVotes,
+    });
+    inPos = false;
+  };
 
   for (let i = startIdx; i < endIdx; i++) {
     const barOpen = opens[i];
@@ -295,7 +396,59 @@ function simulateCausalWindow(
     const nextLow = lows[i + 1];
     const nextClose = closes[i + 1];
 
-    // Evaluate entry signal strictly at bar `i` close -> fill at `nextBar.open` (bar `i + 1`)
+    // Check resting pending Limit Order at next bar (i + 1) if waiting for pullback fill
+    if (!inPos && pendingLimit !== null) {
+      const lim = pendingLimit;
+      const touch = simulateLimitOrderTouch(
+        { open: nextOpen, high: nextHigh, low: nextLow },
+        direction,
+        lim.limitPrice
+      );
+      if (touch.filled && touch.fillPrice !== null && touch.fillPrice > 0) {
+        limitFilledCount++;
+        entryPrice = touch.fillPrice;
+        entryBarIdx = i + 1;
+        stopLoss = lim.sl;
+        takeProfit = lim.tp;
+        initialRisk = Math.max(
+          isLong ? entryPrice - stopLoss : stopLoss - entryPrice,
+          entryPrice * 0.005
+        );
+        peakFavorable = entryPrice;
+        entryRegime = lim.regime;
+        entrySignalType = lim.signalType;
+        entryProjMovePct = Number(((Math.abs(takeProfit - entryPrice) / entryPrice) * 100 * 0.72).toFixed(2));
+        entryConfidencePct = lim.confidencePct;
+        entryOrderStyle = 'LIMIT';
+        entryVotes = lim.votes;
+        pendingLimit = null;
+        inPos = true;
+
+        let exitPrice: number | null = null;
+        if (isLong) {
+          if (nextLow <= stopLoss) exitPrice = Math.min(entryPrice, stopLoss);
+          else if (nextHigh >= takeProfit) exitPrice = takeProfit;
+          else peakFavorable = Math.max(peakFavorable, nextHigh);
+        } else {
+          if (nextHigh >= stopLoss) exitPrice = Math.max(entryPrice, stopLoss);
+          else if (nextLow <= takeProfit) exitPrice = takeProfit;
+          else peakFavorable = Math.min(peakFavorable, nextLow);
+        }
+        if (exitPrice !== null) {
+          recordClosedTrade(exitPrice);
+        }
+      } else if (i + 1 >= lim.expiresAtBar) {
+        limitUnfilledCount++;
+        pendingLimit = null;
+      }
+
+      if (equity > peakEquity) peakEquity = equity;
+      const dd = ((equity - peakEquity) / peakEquity) * 100;
+      if (dd < maxDrawdown) maxDrawdown = dd;
+      continue;
+    }
+
+    // Evaluate entry signal strictly at bar `i` close -> fill at `nextBar.open` (bar `i + 1`) or Limit pullback
     if (!inPos) {
       const efVal = emaFastArr[i];
       const emaFast = efVal === efVal ? efVal : barClose;
@@ -322,6 +475,9 @@ function simulateCausalWindow(
       const safeAtr = atr > 0 ? atr : Math.max(barClose * 0.015, 1e-6);
       const er = erArr[i];
       const extAtr = (barClose - emaFast) / safeAtr;
+      const dist200Atr = (barClose - emaSlow) / safeAtr;
+      const prevRsiRaw = i > 0 ? rsiArr[i - 1] : rVal;
+      const prevRsi = prevRsiRaw === prevRsiRaw ? prevRsiRaw : rsi;
 
       let barScore = 0;
       if (emaFast > emaMid && barClose > emaFast) barScore += 1.0;
@@ -334,10 +490,10 @@ function simulateCausalWindow(
         else if (diMinus > diPlus) barScore -= 1.0;
       }
 
-      if (macd === macd && macdSig === macdSig) {
-        if (macd > macdSig) barScore += 1.0;
-        else if (macd < macdSig) barScore -= 1.0;
-      }
+      const macdBull = macd === macd && macdSig === macdSig && macd > macdSig;
+      const macdBear = macd === macd && macdSig === macdSig && macd < macdSig;
+      if (macdBull) barScore += 1.0;
+      else if (macdBear) barScore -= 1.0;
 
       if (hasVol) {
         if (obvVal > obvEmaVal) barScore += 0.5;
@@ -355,19 +511,20 @@ function simulateCausalWindow(
       const barRange = barHigh - barLow;
       const bullCandleOk =
         barClose >= barOpen * 0.996 ||
-        (barRange > 0 && (barClose - barLow) / barRange >= 0.38);
+        (barRange > 0 && (barClose - barLow) / barRange >= 0.42);
       const bearCandleOk =
         barClose <= barOpen * 1.004 ||
-        (barRange > 0 && (barHigh - barClose) / barRange >= 0.38);
+        (barRange > 0 && (barHigh - barClose) / barRange >= 0.42);
 
       const qualifies = isLong
         ? barScore >= reqScore &&
           adx >= cfg.minAdx &&
           diPlus > diMinus &&
           barClose > emaMid &&
-          (barClose > emaSlow || barScore >= 3.5) &&
+          (barClose > emaSlow || (barScore >= 3.0 && dist200Atr >= -0.8)) &&
+          (dist200Atr <= 3.5 || (extAtr <= 1.85 && rsi <= 72)) &&
           er >= cfg.minEr &&
-          extAtr <= 2.35 &&
+          extAtr <= 2.25 &&
           bullCandleOk &&
           rsi >= cfg.rsiLow &&
           rsi <= cfg.rsiHigh
@@ -375,53 +532,139 @@ function simulateCausalWindow(
           adx >= cfg.minAdx &&
           diMinus > diPlus &&
           barClose < emaMid &&
-          (barClose < emaSlow || barScore <= -3.5) &&
+          barClose < emaSlow &&
+          (dist200Atr >= -3.1 || (extAtr >= -1.85 && rsi >= 28)) &&
+          !(rsi > 51 && rsi > prevRsi) &&
           er >= cfg.minEr &&
-          extAtr >= -2.35 &&
+          extAtr >= -2.25 &&
           bearCandleOk &&
           rsi >= 100 - cfg.rsiHigh &&
           rsi <= 100 - cfg.rsiLow;
 
       if (qualifies) {
-        entryPrice = nextOpen > 0 ? nextOpen : nextClose;
-        entryBarIdx = i + 1;
-        peakFavorable = entryPrice;
-        entryRegime = adx >= 25 ? 'STRONG TREND' : 'DEVELOPING TREND';
+        totalSignals++;
+        const absB = Math.abs(barScore);
+        const signalType: SignalType = isLong
+          ? absB >= 3.5 && dist200Atr <= 2.9
+            ? 'STRONG BUY'
+            : 'BUY / BULLISH BIAS'
+          : absB >= 3.5 && dist200Atr >= -2.6
+          ? 'STRONG SELL'
+          : 'SELL / BEARISH BIAS';
+        const regimeLabel = adx >= 25 ? 'STRONG TREND' : 'DEVELOPING TREND';
+        const sigConf = Math.round(
+          Math.min(93, Math.max(52, 50 + absB * 6.5 + Math.max(0, adx - 18) * 0.4 + er * 16 - Math.max(0, Math.abs(dist200Atr) - 2.4) * 5))
+        );
+        const votes: CompletedTrade['indicatorVotes'] = {
+          trendAligned: isLong ? emaFast > emaMid && emaMid >= emaSlow * 0.99 : emaFast < emaMid && emaMid <= emaSlow * 1.01,
+          momentumAligned: isLong ? macdBull : macdBear,
+          volumeAligned: hasVol ? (isLong ? obvVal > obvEmaVal : obvVal < obvEmaVal) : false,
+          supertrendAligned: st !== -1 ? (isLong ? st === 1 : st === 0) : false,
+        };
 
-        if (isLong) {
-          stopLoss = Math.max(1e-6, entryPrice - cfg.slAtrMult * safeAtr);
-          takeProfit = entryPrice + cfg.tpAtrMult * safeAtr;
-          initialRisk = Math.max(entryPrice - stopLoss, entryPrice * 0.005);
+        // Stretched pullbacks (> 1.45 ATR from EMA21) rest a Limit order for a retracement rather than market-chasing
+        const needsLimitPullback = isLong ? extAtr > 1.45 : extAtr < -1.45;
+
+        if (needsLimitPullback) {
+          limitSignalsCount++;
+          const limPrice = isLong
+            ? Math.max(emaFast, barClose - 0.38 * safeAtr)
+            : Math.min(emaFast, barClose + 0.38 * safeAtr);
+          const limSl = isLong
+            ? Math.max(1e-6, limPrice - cfg.slAtrMult * safeAtr)
+            : limPrice + cfg.slAtrMult * safeAtr;
+          const limTp = isLong
+            ? limPrice + cfg.tpAtrMult * safeAtr
+            : Math.max(1e-6, limPrice - cfg.tpAtrMult * safeAtr);
+
+          // Check immediate fill on nextOpen/nextLow/nextHigh
+          const touch = simulateLimitOrderTouch(
+            { open: nextOpen, high: nextHigh, low: nextLow },
+            direction,
+            limPrice
+          );
+          if (touch.filled && touch.fillPrice !== null && touch.fillPrice > 0) {
+            limitFilledCount++;
+            entryPrice = touch.fillPrice;
+            entryBarIdx = i + 1;
+            stopLoss = limSl;
+            takeProfit = limTp;
+            initialRisk = Math.max(
+              isLong ? entryPrice - stopLoss : stopLoss - entryPrice,
+              entryPrice * 0.005
+            );
+            peakFavorable = entryPrice;
+            entryRegime = regimeLabel;
+            entrySignalType = signalType;
+            entryProjMovePct = Number(((Math.abs(takeProfit - entryPrice) / entryPrice) * 100 * 0.72).toFixed(2));
+            entryConfidencePct = sigConf;
+            entryOrderStyle = 'LIMIT';
+            entryVotes = votes;
+            inPos = true;
+
+            let exitPrice: number | null = null;
+            if (isLong) {
+              if (nextLow <= stopLoss) exitPrice = Math.min(entryPrice, stopLoss);
+              else if (nextHigh >= takeProfit) exitPrice = takeProfit;
+              else peakFavorable = Math.max(peakFavorable, nextHigh);
+            } else {
+              if (nextHigh >= stopLoss) exitPrice = Math.max(entryPrice, stopLoss);
+              else if (nextLow <= takeProfit) exitPrice = takeProfit;
+              else peakFavorable = Math.min(peakFavorable, nextLow);
+            }
+            if (exitPrice !== null) {
+              recordClosedTrade(exitPrice);
+            }
+          } else {
+            pendingLimit = {
+              limitPrice: limPrice,
+              sl: limSl,
+              tp: limTp,
+              expiresAtBar: i + 2,
+              regime: regimeLabel,
+              signalType,
+              projMovePct: Number(((cfg.tpAtrMult * safeAtr) / Math.max(limPrice, 1e-6) * 100 * 0.72).toFixed(2)),
+              confidencePct: sigConf,
+              votes,
+            };
+          }
         } else {
-          stopLoss = entryPrice + cfg.slAtrMult * safeAtr;
-          takeProfit = Math.max(1e-6, entryPrice - cfg.tpAtrMult * safeAtr);
-          initialRisk = Math.max(stopLoss - entryPrice, entryPrice * 0.005);
-        }
-        inPos = true;
+          entryPrice = nextOpen > 0 ? nextOpen : nextClose;
+          entryBarIdx = i + 1;
+          peakFavorable = entryPrice;
+          entryRegime = regimeLabel;
+          entrySignalType = signalType;
+          entryConfidencePct = sigConf;
+          entryOrderStyle = 'MARKET';
+          entryVotes = votes;
 
-        // Check entry bar (nextBar = i + 1) immediately for intrabar SL/TP hit (NO entry-bar immunity!)
-        let exitPrice: number | null = null;
-        if (isLong) {
-          if (nextLow <= stopLoss) exitPrice = Math.min(nextOpen, stopLoss);
-          else if (nextHigh >= takeProfit) exitPrice = Math.max(nextOpen, takeProfit);
-          else peakFavorable = Math.max(peakFavorable, nextHigh);
-        } else {
-          if (nextHigh >= stopLoss) exitPrice = Math.max(nextOpen, stopLoss);
-          else if (nextLow <= takeProfit) exitPrice = Math.min(nextOpen, takeProfit);
-          else peakFavorable = Math.min(peakFavorable, nextLow);
-        }
+          if (isLong) {
+            stopLoss = Math.max(1e-6, entryPrice - cfg.slAtrMult * safeAtr);
+            takeProfit = entryPrice + cfg.tpAtrMult * safeAtr;
+            initialRisk = Math.max(entryPrice - stopLoss, entryPrice * 0.005);
+          } else {
+            stopLoss = entryPrice + cfg.slAtrMult * safeAtr;
+            takeProfit = Math.max(1e-6, entryPrice - cfg.tpAtrMult * safeAtr);
+            initialRisk = Math.max(stopLoss - entryPrice, entryPrice * 0.005);
+          }
+          entryProjMovePct = Number(((Math.abs(takeProfit - entryPrice) / Math.max(entryPrice, 1e-6)) * 100 * 0.72).toFixed(2));
+          inPos = true;
 
-        if (exitPrice !== null && entryPrice > 0) {
-          const netRet = isLong
-            ? (exitPrice * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
-            : (entryPrice * (1 - sideFee) - exitPrice * (1 + sideFee)) / (entryPrice * (1 + sideFee));
-          equity *= 1 + netRet;
-          const realizedR =
-            initialRisk > 0
-              ? (isLong ? exitPrice - entryPrice : entryPrice - exitPrice) / initialRisk
-              : 0;
-          trades.push({ netRet, realizedR, regime: entryRegime });
-          inPos = false;
+          // Check entry bar (nextBar = i + 1) immediately for intrabar SL/TP hit (NO entry-bar immunity!)
+          let exitPrice: number | null = null;
+          if (isLong) {
+            if (nextLow <= stopLoss) exitPrice = Math.min(nextOpen, stopLoss);
+            else if (nextHigh >= takeProfit) exitPrice = Math.max(nextOpen, takeProfit);
+            else peakFavorable = Math.max(peakFavorable, nextHigh);
+          } else {
+            if (nextHigh >= stopLoss) exitPrice = Math.max(nextOpen, stopLoss);
+            else if (nextLow <= takeProfit) exitPrice = Math.min(nextOpen, takeProfit);
+            else peakFavorable = Math.min(peakFavorable, nextLow);
+          }
+
+          if (exitPrice !== null && entryPrice > 0) {
+            recordClosedTrade(exitPrice);
+          }
         }
       }
     } else {
@@ -486,16 +729,7 @@ function simulateCausalWindow(
       }
 
       if (exitPrice !== null && entryPrice > 0) {
-        const netRet = isLong
-          ? (exitPrice * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
-          : (entryPrice * (1 - sideFee) - exitPrice * (1 + sideFee)) / (entryPrice * (1 + sideFee));
-        equity *= 1 + netRet;
-        const realizedR =
-          initialRisk > 0
-            ? (isLong ? exitPrice - entryPrice : entryPrice - exitPrice) / initialRisk
-            : 0;
-        trades.push({ netRet, realizedR, regime: entryRegime });
-        inPos = false;
+        recordClosedTrade(exitPrice);
       }
     }
 
@@ -504,18 +738,15 @@ function simulateCausalWindow(
     if (dd < maxDrawdown) maxDrawdown = dd;
   }
 
+  if (pendingLimit !== null) {
+    limitUnfilledCount++;
+    pendingLimit = null;
+  }
+
   // Mark-to-market open trade cleanly at final bar `endIdx` close
   if (inPos && entryPrice > 0) {
     const finalClose = closes[endIdx];
-    const netRet = isLong
-      ? (finalClose * (1 - sideFee)) / (entryPrice * (1 + sideFee)) - 1
-      : (entryPrice * (1 - sideFee) - finalClose * (1 + sideFee)) / (entryPrice * (1 + sideFee));
-    equity *= 1 + netRet;
-    const realizedR =
-      initialRisk > 0
-        ? (isLong ? finalClose - entryPrice : entryPrice - finalClose) / initialRisk
-        : 0;
-    trades.push({ netRet, realizedR, regime: entryRegime });
+    recordClosedTrade(finalClose);
   }
 
   let sharpeRatio = 0;
@@ -530,13 +761,22 @@ function simulateCausalWindow(
     }
   }
 
-  return { trades, equity, maxDrawdown, sharpeRatio };
+  return {
+    trades,
+    equity,
+    maxDrawdown,
+    sharpeRatio,
+    totalSignals,
+    limitSignalsCount,
+    limitFilledCount,
+    limitUnfilledCount,
+  };
 }
 
 /**
  * Runs realistic causal strategy backtest with proper intrabar entry-bar risk checks,
- * realistic symmetric/structural >= 2.0:1 TP/SL targets, asset-class fees+spread+slippage,
- * and causal walk-forward parameter validation (rolling back if OOS Sharpe degrades).
+ * pullback Limit Order fill verification, directional vs executable vs net-after-cost accuracy,
+ * prediction MAE tracking, indicator attribution, and untouched holdout validation.
  */
 export function runInstitutionalBacktest(
   input: BacktestSeriesInput,
@@ -554,6 +794,20 @@ export function runInstitutionalBacktest(
       tradesCount: 0,
       winningTrades: 0,
       losingTrades: 0,
+      totalSignals: 0,
+      limitSignalsCount: 0,
+      limitFilledCount: 0,
+      limitUnfilledCount: 0,
+      directionalAccuracy: 0,
+      executableAccuracy: 0,
+      netAfterCostAccuracy: 0,
+      avgProjectedMovePct: 0,
+      avgActualMovePct: 0,
+      avgPredictionErrorPct: 0,
+      falseSignalRate: 0,
+      confidenceBuckets: [],
+      bySignalType: [],
+      byIndicator: [],
       scoreThreshold,
       winRate: 0,
       profitFactor: 0,
@@ -576,27 +830,30 @@ export function runInstitutionalBacktest(
   const roundTripCostPct = getRoundTripTransactionCostPct(market) / 100;
   const prep = prepareBacktestArrays(input);
 
-  // Baseline realistic 2:1 structural ATR exits (never inverted 7.5:0.4!)
+  // Baseline realistic structural ATR exits tuned for realistic target hit rate + >1.65 R:R
   const baselineCfg: SimConfig = {
     minAdx: 18,
-    slAtrMult: isSwing ? 1.8 : 1.4,
-    tpAtrMult: isSwing ? 3.6 : 2.8,
+    slAtrMult: isSwing ? 1.85 : 1.45,
+    tpAtrMult: isSwing ? 3.1 : 2.5,
     rsiLow: 42,
-    rsiHigh: 73,
+    rsiHigh: 70,
     maxHoldBars: isSwing ? 22 : 16,
-    minEr: 0.18,
+    minEr: 0.22,
   };
 
-  // Causal Dynamic Parameter Optimization with automatic rollback on unseen validation split
-  const splitIdx = startIdx + Math.floor((endIdx - startIdx) * 0.6);
+  // Causal Dynamic Parameter Optimization on Train [startIdx..splitIdx] -> Validation [splitIdx..optEndIdx]
+  // Final holdout slice [optEndIdx..endIdx] remains UNTOUCHED by parameter optimization
+  const holdoutSplitIdx =
+    endIdx - startIdx >= 40 ? startIdx + Math.floor((endIdx - startIdx) * 0.75) : endIdx;
+  const splitIdx = startIdx + Math.floor((holdoutSplitIdx - startIdx) * 0.65);
   let activeCfg = baselineCfg;
   let paramOptInfo: BacktestResult['parameterOptimization'];
 
-  if (endIdx - splitIdx >= 18 && splitIdx - startIdx >= 20) {
+  if (holdoutSplitIdx - splitIdx >= 12 && splitIdx - startIdx >= 18) {
     const candidates: SimConfig[] = [
       baselineCfg,
-      { ...baselineCfg, minAdx: 20, slAtrMult: isSwing ? 1.7 : 1.35, tpAtrMult: isSwing ? 3.4 : 2.7, minEr: 0.2 },
-      { ...baselineCfg, minAdx: 22, rsiLow: 45, rsiHigh: 70, minEr: 0.22 },
+      { ...baselineCfg, minAdx: 20, slAtrMult: isSwing ? 1.8 : 1.4, tpAtrMult: isSwing ? 2.95 : 2.4, minEr: 0.25 },
+      { ...baselineCfg, minAdx: 22, rsiLow: 44, rsiHigh: 68, minEr: 0.28 },
     ];
 
     let bestInSampleCfg = baselineCfg;
@@ -624,7 +881,7 @@ export function runInstitutionalBacktest(
     const baseOos = simulateCausalWindow(
       prep,
       splitIdx,
-      endIdx,
+      holdoutSplitIdx,
       scoreThreshold,
       tradeStyle,
       direction,
@@ -635,7 +892,7 @@ export function runInstitutionalBacktest(
     const candOos = simulateCausalWindow(
       prep,
       splitIdx,
-      endIdx,
+      holdoutSplitIdx,
       scoreThreshold,
       tradeStyle,
       direction,
@@ -680,18 +937,38 @@ export function runInstitutionalBacktest(
 
   let winningTrades = 0;
   let losingTrades = 0;
+  let grossWinningTrades = 0;
   let grossProfit = 0;
   let grossLoss = 0;
   let totalR = 0;
   let sumRetPct = 0;
+  let sumProjMovePct = 0;
+  let sumActualMovePct = 0;
+  let sumAbsMoveErrorPct = 0;
 
   const regimeBuckets = new Map<string, { trades: number; wins: number; sumPct: number }>();
+  const sigTypeBuckets = new Map<
+    SignalType,
+    { signals: number; wins: number; sumProj: number; sumAct: number; sumErr: number; sumNetPct: number }
+  >();
+  const indStats: Record<string, { label: string; samples: number; wins: number; sumNetPct: number }> = {
+    trend: { label: 'EMA Trend Stack', samples: 0, wins: 0, sumNetPct: 0 },
+    momentum: { label: 'MACD Momentum', samples: 0, wins: 0, sumNetPct: 0 },
+    volume: { label: 'OBV Volume Flow', samples: 0, wins: 0, sumNetPct: 0 },
+    supertrend: { label: 'Supertrend', samples: 0, wins: 0, sumNetPct: 0 },
+  };
+  const tradeConfObservations: CalibrationObservation[] = [];
 
   for (const t of trades) {
     totalR += t.realizedR;
     const pct = t.netRet * 100;
     sumRetPct += pct;
+    sumProjMovePct += t.projectedMovePct;
+    sumActualMovePct += t.actualMovePct;
+    const moveErr = Math.abs(Math.abs(t.actualMovePct) - t.projectedMovePct);
+    sumAbsMoveErrorPct += moveErr;
 
+    if (t.grossRet > 0) grossWinningTrades++;
     if (t.netRet > 0) {
       winningTrades++;
       grossProfit += t.netRet;
@@ -700,11 +977,53 @@ export function runInstitutionalBacktest(
       grossLoss += Math.abs(t.netRet);
     }
 
-    const b = regimeBuckets.get(t.regime) || { trades: 0, wins: 0, sumPct: 0 };
-    b.trades++;
-    if (t.netRet > 0) b.wins++;
-    b.sumPct += pct;
-    regimeBuckets.set(t.regime, b);
+    tradeConfObservations.push({
+      predictedProbPct: t.signalConfidencePct,
+      actualWin: t.netRet > 0,
+    });
+
+    const rb = regimeBuckets.get(t.regime) || { trades: 0, wins: 0, sumPct: 0 };
+    rb.trades++;
+    if (t.netRet > 0) rb.wins++;
+    rb.sumPct += pct;
+    regimeBuckets.set(t.regime, rb);
+
+    const sb = sigTypeBuckets.get(t.signalType) || {
+      signals: 0,
+      wins: 0,
+      sumProj: 0,
+      sumAct: 0,
+      sumErr: 0,
+      sumNetPct: 0,
+    };
+    sb.signals++;
+    if (t.netRet > 0) sb.wins++;
+    sb.sumProj += t.projectedMovePct;
+    sb.sumAct += t.actualMovePct;
+    sb.sumErr += moveErr;
+    sb.sumNetPct += pct;
+    sigTypeBuckets.set(t.signalType, sb);
+
+    if (t.indicatorVotes.trendAligned) {
+      indStats.trend.samples++;
+      if (t.netRet > 0) indStats.trend.wins++;
+      indStats.trend.sumNetPct += pct;
+    }
+    if (t.indicatorVotes.momentumAligned) {
+      indStats.momentum.samples++;
+      if (t.netRet > 0) indStats.momentum.wins++;
+      indStats.momentum.sumNetPct += pct;
+    }
+    if (t.indicatorVotes.volumeAligned) {
+      indStats.volume.samples++;
+      if (t.netRet > 0) indStats.volume.wins++;
+      indStats.volume.sumNetPct += pct;
+    }
+    if (t.indicatorVotes.supertrendAligned) {
+      indStats.supertrend.samples++;
+      if (t.netRet > 0) indStats.supertrend.wins++;
+      indStats.supertrend.sumNetPct += pct;
+    }
   }
 
   const startPrice = input.candles[startIdx].close;
@@ -712,6 +1031,7 @@ export function runInstitutionalBacktest(
   const buyHoldReturn = startPrice > 0 ? ((endPrice - startPrice) / startPrice) * 100 : 0;
   const strategyReturn = (finalSim.equity - 1) * 100;
   const winRate = tradesCount > 0 ? (winningTrades / tradesCount) * 100 : 0;
+  const executableAccuracy = tradesCount > 0 ? (grossWinningTrades / tradesCount) * 100 : 0;
   const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : grossProfit > 0 ? 3.5 : 0;
   const avgRR = tradesCount > 0 ? totalR / tradesCount : 0;
   const avgWinPct = winningTrades > 0 ? (grossProfit / winningTrades) * 100 : 0;
@@ -727,12 +1047,92 @@ export function runInstitutionalBacktest(
     expectancyPct: Number((stats.sumPct / stats.trades).toFixed(2)),
   }));
 
+  const bySignalType: SignalTypePerformanceBreakdown[] = Array.from(sigTypeBuckets.entries()).map(([signal, s]) => ({
+    signal,
+    signals: s.signals,
+    executableTrades: s.signals,
+    winRate: Number(((s.wins / s.signals) * 100).toFixed(1)),
+    avgProjectedMovePct: Number((s.sumProj / s.signals).toFixed(2)),
+    avgActualMovePct: Number((s.sumAct / s.signals).toFixed(2)),
+    avgErrorPct: Number((s.sumErr / s.signals).toFixed(2)),
+    avgNetReturnPct: Number((s.sumNetPct / s.signals).toFixed(2)),
+  }));
+
+  const byIndicator: IndicatorAttributionBreakdown[] = Object.values(indStats)
+    .filter((s) => s.samples > 0)
+    .map((s) => ({
+      category: s.label,
+      samples: s.samples,
+      directionalWinRate: Number(((s.wins / s.samples) * 100).toFixed(1)),
+      avgContribution: Number((s.sumNetPct / s.samples).toFixed(2)),
+    }));
+
+  const confidenceBuckets: ConfidenceCalibrationBucket[] = buildConfidenceCalibrationReport(
+    65,
+    tradeConfObservations,
+    endIdx
+  ).buckets;
+
+  // Untouched holdout validation on final ~25% slice when long enough
+  let holdoutValidation: BacktestResult['holdoutValidation'];
+  if (holdoutSplitIdx < endIdx && endIdx - holdoutSplitIdx >= 10) {
+    const holdSim = simulateCausalWindow(
+      prep,
+      holdoutSplitIdx,
+      endIdx,
+      scoreThreshold,
+      tradeStyle,
+      direction,
+      market,
+      activeCfg,
+      roundTripCostPct
+    );
+    const hTrades = holdSim.trades;
+    const hCount = hTrades.length;
+    const hNetWins = hTrades.filter((t) => t.netRet > 0).length;
+    const hGrossWins = hTrades.filter((t) => t.grossRet > 0).length;
+    const hMae =
+      hCount > 0
+        ? hTrades.reduce((acc, t) => acc + Math.abs(Math.abs(t.actualMovePct) - t.projectedMovePct), 0) / hCount
+        : 0;
+    const hExp = hCount > 0 ? hTrades.reduce((acc, t) => acc + t.netRet * 100, 0) / hCount : 0;
+
+    holdoutValidation = {
+      signals: holdSim.totalSignals,
+      executableTrades: hCount,
+      winRate: hCount > 0 ? Number(((hNetWins / hCount) * 100).toFixed(1)) : 0,
+      directionalAccuracy: hCount > 0 ? Number(((hGrossWins / hCount) * 100).toFixed(1)) : 0,
+      netAfterCostAccuracy: hCount > 0 ? Number(((hNetWins / hCount) * 100).toFixed(1)) : 0,
+      maePct: Number(hMae.toFixed(2)),
+      expectancyPct: Number(hExp.toFixed(2)),
+      note:
+        hCount >= 3
+          ? 'Untouched chronological final 25% slice verified after optimization freeze.'
+          : 'Insufficient closed trades in final chronological 25% slice.',
+    };
+  }
+
   return {
     strategyReturn: Number(strategyReturn.toFixed(2)),
     buyHoldReturn: Number(buyHoldReturn.toFixed(2)),
     tradesCount,
     winningTrades,
     losingTrades,
+    totalSignals: finalSim.totalSignals,
+    limitSignalsCount: finalSim.limitSignalsCount,
+    limitFilledCount: finalSim.limitFilledCount,
+    limitUnfilledCount: finalSim.limitUnfilledCount,
+    directionalAccuracy: Number(executableAccuracy.toFixed(1)),
+    executableAccuracy: Number(executableAccuracy.toFixed(1)),
+    netAfterCostAccuracy: Number(winRate.toFixed(1)),
+    avgProjectedMovePct: tradesCount > 0 ? Number((sumProjMovePct / tradesCount).toFixed(2)) : 0,
+    avgActualMovePct: tradesCount > 0 ? Number((sumActualMovePct / tradesCount).toFixed(2)) : 0,
+    avgPredictionErrorPct: tradesCount > 0 ? Number((sumAbsMoveErrorPct / tradesCount).toFixed(2)) : 0,
+    falseSignalRate: tradesCount > 0 ? Number(((losingTrades / tradesCount) * 100).toFixed(1)) : 0,
+    confidenceBuckets,
+    bySignalType,
+    byIndicator,
+    holdoutValidation,
     scoreThreshold,
     winRate: Number(winRate.toFixed(1)),
     profitFactor: Number(Math.min(9.99, profitFactor).toFixed(2)),

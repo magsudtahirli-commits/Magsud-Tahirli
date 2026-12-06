@@ -50,26 +50,24 @@ export function TimeTravelBanner() {
   return (
     <div
       data-testid="time-travel-banner"
-      className="w-full bg-amber-500/12 border-b border-amber-400/25 text-amber-200 text-xs px-4 sm:px-6 lg:px-8 py-2"
+      className="w-full bg-amber-500/15 border-b border-amber-500/40 text-amber-200 text-[11px] font-mono px-3 sm:px-5 py-1.5"
     >
-      <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2">
-        <span className="flex items-center gap-2">
+      <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5">
           <History className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <span>
-            Backtest Mode — analyzing as of{' '}
-            <strong className="text-amber-100 font-mono tabular-nums">
+            BACKTEST MODE — analyzing as of{' '}
+            <strong className="text-amber-100">
               {s.date} {s.time}
             </strong>{' '}
-            <span className="text-amber-200/80">({s.timezone})</span>
-            <span className="text-amber-200/70">
-              {isFuture ? ' · Future timestamp selected' : ' · Zero look-ahead active'}
-            </span>
+            ({s.timezone})
+            {isFuture ? ' · Future timestamp selected' : ' · Zero look-ahead active'}
           </span>
         </span>
         <button
           type="button"
           onClick={() => timeTravelStore.set({ enabled: false })}
-          className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 rounded-md text-xs font-medium text-amber-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 rounded text-[10px] font-semibold text-amber-100 transition-colors cursor-pointer"
         >
           Back to live
         </button>
@@ -107,27 +105,27 @@ export default function TimeTravelPanel({
   return (
     <div
       data-testid="time-travel-panel"
-      className="rounded-xl border border-white/[0.1] bg-[#0d1118] p-4 sm:p-5 text-xs text-slate-200 space-y-4 shadow-2xl"
+      className="rounded-xl border border-[#2a3347] bg-[#11151f] p-3.5 sm:p-4 text-xs font-mono text-slate-200 space-y-3 shadow-2xl"
     >
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex items-start justify-between gap-3">
         <div>
-          <div className="font-semibold text-white flex items-center gap-2 text-sm">
-            <History className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>Backtest Time Travel</span>
+          <div className="font-bold text-slate-100 flex items-center gap-1.5 text-[12px]">
+            <History className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span>Backtest / Time Travel</span>
           </div>
-          <p className="text-xs text-slate-400 mt-1">
-            Set charts, indicators, and screeners to any past date and time without look-ahead bias.
-          </p>
+          <div className="text-[10.5px] text-slate-400 mt-0.5">
+            Set the AI, charts, indicators, and screener to any past date and time.
+          </div>
         </div>
-        <label className="flex items-center gap-2.5 cursor-pointer select-none shrink-0 px-3 py-1.5 rounded-lg bg-[#080b10] border border-white/[0.08]">
-          <span className={`text-xs font-semibold ${s.enabled ? 'text-amber-300' : 'text-slate-400'}`}>
-            {s.enabled ? 'Active' : 'Live'}
+        <label className="flex items-center gap-2 cursor-pointer select-none shrink-0 px-2 py-1 rounded bg-[#0c0e14] border border-[#232938]">
+          <span className={`text-[10px] font-bold ${s.enabled ? 'text-amber-300' : 'text-slate-400'}`}>
+            {s.enabled ? 'ON' : 'OFF'}
           </span>
           <input
             type="checkbox"
             aria-label="Enable Backtest Time Travel"
             data-testid="time-travel-toggle"
-            className="h-4 w-4 accent-amber-500 cursor-pointer"
+            className="h-3.5 w-3.5 accent-amber-500 cursor-pointer"
             checked={s.enabled}
             onChange={(e) => {
               const enabled = e.target.checked;
@@ -142,10 +140,10 @@ export default function TimeTravelPanel({
         </label>
       </div>
 
-      <div className={`space-y-4 ${s.enabled ? '' : 'opacity-45 pointer-events-none'}`}>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <label className="space-y-1.5 block">
-            <span className="text-xs font-medium text-slate-400 block">Date</span>
+      <div className={`space-y-3 ${s.enabled ? '' : 'opacity-50 pointer-events-none'}`}>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <label className="space-y-1 block">
+            <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Date</span>
             <input
               type="date"
               aria-label="Backtest date"
@@ -153,28 +151,28 @@ export default function TimeTravelPanel({
               max={todayStr}
               value={s.date}
               onChange={(e) => update({ date: e.target.value })}
-              className="w-full h-9 rounded-lg bg-[#080b10] border border-white/[0.08] px-3 text-xs font-mono tabular-nums text-slate-100 focus:outline-none focus:border-amber-400/50"
+              className="w-full rounded bg-[#0b0e15] border border-[#232938] px-2.5 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-amber-500/60"
             />
           </label>
-          <label className="space-y-1.5 block">
-            <span className="text-xs font-medium text-slate-400 block">Time (24h)</span>
+          <label className="space-y-1 block">
+            <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Time (24h)</span>
             <input
               type="time"
               aria-label="Backtest time"
               data-testid="time-travel-time"
               value={s.time}
               onChange={(e) => update({ time: e.target.value })}
-              className="w-full h-9 rounded-lg bg-[#080b10] border border-white/[0.08] px-3 text-xs font-mono tabular-nums text-slate-100 focus:outline-none focus:border-amber-400/50"
+              className="w-full rounded bg-[#0b0e15] border border-[#232938] px-2.5 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-amber-500/60"
             />
           </label>
-          <label className="space-y-1.5 block">
-            <span className="text-xs font-medium text-slate-400 block">Timezone</span>
+          <label className="space-y-1 block">
+            <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Timezone</span>
             <select
               aria-label="Backtest timezone"
               data-testid="time-travel-tz"
               value={s.timezone}
               onChange={(e) => update({ timezone: e.target.value as MarketTimezone })}
-              className="w-full h-9 rounded-lg bg-[#080b10] border border-white/[0.08] px-3 text-xs text-slate-100 focus:outline-none focus:border-amber-400/50"
+              className="w-full rounded bg-[#0b0e15] border border-[#232938] px-2 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-amber-500/60"
             >
               {TIMEZONES.map((t) => (
                 <option key={t.value} value={t.value}>
@@ -185,78 +183,72 @@ export default function TimeTravelPanel({
           </label>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1.5">
-            <span className="text-xs font-medium text-slate-400 block">Session Presets</span>
-            <div className="flex flex-wrap gap-1.5">
-              {TIME_PRESETS.map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => update({ time: t })}
-                  className={`px-2.5 py-1 rounded-md text-xs font-mono tabular-nums border transition-colors cursor-pointer ${
-                    s.time === t
-                      ? 'bg-amber-500 text-slate-950 font-semibold border-amber-400'
-                      : 'bg-[#080b10] border-white/[0.08] text-slate-300 hover:bg-white/[0.05]'
-                  }`}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <span className="text-xs font-medium text-slate-400 block">Step Window</span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {STEPS.map((st) => (
-                <span
-                  key={st.key}
-                  className="inline-flex items-center rounded-md border border-white/[0.08] bg-[#080b10] overflow-hidden"
-                >
-                  <button
-                    type="button"
-                    aria-label={`Step back ${st.label}`}
-                    className="px-2 py-1 hover:bg-white/[0.06] text-slate-300 cursor-pointer transition-colors"
-                    onClick={() => step(st.key, -1)}
-                  >
-                    ‹
-                  </button>
-                  <span className="px-2 py-1 bg-white/[0.03] text-slate-200 font-mono text-[11px] border-x border-white/[0.06]">
-                    {st.label}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={`Step forward ${st.label}`}
-                    className="px-2 py-1 hover:bg-white/[0.06] text-slate-300 cursor-pointer transition-colors"
-                    onClick={() => step(st.key, 1)}
-                  >
-                    ›
-                  </button>
-                </span>
-              ))}
-            </div>
+        <div className="space-y-1">
+          <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Session Presets</span>
+          <div className="flex flex-wrap gap-1.5">
+            {TIME_PRESETS.map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => update({ time: t })}
+                className={`px-2 py-1 rounded text-[10.5px] border transition-colors cursor-pointer ${
+                  s.time === t
+                    ? 'bg-amber-500 text-black font-bold border-amber-400'
+                    : 'bg-[#0b0e15] border-[#232938] text-slate-300 hover:bg-[#192030]'
+                }`}
+              >
+                {t}
+              </button>
+            ))}
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
+          <span className="text-slate-400 uppercase tracking-wider text-[10px]">Step:</span>
+          {STEPS.map((st) => (
+            <span
+              key={st.key}
+              className="inline-flex items-center rounded border border-[#232938] bg-[#0b0e15] overflow-hidden"
+            >
+              <button
+                type="button"
+                aria-label={`Step back ${st.label}`}
+                className="px-2 py-1 hover:bg-[#192030] text-slate-300 cursor-pointer"
+                onClick={() => step(st.key, -1)}
+              >
+                ◀
+              </button>
+              <span className="px-2 py-1 bg-[#141925] text-slate-200 border-x border-[#232938]">{st.label}</span>
+              <button
+                type="button"
+                aria-label={`Step forward ${st.label}`}
+                className="px-2 py-1 hover:bg-[#192030] text-slate-300 cursor-pointer"
+                onClick={() => step(st.key, 1)}
+              >
+                ▶
+              </button>
+            </span>
+          ))}
+        </div>
+
         {futureWarning && (
-          <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-400/25 text-xs text-rose-300">
-            That date and time is in the future. Pick a past date and time to prevent look-ahead bias.
+          <div className="p-2 rounded bg-rose-500/15 border border-rose-500/40 text-[10.5px] text-rose-300">
+            That date/time is in the future. Pick a past date and time to prevent look-ahead errors.
           </div>
         )}
       </div>
 
-      <div className="flex items-center justify-between pt-3 border-t border-white/[0.06]">
+      <div className="flex items-center justify-between pt-1 border-t border-[#1f2533]">
         <button
           type="button"
           data-testid="time-travel-reset"
-          className="text-xs text-slate-400 hover:text-amber-300 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+          className="text-[10.5px] text-slate-400 hover:text-amber-300 inline-flex items-center gap-1 cursor-pointer"
           onClick={() => {
             timeTravelStore.reset();
             onChange?.();
           }}
         >
-          <RotateCcw className="w-3.5 h-3.5" />
+          <RotateCcw className="w-3 h-3" />
           <span>Reset to live</span>
         </button>
 
@@ -264,7 +256,7 @@ export default function TimeTravelPanel({
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-slate-100 transition-colors cursor-pointer"
+            className="px-2.5 py-1 rounded bg-[#1b2232] hover:bg-[#252f45] border border-[#2f3b54] text-[10.5px] text-slate-100 cursor-pointer"
           >
             Done
           </button>

@@ -202,14 +202,14 @@ test('evaluateForScreener cold and warm cache parity across all signal presets, 
     minWinRate: number;
     targetProfitPct: number;
   }> = [
-    { choice: '1', mode: 'sniper', minConfidence: 0, minWinRate: DEFAULT_MIN_WIN_RATE, targetProfitPct: 0 },
-    { choice: '2', mode: 'sniper', minConfidence: 0, minWinRate: DEFAULT_MIN_WIN_RATE, targetProfitPct: 0 },
-    { choice: '3', mode: 'sniper', minConfidence: 0, minWinRate: DEFAULT_MIN_WIN_RATE, targetProfitPct: 0 },
-    { choice: '4', mode: 'sniper', minConfidence: 0, minWinRate: DEFAULT_MIN_WIN_RATE, targetProfitPct: 0 },
-    { choice: '6', mode: 'sniper', minConfidence: 70, minWinRate: 50, targetProfitPct: 5 },
+    { choice: '1', mode: 'standard', minConfidence: 0, minWinRate: 0, targetProfitPct: 0 },
+    { choice: '2', mode: 'standard', minConfidence: 0, minWinRate: 0, targetProfitPct: 0 },
+    { choice: '3', mode: 'standard', minConfidence: 0, minWinRate: 0, targetProfitPct: 0 },
+    { choice: '4', mode: 'standard', minConfidence: 0, minWinRate: 0, targetProfitPct: 0 },
+    { choice: '6', mode: 'standard', minConfidence: 70, minWinRate: 50, targetProfitPct: 5 },
     { choice: '6', mode: 'standard', minConfidence: 0, minWinRate: 0, targetProfitPct: 0 },
     { choice: '5', mode: 'standard', minConfidence: 0, minWinRate: 0, targetProfitPct: 0 },
-    { choice: '7', mode: 'sniper', minConfidence: 0, minWinRate: DEFAULT_MIN_WIN_RATE, targetProfitPct: 0 },
+    { choice: '7', mode: 'standard', minConfidence: 0, minWinRate: DEFAULT_MIN_WIN_RATE, targetProfitPct: 0 },
   ];
 
   let matchedAtLeastOnce = 0;

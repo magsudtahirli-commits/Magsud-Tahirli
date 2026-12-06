@@ -28,9 +28,14 @@ test('zonedToEpochMs & nyWallClockToUtcMs handle EST and EDT DST transitions acc
   assert.equal(new Date(edtMs).toISOString(), '2026-07-15T13:30:00.000Z');
   assert.equal(edtMs, nyWallClockToUtcMs(2026, 7, 15, 9, 30));
 
-  // Round-trip back to wall clock
+  // Round-trip back to wall clock (with second-level precision)
   const rt = epochMsToZoned(edtMs, 'America/New_York');
-  assert.deepEqual(rt, { date: '2026-07-15', time: '09:30' });
+  assert.deepEqual(rt, { date: '2026-07-15', time: '09:30:00' });
+
+  // Sub-minute second-level round-trip
+  const secMs = zonedToEpochMs('2026-07-15', '09:30:45', 'America/New_York');
+  assert.equal(new Date(secMs).toISOString(), '2026-07-15T13:30:45.000Z');
+  assert.deepEqual(epochMsToZoned(secMs, 'America/New_York'), { date: '2026-07-15', time: '09:30:45' });
 });
 
 test('sliceCandlesAsOf prevents stock daily bar look-ahead at 09:30 ET open vs 16:00 ET close', () => {
@@ -146,16 +151,16 @@ test('timeTravelStore, buildAsOfPromptBlock, and sliceMtfBundleAsOf behave deter
   timeTravelStore.reset();
   assert.equal(getAsOfMs(timeTravelStore.getSnapshot()), null);
 
-  timeTravelStore.set({ enabled: true, date: '2026-10-15', time: '09:30', timezone: 'America/New_York' });
+  timeTravelStore.set({ enabled: true, date: '2026-10-15', time: '09:30:00', timezone: 'America/New_York' });
   const asOf = getAsOfMs(timeTravelStore.getSnapshot());
   assert.ok(asOf !== null);
 
   const prompt = buildAsOfPromptBlock(asOf, 'America/New_York');
-  assert.ok(prompt.includes('2026-10-15 09:30 (America/New_York)'));
+  assert.ok(prompt.includes('2026-10-15 09:30:00 (America/New_York)'));
   assert.ok(prompt.includes('Do NOT use any knowledge of events, prices, earnings, or news after this moment'));
 
   const formatted = formatAsOfTimestamp(asOf!, 'America/New_York');
-  assert.ok(formatted.includes('2026-10-15 09:30'));
+  assert.ok(formatted.includes('2026-10-15 09:30:00'));
 
   // MTF slicer keeps only feeds with >= 20 bars before asOf
   const fakeHourly: OHLCV[] = Array.from({ length: 30 }, (_, i) => ({

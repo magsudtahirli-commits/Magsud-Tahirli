@@ -15,14 +15,14 @@ export type MarketTimezone =
 export interface TimeTravelState {
   enabled: boolean;
   date: string; // "YYYY-MM-DD"
-  time: string; // "HH:mm" 24h
+  time: string; // "HH:mm:ss" 24h
   timezone: MarketTimezone;
 }
 
 export const DEFAULT_TIME_TRAVEL: TimeTravelState = {
   enabled: false,
   date: '',
-  time: '09:30',
+  time: '09:30:00',
   timezone: 'America/New_York',
 };
 
@@ -107,6 +107,7 @@ function getZonedCaFormatter(timeZone: string): Intl.DateTimeFormat {
       day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
+      second: '2-digit',
     });
     ZONED_CA_DTF_CACHE.set(timeZone, dtf);
   }
@@ -124,7 +125,7 @@ function tzOffsetMs(utcMs: number, timeZone: string): number {
   return asUtc - Math.floor(utcMs / 1000) * 1000;
 }
 
-/** Convert a wall-clock date+time in a timezone to epoch milliseconds (DST-safe). */
+/** Convert a wall-clock date+time in a timezone to epoch milliseconds (DST-safe). Supports HH:mm and HH:mm:ss. */
 export function zonedToEpochMs(date: string, time: string, timeZone: string): number {
   const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec((date || '').trim());
   if (!dateMatch) return NaN;
@@ -133,13 +134,14 @@ export function zonedToEpochMs(date: string, time: string, timeZone: string): nu
   const d = Number(dateMatch[3]);
   if (m < 1 || m > 12 || d < 1 || d > 31) return NaN;
 
-  const timeMatch = /^(\d{1,2}):(\d{2})$/.exec((time || '09:30').trim());
+  const timeMatch = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec((time || '09:30:00').trim());
   if (!timeMatch) return NaN;
   const hh = Number(timeMatch[1]);
   const mm = Number(timeMatch[2]);
-  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return NaN;
+  const ss = timeMatch[3] !== undefined ? Number(timeMatch[3]) : 0;
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) return NaN;
 
-  const guess = Date.UTC(y, m - 1, d, hh, mm, 0);
+  const guess = Date.UTC(y, m - 1, d, hh, mm, ss);
   const off1 = tzOffsetMs(guess, timeZone);
   let result = guess - off1;
   const off2 = tzOffsetMs(result, timeZone);
@@ -147,13 +149,13 @@ export function zonedToEpochMs(date: string, time: string, timeZone: string): nu
   return result;
 }
 
-/** Epoch ms -> { date, time } wall-clock in a timezone. */
+/** Epoch ms -> { date, time } wall-clock in a timezone (down to seconds HH:mm:ss). */
 export function epochMsToZoned(ms: number, timeZone: string): { date: string; time: string } {
   const dtf = getZonedCaFormatter(timeZone);
   const p: Record<string, string> = {};
   for (const part of dtf.formatToParts(new Date(ms))) p[part.type] = part.value;
   const hour = p.hour === '24' ? '00' : p.hour;
-  return { date: `${p.year}-${p.month}-${p.day}`, time: `${hour}:${p.minute}` };
+  return { date: `${p.year}-${p.month}-${p.day}`, time: `${hour}:${p.minute}:${p.second}` };
 }
 
 /**
@@ -182,7 +184,7 @@ export function nyWallClockToUtcMs(
  */
 export function parseAsOfDateTime(
   dateStr: string,
-  timeStr: string = '09:30',
+  timeStr: string = '09:30:00',
   timezone: TimeZoneMode | MarketTimezone | string = 'America/New_York'
 ): number | null {
   if (timezone === 'LOCAL') {
@@ -191,10 +193,11 @@ export function parseAsOfDateTime(
     const year = parseInt(dateMatch[1], 10);
     const month = parseInt(dateMatch[2], 10);
     const day = parseInt(dateMatch[3], 10);
-    const timeMatch = /^(\d{1,2}):(\d{2})$/.exec((timeStr || '09:30').trim());
+    const timeMatch = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec((timeStr || '09:30:00').trim());
     const hour = timeMatch ? parseInt(timeMatch[1], 10) : 9;
     const minute = timeMatch ? parseInt(timeMatch[2], 10) : 30;
-    const ms = new Date(year, month - 1, day, hour, minute, 0, 0).getTime();
+    const second = timeMatch && timeMatch[3] !== undefined ? parseInt(timeMatch[3], 10) : 0;
+    const ms = new Date(year, month - 1, day, hour, minute, second, 0).getTime();
     return Number.isFinite(ms) ? ms : null;
   }
   const resolvedTz = timezone === 'ET' ? 'America/New_York' : timezone;
@@ -209,7 +212,7 @@ export function formatAsOfTimestamp(
   const pad = (n: number) => String(n).padStart(2, '0');
   if (timezone === 'LOCAL') {
     const d = new Date(asOfMs);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())} Local`;
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} Local`;
   }
   const resolvedTz = timezone === 'ET' ? 'America/New_York' : timezone;
   try {
@@ -218,7 +221,7 @@ export function formatAsOfTimestamp(
     return `${z.date} ${z.time} (${label})`;
   } catch {
     const ny = getNyParts(asOfMs);
-    return `${ny.year}-${pad(ny.month)}-${pad(ny.day)} ${pad(ny.hour)}:${pad(ny.minute)} ET`;
+    return `${ny.year}-${pad(ny.month)}-${pad(ny.day)} ${pad(ny.hour)}:${pad(ny.minute)}:${pad(ny.second)} ET`;
   }
 }
 

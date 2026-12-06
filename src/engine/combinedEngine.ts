@@ -6,17 +6,15 @@ import {
   CombinedSortBy,
   CombinedVerdictClass,
 } from '../types/combined';
-import { FundamentalAnalysisResult, FundamentalScreenerFilters } from '../types/fundamental';
+import { FundamentalAnalysisResult, FundamentalScreenerFilters, MarketCapFilter } from '../types/fundamental';
 import { EvaluationResult, SignalType } from '../types/market';
 import { getMarketCandlesStrict, peekMarketCandlesCache } from './dataFetcher';
-import { analyzeFundamentals } from './fundamentalEngine';
-import { fetchFundamentalData, peekFundamentalCache } from './fundamentalDataFetcher';
+import { evaluateFundamentals } from './fundamentalEngine';
+import { fetchRawFundamentalPayload } from './fundamentalDataFetcher';
 import {
-  approxMatchesDirectoryMarketCap,
-  FUNDAMENTAL_BENCHMARK_SYMBOLS,
-  isIncludedUniverseSymbol,
-  isKnownNonCorporateFund,
-  passesFundamentalFilters,
+  DEFAULT_FUNDAMENTAL_UNIVERSE,
+  matchesFundamentalFilters,
+  matchesMarketCapTier,
 } from './fundamentalScreener';
 import { evaluateForScreener } from './indicators';
 import { fetchMarketBenchmarkData, MarketBenchmarkData } from './marketContext';
@@ -115,8 +113,8 @@ export function computeAlignmentLabel(
     technical.signal === 'STRONG BUY' || technical.signal === 'BUY / BULLISH BIAS';
   const isTechBear =
     technical.signal === 'STRONG SELL' || technical.signal === 'SELL / BEARISH BIAS';
-  const isFundStrong = fundamental.totalScore >= 65;
-  const isFundWeak = fundamental.totalScore < 50;
+  const isFundStrong = fundamental.overallScore >= 65;
+  const isFundWeak = fundamental.overallScore < 50;
 
   if (isTechBull && isFundStrong) return 'ALIGNED BULLISH';
   if (isTechBear && isFundWeak) return 'ALIGNED BEARISH';
@@ -135,20 +133,20 @@ export function computeCombinedVerdict(
   const isTechBear =
     technical.signal === 'STRONG SELL' || technical.signal === 'SELL / BEARISH BIAS';
 
-  if (combinedScore >= 76 && isTechBull && fundamental.totalScore >= 68) {
+  if (combinedScore >= 76 && isTechBull && fundamental.overallScore >= 68) {
     return 'HIGH-CONVICTION BUY';
   }
-  if (combinedScore >= 62 && (isTechBull || (fundamental.totalScore >= 72 && !isTechBear))) {
+  if (combinedScore >= 62 && (isTechBull || (fundamental.overallScore >= 72 && !isTechBear))) {
     return 'BULLISH ALIGNED';
   }
   if (
     combinedScore < 40 ||
-    (isTechBear && fundamental.totalScore < 52) ||
-    fundamental.explanation.verdictClass === 'AVOID'
+    (isTechBear && fundamental.overallScore < 52) ||
+    fundamental.verdict === 'AVOID'
   ) {
     return 'AVOID / HIGH RISK';
   }
-  if (combinedScore < 50 || isTechBear || fundamental.totalScore < 48) {
+  if (combinedScore < 50 || isTechBear || fundamental.overallScore < 48) {
     return 'BEARISH / WEAK';
   }
   return 'MIXED / SELECTIVE';
@@ -161,7 +159,7 @@ export function synthesizeCombinedAnalysis(
 ): CombinedAnalysisResult {
   const horizon = getHorizonWeights(holdDays);
   const technicalScore100 = computeTechnicalScore100(technical);
-  const fundamentalScore100 = fundamental.totalScore;
+  const fundamentalScore100 = fundamental.overallScore;
   const combinedScore = Math.round(
     (technicalScore100 * horizon.techWeightPct +
       fundamentalScore100 * horizon.fundWeightPct) /
@@ -172,7 +170,7 @@ export function synthesizeCombinedAnalysis(
   const combinedVerdict = computeCombinedVerdict(combinedScore, technical, fundamental);
 
   const symbol = technical.symbol;
-  const name = fundamental.raw.name || technical.name || symbol;
+  const name = fundamental.companyName || fundamental.raw.companyName || technical.name || symbol;
   const sector = fundamental.raw.sector || technical.sector || 'Equities';
   const industry = fundamental.raw.industry || technical.industry || 'US Stocks';
   const price = technical.price || fundamental.raw.price || 0;
@@ -192,7 +190,7 @@ export function synthesizeCombinedAnalysis(
 
   switch (alignmentLabel) {
     case 'ALIGNED BULLISH':
-      alignmentSummary = `For a ${horizon.holdLabel} hold (${horizon.techWeightPct}% technical / ${horizon.fundWeightPct}% fundamental weighting), ${symbol} shows dual alignment: ${technical.signal} (${technicalScore100}/100, ${technical.confidence}% conf) backed by ${fundamental.classification} fundamentals (${fundamentalScore100}/100, ${fundamental.explanation.verdictClass}).`;
+      alignmentSummary = `For a ${horizon.holdLabel} hold (${horizon.techWeightPct}% technical / ${horizon.fundWeightPct}% fundamental weighting), ${symbol} shows dual alignment: ${technical.signal} (${technicalScore100}/100, ${technical.confidence}% conf) backed by ${fundamental.classification} fundamentals (${fundamentalScore100}/100, ${fundamental.verdict}).`;
       actionablePlan = `Favorable dual-engine setup. ${execDesc} (R:R ${
         technical.riskReward ? `${technical.riskReward.toFixed(2)}:1` : 'N/A'
       }).`;
@@ -278,15 +276,15 @@ export function toCombinedScreenerRow(
     slPct: ev.slPct,
     riskReward: ev.riskReward,
     rankScore: computeScreenerRankScore(ev, signalChoice),
-    fundamentalScore: f.totalScore,
+    fundamentalScore: f.overallScore,
     classification: f.classification,
-    verdictClass: f.explanation.verdictClass,
+    verdictClass: f.verdict,
     valuationScore: f.categories.valuation.score,
     profitabilityScore: f.categories.profitability.score,
     growthScore: f.categories.growth.score,
     financialHealthScore: f.categories.financialHealth.score,
     managementScore: f.categories.management.score,
-    peRatio: f.raw.trailingPE,
+    peRatio: f.raw.peRatio,
     revenueGrowthYoYPct: f.raw.revenueGrowthYoYPct,
     roicPct: f.raw.roicPct,
     debtToEbitda: f.raw.debtToEbitda,
@@ -397,8 +395,9 @@ export async function runCombinedScreenerChunked(
     loaded.stocks,
     filters.minAvgVolume || 0,
     filters.targetProfitPct >= 15
-  ).filter(isIncludedUniverseSymbol);
+  ).filter((item) => /^[A-Z.\-]{1,6}$/.test(item.Symbol));
 
+  const mcapTier = (filters.marketCap || 'ALL').toLowerCase() as MarketCapFilter;
   const bySymbol = new Map<string, StockUniverseItem>();
   for (const item of rawCandidates) {
     const sym = item.Symbol.toUpperCase();
@@ -412,18 +411,18 @@ export async function runCombinedScreenerChunked(
   const skipFastSet = new Set<string>();
 
   // Prioritize liquid bellwethers that match candidate criteria at the front so initial results stream immediately
-  for (const sym of FUNDAMENTAL_BENCHMARK_SYMBOLS) {
+  for (const sym of DEFAULT_FUNDAMENTAL_UNIVERSE) {
     const item = bySymbol.get(sym);
     if (!item) continue;
-    if (!approxMatchesDirectoryMarketCap(item.MarketCap, filters.marketCap)) continue;
+    if (mcapTier !== 'all' && item.MarketCap != null && !matchesMarketCapTier(item.MarketCap, mcapTier)) continue;
     orderedCandidates.push(item);
     addedSet.add(sym);
   }
 
   for (const item of rawCandidates) {
     const sym = item.Symbol.toUpperCase();
-    if (!approxMatchesDirectoryMarketCap(item.MarketCap, filters.marketCap)) continue;
-    if (isKnownNonCorporateFund(item)) {
+    if (mcapTier !== 'all' && item.MarketCap != null && !matchesMarketCapTier(item.MarketCap, mcapTier)) continue;
+    if (/ETF|FUND|TRUST/i.test(item.Name || '')) {
       skipFastSet.add(sym);
     }
     if (!addedSet.has(sym)) {
@@ -497,20 +496,19 @@ export async function runCombinedScreenerChunked(
 
   const fundFilterSpec: FundamentalScreenerFilters = {
     qualityFilter: filters.qualityFilter,
-    marketCap: filters.marketCap,
+    marketCap: mcapTier,
     industry: filters.sector || 'ALL',
     country: 'ALL',
-    minScore: filters.minFundamentalScore,
-    maxScore: filters.maxFundamentalScore,
+    minScore: filters.minFundamentalScore ?? 0,
+    maxScore: filters.maxFundamentalScore ?? 100,
     minRevenueGrowthPct: filters.minRevenueGrowthPct,
     minEpsGrowthPct: null,
-    maxPE: filters.maxPE,
-    maxForwardPE: null,
-    maxPEG: null,
-    minROIC: filters.minROIC,
+    maxPe: filters.maxPE,
+    maxForwardPe: null,
+    maxPeg: null,
+    minRoicPct: filters.minROIC,
     maxDebtToEbitda: filters.maxDebtToEbitda,
-    sortBy: 'score_desc',
-    universeScope: filters.universeScope,
+    sortBy: 'highest_score',
   };
 
   let nextIndex = initialOffset;
@@ -628,23 +626,19 @@ export async function runCombinedScreenerChunked(
       if (item.Industry) ev.industry = item.Industry;
 
       // Stage 2: Fundamental Financial Statement Evaluation
-      const peekFund = peekFundamentalCache(sym);
-      if (peekFund === 'miss') wasSync = false;
-      const rawFund =
-        peekFund !== 'miss'
-          ? peekFund
-          : await fetchWithHardCap(
-              fetchFundamentalData(sym, { includeSecEdgar: false, signal: abortSignal }),
-              3500,
-              null
-            );
+      wasSync = false;
+      const rawFund = await fetchWithHardCap(
+        fetchRawFundamentalPayload(sym, { includeSec: false, includePeers: false }),
+        3500,
+        null
+      );
 
       if (!rawFund || rawFund.price === null) {
         return { row: null, wasSync };
       }
 
-      const fundEval = analyzeFundamentals(rawFund, []);
-      if (!passesFundamentalFilters(fundEval, fundFilterSpec)) {
+      const fundEval = evaluateFundamentals(rawFund, []);
+      if (!matchesFundamentalFilters(fundEval, fundFilterSpec)) {
         return { row: null, wasSync };
       }
 

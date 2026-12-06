@@ -243,11 +243,11 @@ export const CombinedAnalyzerView: React.FC<CombinedAnalyzerViewProps> = ({
 
   const coreRatioFields = fund
     ? [
-        ...fund.pillars.valuation.slice(0, 4),
-        ...fund.pillars.profitability.slice(0, 4),
-        ...fund.pillars.growth.slice(0, 3),
-        ...fund.pillars.financialHealth.slice(0, 3),
-        ...fund.pillars.management.slice(0, 2),
+        ...fund.sections.valuation.slice(0, 4),
+        ...fund.sections.profitability.slice(0, 4),
+        ...fund.sections.growth.slice(0, 3),
+        ...fund.sections.financialHealth.slice(0, 3),
+        ...fund.sections.management.slice(0, 2),
       ]
     : [];
 
@@ -591,20 +591,20 @@ export const CombinedAnalyzerView: React.FC<CombinedAnalyzerViewProps> = ({
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-emerald-400" />
                   <h3 className="text-sm font-bold font-mono text-white">
-                    FUNDAMENTAL ENGINE ({fund.benchmarkLabel})
+                    FUNDAMENTAL ENGINE ({fund.industryBucketLabel})
                   </h3>
                 </div>
                 <div className="flex items-center gap-2">
                   <span
                     className={`px-2 py-0.5 text-[10px] font-mono font-bold rounded border ${
-                      fund.explanation.verdictClass.includes('BUY')
+                      fund.verdict.includes('BUY')
                         ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/15'
-                        : fund.explanation.verdictClass === 'NEUTRAL'
+                        : fund.verdict === 'NEUTRAL'
                         ? 'text-amber-200 border-amber-500/40 bg-amber-500/15'
                         : 'text-rose-300 border-rose-500/40 bg-rose-500/15'
                     }`}
                   >
-                    {fund.explanation.verdictClass}
+                    {fund.verdict}
                   </span>
                   {onOpenFundamental && (
                     <button
@@ -630,18 +630,18 @@ export const CombinedAnalyzerView: React.FC<CombinedAnalyzerViewProps> = ({
                   <div key={item.label} className="bg-[#0a0c10] border border-[#1e2330] rounded-lg p-2">
                     <div className="text-[10px] text-slate-400">{item.label}</div>
                     <div className="text-sm font-bold text-white mt-0.5">
-                      {item.c.score}/{item.c.maxScore}
+                      {item.c.score}/{item.c.weight}
                     </div>
                     <div className="h-1 bg-[#1b2030] rounded-full overflow-hidden mt-1">
                       <div
                         className={`h-full rounded-full ${
-                          item.c.pct >= 70
+                          item.c.normalizedPct >= 70
                             ? 'bg-emerald-400'
-                            : item.c.pct >= 50
+                            : item.c.normalizedPct >= 50
                             ? 'bg-amber-400'
                             : 'bg-rose-500'
                         }`}
-                        style={{ width: `${item.c.pct}%` }}
+                        style={{ width: `${item.c.normalizedPct}%` }}
                       />
                     </div>
                   </div>
@@ -654,9 +654,9 @@ export const CombinedAnalyzerView: React.FC<CombinedAnalyzerViewProps> = ({
                   <div
                     key={field.key}
                     className={`rounded-lg p-2 border ${
-                      field.sentiment === 'strong'
+                      field.status === 'positive'
                         ? 'border-emerald-500/30 bg-emerald-500/[0.04]'
-                        : field.sentiment === 'weak'
+                        : field.status === 'negative'
                         ? 'border-rose-500/30 bg-rose-500/[0.04]'
                         : 'border-[#1e2330] bg-[#0a0c10]'
                     }`}
@@ -666,16 +666,16 @@ export const CombinedAnalyzerView: React.FC<CombinedAnalyzerViewProps> = ({
                     </div>
                     <div
                       className={`text-sm font-bold mt-0.5 ${
-                        field.sentiment === 'strong'
+                        field.status === 'positive'
                           ? 'text-emerald-400'
-                          : field.sentiment === 'weak'
+                          : field.status === 'negative'
                           ? 'text-rose-400'
-                          : field.sentiment === 'average'
+                          : field.value !== null
                           ? 'text-amber-300'
                           : 'text-slate-500'
                       }`}
                     >
-                      {field.formatted}
+                      {field.displayValue}
                     </div>
                   </div>
                 ))}
@@ -685,25 +685,25 @@ export const CombinedAnalyzerView: React.FC<CombinedAnalyzerViewProps> = ({
               <div className="bg-[#0a0c10] border border-[#1e2330] rounded-lg p-3 space-y-2 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
                   <span>
-                    MOAT:{' '}
-                    <strong className="text-white">{fund.competitiveAdvantage.moatRating}</strong>
+                    CLASSIFICATION:{' '}
+                    <strong className="text-white">{fund.classification}</strong>
                   </span>
                   <span>
                     LATEST PERIOD:{' '}
                     <strong className="text-slate-200">
-                      {fund.raw.latestQuarterlyPeriod || fund.raw.latestAnnualPeriod || 'N/A'}
+                      {fund.raw.latestReportingPeriod || 'N/A'}
                     </strong>
                   </span>
-                  <span>COVERAGE: {fund.dataCoveragePct}%</span>
+                  <span>COVERAGE: {fund.dataCompletenessPct}%</span>
                 </div>
-                <p className="text-slate-200 leading-relaxed">{fund.explanation.overallVerdict}</p>
+                <p className="text-slate-200 leading-relaxed">{fund.thesis.headline}</p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                   <div>
                     <div className="text-[10px] font-mono text-emerald-400 uppercase mb-1">
                       Fundamental Strengths
                     </div>
                     <ul className="space-y-1 text-[11px] text-slate-300">
-                      {fund.explanation.biggestStrengths.slice(0, 3).map((s, i) => (
+                      {fund.thesis.biggestStrengths.slice(0, 3).map((s, i) => (
                         <li key={i} className="flex items-start gap-1">
                           <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0 mt-0.5" />
                           <span>{s}</span>
@@ -716,7 +716,7 @@ export const CombinedAnalyzerView: React.FC<CombinedAnalyzerViewProps> = ({
                       Weaknesses & Risks
                     </div>
                     <ul className="space-y-1 text-[11px] text-slate-300">
-                      {fund.explanation.biggestWeaknesses.slice(0, 3).map((w, i) => (
+                      {fund.thesis.biggestWeaknesses.slice(0, 3).map((w, i) => (
                         <li key={i} className="flex items-start gap-1">
                           <XCircle className="w-3 h-3 text-rose-400 shrink-0 mt-0.5" />
                           <span>{w}</span>
@@ -730,7 +730,7 @@ export const CombinedAnalyzerView: React.FC<CombinedAnalyzerViewProps> = ({
           </div>
 
           {/* Peer Comparison Snapshot */}
-          {fund.peers.length > 0 && (
+          {fund.competitors.length > 0 && (
             <div className="bg-[#0e1118] border border-[#1e2330] rounded-xl p-4 space-y-3">
               <div className="text-xs font-mono font-bold text-slate-300 uppercase tracking-wider">
                 Industry Competitors ({combined.sector})
@@ -743,15 +743,15 @@ export const CombinedAnalyzerView: React.FC<CombinedAnalyzerViewProps> = ({
                       <th className="py-2 pr-3">Company</th>
                       <th className="py-2 pr-3">Price</th>
                       <th className="py-2 pr-3">P/E</th>
-                      <th className="py-2 pr-3">Gross Mgn</th>
+                      <th className="py-2 pr-3">Op Mgn</th>
                       <th className="py-2 pr-3">ROIC</th>
                       <th className="py-2 pr-3">Rev Gr YoY</th>
                       <th className="py-2 pr-3">Fund Score</th>
-                      <th className="py-2">Verdict</th>
+                      <th className="py-2">Class</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {fund.peers.map((p) => (
+                    {fund.competitors.map((p) => (
                       <tr
                         key={p.symbol}
                         onClick={() => {
@@ -761,7 +761,7 @@ export const CombinedAnalyzerView: React.FC<CombinedAnalyzerViewProps> = ({
                         className="border-b border-[#141824] hover:bg-[#141824] cursor-pointer"
                       >
                         <td className="py-2 pr-3 font-bold text-cyan-300">{p.symbol}</td>
-                        <td className="py-2 pr-3 text-slate-300 max-w-[180px] truncate">{p.name}</td>
+                        <td className="py-2 pr-3 text-slate-300 max-w-[180px] truncate">{p.companyName}</td>
                         <td className="py-2 pr-3 text-white">
                           {p.price != null ? `$${formatPrice(p.price)}` : '—'}
                         </td>
@@ -769,7 +769,7 @@ export const CombinedAnalyzerView: React.FC<CombinedAnalyzerViewProps> = ({
                           {p.peRatio != null ? `${p.peRatio.toFixed(1)}x` : '—'}
                         </td>
                         <td className="py-2 pr-3 text-slate-300">
-                          {p.grossMarginPct != null ? `${p.grossMarginPct.toFixed(1)}%` : '—'}
+                          {p.operatingMarginPct != null ? `${p.operatingMarginPct.toFixed(1)}%` : '—'}
                         </td>
                         <td className="py-2 pr-3 text-slate-300">
                           {p.roicPct != null ? `${p.roicPct.toFixed(1)}%` : '—'}
@@ -779,8 +779,10 @@ export const CombinedAnalyzerView: React.FC<CombinedAnalyzerViewProps> = ({
                             ? `${p.revenueGrowthYoYPct >= 0 ? '+' : ''}${p.revenueGrowthYoYPct.toFixed(1)}%`
                             : '—'}
                         </td>
-                        <td className="py-2 pr-3 font-bold text-emerald-300">{p.fundamentalScore}/100</td>
-                        <td className="py-2 text-slate-300">{p.verdictClass}</td>
+                        <td className="py-2 pr-3 font-bold text-emerald-300">
+                          {p.overallScore != null ? `${p.overallScore}/100` : '—'}
+                        </td>
+                        <td className="py-2 text-slate-300">{p.classification ?? '—'}</td>
                       </tr>
                     ))}
                   </tbody>

@@ -174,6 +174,27 @@ test('timeTravelStore, buildAsOfPromptBlock, and sliceMtfBundleAsOf behave deter
   assert.equal(buildAsOfPromptBlock(null, 'America/New_York'), '');
 });
 
+
+test('computeForwardOutcome enters at the first tradable future candle open for swing evaluations', () => {
+  const t0 = Date.UTC(2026, 0, 1);
+  const t1 = Date.UTC(2026, 0, 2);
+  const t2 = Date.UTC(2026, 0, 3) + 1000;
+  const candles: OHLCV[] = [
+    { time: t0, open: 98, high: 103, low: 97, close: 100, volume: 1000 },
+    // The next session gaps up: a realistic backtest must not pretend to fill at 100.
+    { time: t1, open: 110, high: 121, low: 108, close: 115, volume: 1200 },
+    { time: t2, open: 115, high: 118, low: 112, close: 116, volume: 1100 },
+  ];
+
+  const outcome = computeForwardOutcome(
+    candles, t1, 100, 1, 'STRONG BUY', '1d', 'crypto'
+  );
+  assert.ok(outcome);
+  assert.equal(outcome.entryPrice, 110);
+  assert.equal(outcome.endPrice, 115);
+  assert.equal(outcome.returnPct, Number((((115 - 110) / 110) * 100).toFixed(2)));
+});
+
 test('computeForwardOutcome ignores pre-market and after-hours for same-day (holdDays = 0) stock trading and measures Market Open -> Close', () => {
   const pre0700 = zonedToEpochMs('2026-10-15', '07:00', 'America/New_York');
   const pre0915 = zonedToEpochMs('2026-10-15', '09:15', 'America/New_York');

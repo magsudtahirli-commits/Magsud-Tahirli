@@ -10,113 +10,110 @@ export const SpecsModal: React.FC<SpecsModalProps> = ({ isOpen, onClose }) => {
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
-      <div className="w-full max-w-xl bg-[#0d1118] border border-white/[0.1] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
+      <div className="w-full max-w-lg bg-[#11141c] border border-[#232938] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/[0.07] bg-[#0a0d14]">
-          <div className="flex items-center gap-2">
-            <Zap className="w-4 h-4 text-cyan-400" />
-            <h3 className="text-sm font-semibold text-white tracking-tight">
-              Maqsud Trading AI · Engine Rules &amp; Scoring
+        <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#202534] bg-[#151924]">
+          <div className="flex items-center gap-1.5">
+            <Zap className="w-3.5 h-3.5 text-cyan-400" />
+            <h3 className="text-xs font-bold text-white font-mono tracking-wider">
+              MAQSUD TRADING AI · QUANT ENGINE V4 RULES
             </h3>
           </div>
           <button
             onClick={onClose}
             aria-label="Close engine rules"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer"
+            className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-[#202534] transition-colors cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="p-5 overflow-y-auto space-y-5 text-xs text-slate-300">
+        <div className="p-4 overflow-y-auto space-y-3 text-[10.5px] font-mono text-slate-300">
           {/* Signal Score Classification */}
-          <div className="space-y-2.5">
-            <h4 className="text-xs font-semibold text-cyan-300">
-              Signal Classification, Probability Calibration &amp; False-Signal Gate
+          <div className="p-3 bg-[#0c0e14] border border-[#202534] rounded-lg space-y-2">
+            <h4 className="text-cyan-400 font-bold uppercase tracking-wider text-[10px]">
+              SIGNAL CALLS, PROBABILITY CALIBRATION &amp; FALSE-SIGNAL GATE
             </h4>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div className="p-3 rounded-xl bg-emerald-500/[0.07] border border-emerald-400/20 text-emerald-200">
-                <strong className="block text-emerald-300 mb-1">Score ≥ 3 + Aligned: Strong Buy</strong>
-                <span className="text-slate-300 leading-relaxed block">
-                  Validated by False-Signal Filter, 9-state Regime Engine, and non-chasing entry check.
-                </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[10px]">
+              <div className="p-2 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                <strong className="block text-emerald-400">Score &gt;= 3 + Aligned: STRONG BUY</strong>
+                Validated by False-Signal Filter, 9-state Regime Engine, and non-chasing timing check
               </div>
-              <div className="p-3 rounded-xl bg-cyan-500/[0.06] border border-cyan-400/20 text-cyan-200">
-                <strong className="block text-cyan-300 mb-1">Buy / Sell / No Trade Probabilities</strong>
-                <span className="text-slate-300 leading-relaxed block">
-                  Empirically calibrated from chronological Purged + Embargoed Walk-Forward ML.
-                </span>
+              <div className="p-2 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-300/90">
+                <strong className="block text-emerald-400">BUY / SELL / NO TRADE Probs</strong>
+                Empirically calibrated from chronological Purged + Embargoed Walk-Forward ML
               </div>
-              <div className="p-3 rounded-xl bg-rose-500/[0.07] border border-rose-400/20 text-rose-200">
-                <strong className="block text-rose-300 mb-1">Score ≤ -3 + Aligned: Strong Sell</strong>
-                <span className="text-slate-300 leading-relaxed block">
-                  Requires clean MTF agreement (or validated ChoCH reversal) &amp; favorable cost-adjusted edge.
-                </span>
+              <div className="p-2 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300">
+                <strong className="block text-rose-400">Score &lt;= -3 + Aligned: STRONG SELL</strong>
+                Requires clean MTF agreement (or validated ChoCH reversal) &amp; favorable cost-adjusted edge
               </div>
-              <div className="p-3 rounded-xl bg-amber-500/[0.06] border border-amber-400/20 text-amber-200">
-                <strong className="block text-amber-300 mb-1">Neutral / Wait</strong>
-                <span className="text-slate-300 leading-relaxed block">
-                  Enforced automatically on overextended entries, low-volume breakouts, fakeouts, or chop.
-                </span>
+              <div className="p-2 rounded bg-amber-500/10 border border-amber-500/20 text-amber-300">
+                <strong className="block text-amber-400">NO TRADE / NEUTRAL WAIT</strong>
+                Automatically enforced on overextended entries, low-volume breakouts, failed fakeouts, or chop
               </div>
             </div>
           </div>
 
-          {/* Technical Indicators & Multi-Factor Architecture */}
-          <div className="pt-4 border-t border-white/[0.07] space-y-2">
-            <h4 className="text-xs font-semibold text-cyan-300">
-              Quantitative Architecture
+          {/* Technical Indicators & Multi-Factor Accuracy */}
+          <div className="p-3 bg-[#0c0e14] border border-[#202534] rounded-lg space-y-1.5">
+            <h4 className="text-cyan-400 font-bold uppercase tracking-wider text-[10px]">
+              INSTITUTIONAL QUANT ARCHITECTURE
             </h4>
-            <div className="divide-y divide-white/[0.06] text-xs">
-              <div className="flex justify-between py-2 gap-3">
-                <span className="text-slate-300">10 Orthogonal Features (Zero EMA double-counting, strict causal slicing)</span>
-                <strong className="text-emerald-400 shrink-0 font-medium">Zero Leakage</strong>
+            <div className="space-y-1 text-[10px]">
+              <div className="flex justify-between py-0.5 border-b border-[#1b202c]">
+                <span>10 Orthogonal Features (Zero EMA double-counting, strict causal slicing)</span>
+                <strong className="text-emerald-400 shrink-0 ml-2">Zero Leakage</strong>
               </div>
-              <div className="flex justify-between py-2 gap-3">
-                <span className="text-slate-300">Walk-Forward ML Ensemble: L2 Logistic + Boosted Stumps + Brier Gap</span>
-                <strong className="text-cyan-400 shrink-0 font-medium">Purged + Embargoed</strong>
+              <div className="flex justify-between py-0.5 border-b border-[#1b202c]">
+                <span>Walk-Forward ML Ensemble: L2 Logistic + Boosted Stumps + Brier/Overfit Gap</span>
+                <strong className="text-cyan-400 shrink-0 ml-2">Purged + Embargoed</strong>
               </div>
-              <div className="flex justify-between py-2 gap-3">
-                <span className="text-slate-300">9 Market Regimes (Trend, Range, Squeeze, Expansion, Volatility, Reversal)</span>
-                <strong className="text-emerald-400 shrink-0 font-medium">Dynamic Weights</strong>
+              <div className="flex justify-between py-0.5 border-b border-[#1b202c]">
+                <span>9 Market Regimes (Trend, Range, Squeeze, Expansion, Volatility, Reversal)</span>
+                <strong className="text-emerald-400 shrink-0 ml-2">Dynamic Weights</strong>
               </div>
-              <div className="flex justify-between py-2 gap-3">
-                <span className="text-slate-300">Market Structure: HH/HL, BOS, ChoCH, Liquidity Sweeps, Order Blocks</span>
-                <strong className="text-cyan-400 shrink-0 font-medium">Causal Pivots</strong>
+              <div className="flex justify-between py-0.5 border-b border-[#1b202c]">
+                <span>Market Structure: HH/HL, BOS, ChoCH, Liquidity Sweeps, Order Blocks</span>
+                <strong className="text-cyan-400 shrink-0 ml-2">Causal Pivots</strong>
               </div>
-              <div className="flex justify-between py-2 gap-3">
-                <span className="text-slate-300">Indicators: EMA, SMA, Supertrend, VWAP, RSI, StochRSI, MACD, ROC, ADX, ATR, BB, Keltner, TTM, OBV, Donchian, Fib, VP</span>
-                <strong className="text-emerald-400 shrink-0 font-medium">MTF (1m–1d)</strong>
+              <div className="flex justify-between py-0.5 border-b border-[#1b202c]">
+                <span>Indicators: EMA 5..200, SMA 20..200, Supertrend, VWAP, RSI, StochRSI, MACD, ROC, ADX, ATR, BB, Keltner, TTM, OBV, Donchian, Fib, VP</span>
+                <strong className="text-emerald-400 shrink-0 ml-2">MTF (1m..1d)</strong>
+              </div>
+              <div className="flex justify-between py-0.5 border-b border-[#1b202c]">
+                <span>Spot Forex Honesty: TWAP fallback &amp; disabled bogus OBV accumulation</span>
+                <strong className="text-cyan-400 shrink-0 ml-2">Asset-Aware</strong>
               </div>
             </div>
           </div>
 
-          {/* Price Action & Pattern Recognition */}
-          <div className="pt-4 border-t border-white/[0.07] space-y-1.5">
-            <h4 className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Price Action, Volume-Verified Breakouts &amp; Liquidity Zones</span>
+          {/* Price Action, Chart Breakouts, Liquidity & Volatility */}
+          <div className="p-3 bg-[#0c0e14] border border-[#202534] rounded-lg space-y-1.5">
+            <h4 className="text-slate-300 font-bold uppercase tracking-wider text-[10px] flex items-center gap-1">
+              <ShieldCheck className="w-3 h-3 text-emerald-400" />
+              PRICE ACTION, VOLUME-VERIFIED BREAKOUTS &amp; LIQUIDITY ZONES
             </h4>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Detects Double Top/Bottom, Head &amp; Shoulders, Triangles, Rising/Falling Wedges,
-              Bull/Bear Flags, Cup &amp; Handle, Inside-Bar Coils, and 18 Candlestick Patterns.
+            <p className="text-[10px] text-slate-400 leading-relaxed">
+              Detects Double Top/Bottom, Head &amp; Shoulders, Ascending/Descending/Symmetrical Triangles, Rising/Falling Wedges,
+              Bull/Bear Flags, Cup &amp; Handle, Inside-Bar Coils, and 18 Candlestick Patterns (Engulfing, Morning/Evening Star,
+              Three White Soldiers/Black Crows, Marubozu, Hammer/Shooting Star, Piercing/Dark Cloud, Harami, Doji).
             </p>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Breakouts require elevated relative volume and strong candle close conviction to filter traps,
+            <p className="text-[10px] text-slate-400 leading-relaxed">
+              Every breakout requires elevated relative volume and strong candle close conviction to filter out bull/bear traps,
               mapped alongside Buy/Sell-Side Liquidity Pools, Demand/Supply Order Blocks, and a 1–10 Volatility Rating.
             </p>
           </div>
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-white/[0.07] bg-[#0a0d14] flex justify-end">
+        <div className="px-4 py-2 border-t border-[#202534] bg-[#151924] flex justify-end">
           <button
             onClick={onClose}
-            className="px-4 py-1.5 bg-white/[0.08] hover:bg-white/[0.14] text-white text-xs font-medium rounded-lg transition-colors cursor-pointer"
+            className="px-3 py-1 bg-[#202636] hover:bg-[#2b3348] text-white text-[10.5px] font-mono rounded transition-colors cursor-pointer"
           >
-            Close
+            Close Rules
           </button>
         </div>
       </div>

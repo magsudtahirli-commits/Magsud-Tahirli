@@ -5,6 +5,7 @@ import {
   EvaluationResult,
   SignalType,
   ForwardOutcomeReport,
+  Timeframe,
 } from '../types/market';
 import {
   getUniverseCandidates,
@@ -14,7 +15,6 @@ import {
 import { getMarketCandlesStrict, peekMarketCandlesCache } from './dataFetcher';
 import { evaluateForScreener } from './indicators';
 import {
-  DEFAULT_MIN_WIN_RATE,
   evaluateSniperChecklist,
   passesPrecisionFilter,
   SniperChecklistOptions,
@@ -68,12 +68,71 @@ export interface ScreenerProgressMeta {
   universeSource: string;
 }
 
+export function resolveForecastHorizonBars(
+  timeframe: Timeframe,
+  holdDays: number,
+  market: MarketType,
+  nowMs: number = Date.now()
+): number {
+  const safeHold = Number.isFinite(holdDays) ? Math.max(0, Math.round(holdDays)) : 14;
+  if (safeHold > 90) return 0;
+
+  if (timeframe === '15m') {
+    if (safeHold === 0) {
+      if (market === 'stocks') {
+        const nyParts = new Intl.DateTimeFormat('en-US', {
+          timeZone: 'America/New_York',
+          weekday: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).formatToParts(new Date(nowMs));
+        const map: Record<string, string> = {};
+        for (const p of nyParts) {
+          if (p.type !== 'literal') map[p.type] = p.value;
+        }
+        const day = map.weekday || '';
+        const hour = Number(map.hour === '24' ? '0' : map.hour);
+        const minute = Number(map.minute);
+        const isWeekday = day !== 'Sat' && day !== 'Sun';
+        const mins = hour * 60 + minute;
+        if (isWeekday && mins >= 9 * 60 + 30 && mins < 16 * 60) {
+          return Math.max(1, Math.ceil((16 * 60 - mins) / 15));
+        }
+        return 26;
+      }
+      return 96;
+    }
+    const tradingDays = market === 'crypto' ? safeHold : safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
+    const bpd = market === 'stocks' ? 26 : 96;
+    return tradingDays * bpd;
+  }
+
+  if (timeframe === '1h') {
+    const tradingDays = market === 'crypto' ? safeHold : safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
+    const bpd = market === 'stocks' ? 7 : market === 'forex' ? 23 : 24;
+    return tradingDays * bpd;
+  }
+
+  if (timeframe === '4h') {
+    const tradingDays = market === 'crypto' ? safeHold : safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
+    const bpd = market === 'stocks' ? 2 : 6;
+    return tradingDays * bpd;
+  }
+
+  if (timeframe === '1d') {
+    const tradingDays = market === 'crypto' ? safeHold : safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
+    return tradingDays;
+  }
+
+  return 0;
+}
+
 export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: string): number {
   const isNeutral = signalChoice === '5';
   const isBull = ev.score > 0;
   const isBear = ev.score < 0;
-  const isStrongSig = ev.signal === 'STRONG BUY' || ev.signal === 'STRONG SELL';
-  const dirScore = isNeutral ? 0 : Math.abs(ev.score) * 10 + (isStrongSig ? 14 : 0);
+  const dirScore = isNeutral ? 0 : Math.abs(ev.score) * 10;
   const confPart = ev.confidence * 0.65;
   const mlProbPart = ev.probabilities
     ? Math.max(ev.probabilities.buyProbability, ev.probabilities.sellProbability) * 0.35
@@ -90,40 +149,19 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
   const diSpread = (lastRow?.diPlus ?? 20) - (lastRow?.diMinus ?? 20);
   const volRating = ev.volatilityRating ?? 5;
 
-  const hasFrameworkPullback = ev.reasons.some((r) => r.includes('[FRAMEWORK·PULLBACK]'));
-  const pullbackBonus = hasFrameworkPullback ? 12 : 0;
-
-  let btQualityAdj = 0;
-  if (ev.backtest && ev.backtest.tradesCount >= 5) {
-    if (ev.backtest.profitFactor >= 1.4 && ev.backtest.winRate >= 55) btQualityAdj += 8;
-    else if (ev.backtest.profitFactor >= 1.15 && ev.backtest.winRate >= 50) btQualityAdj += 3;
-    else if (ev.backtest.profitFactor < 1.0) btQualityAdj -= 8;
-  }
-
-  let marketRegimeAdj = 0;
-  if (ev.marketContext) {
-    if (isBull && ev.marketContext.regime === 'RISK_ON') marketRegimeAdj += 4;
-    else if (isBear && ev.marketContext.regime === 'RISK_OFF' && (ev.marketContext.spyRsi5 ?? 50) >= 34) {
-      marketRegimeAdj += 4;
-    }
-  }
-
   let alphaQualityAdj = 0;
   if (isBull) {
-    if (volRating <= 4) alphaQualityAdj += 8;
-    else if (volRating === 5) alphaQualityAdj += 4;
-    else if (volRating >= 7 && !hasFrameworkPullback) alphaQualityAdj -= 8;
+    if (volRating <= 5) alphaQualityAdj += 7;
+    else if (volRating >= 8) alphaQualityAdj -= 7;
     if (emaSlow !== undefined) {
-      if (dist200Atr >= -0.2 && dist200Atr <= 2.6) alphaQualityAdj += 7;
-      else if (dist200Atr > 3.5) alphaQualityAdj -= 7;
+      if (dist200Atr >= -0.8 && dist200Atr <= 2.9) alphaQualityAdj += 7;
+      else if (dist200Atr > 3.8) alphaQualityAdj -= 6;
     }
     if (diSpread >= 10) alphaQualityAdj += 5;
   } else if (isBear) {
-    if (volRating <= 5) alphaQualityAdj += 5;
-    else if (volRating >= 7) alphaQualityAdj -= 6;
     if (emaSlow !== undefined) {
-      if (dist200Atr >= -2.3 && dist200Atr <= 0.3) alphaQualityAdj += 6;
-      else if (dist200Atr < -2.8) alphaQualityAdj -= 8;
+      if (dist200Atr >= -2.7 && dist200Atr <= 0.3) alphaQualityAdj += 6;
+      else if (dist200Atr < -3.4) alphaQualityAdj -= 5;
     }
     if (diSpread <= -10) alphaQualityAdj += 5;
   }
@@ -141,6 +179,15 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
         : 0
       : 0;
   const entryQualBonus = ev.falseSignalReport ? (ev.falseSignalReport.entryQualityScore - 70) * 0.25 : 0;
+  const calibratedEdgeBonus = ev.probabilities
+    ? (ev.probabilities.expectedMovePct ?? 0) * 1.15 +
+      ((ev.probabilities.probabilityOfTargetPct ?? 50) - 50) * 0.28 -
+      (ev.probabilities.predictionMaePct ?? 0) * 1.25
+    : 0;
+  const slRiskPenalty =
+    ev.slPct !== null && Number.isFinite(ev.slPct) && ev.slPct > 6
+      ? Math.min(18, (ev.slPct - 6) * 1.5)
+      : 0;
   const frameworkBonus = ev.framework
     ? (isBull
         ? ev.framework.bullAlignedCount
@@ -148,7 +195,7 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
         ? ev.framework.bearAlignedCount
         : 0) * 4
     : 0;
-  const penalty = ev.warnings.length * 2.5;
+  const penalty = ev.warnings.length * 2.5 + slRiskPenalty;
   return Number(
     (
       dirScore +
@@ -157,12 +204,10 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
       confluenceBonus +
       htfBonus +
       volBonus +
-      pullbackBonus +
-      btQualityAdj +
-      marketRegimeAdj +
       alphaQualityAdj +
       liquidityAdj +
       entryQualBonus +
+      calibratedEdgeBonus +
       frameworkBonus -
       penalty
     ).toFixed(2)
@@ -306,8 +351,7 @@ export async function runMarketScreener(
     limitPrice = null,
     minAvgVolume = 0,
     minConfidence = 0,
-    precisionMode = 'standard',
-    minWinRate = precisionMode === 'sniper' ? DEFAULT_MIN_WIN_RATE : 0,
+    minWinRate = 0,
     targetProfitPct = 0,
     maxRiskPct = 0,
     volatilityRatings,
@@ -372,11 +416,7 @@ export async function runMarketScreener(
   const choiceConfig = SIGNAL_CHOICES_MAP[signalChoice] || SIGNAL_CHOICES_MAP['2'];
   const wantedCalls = choiceConfig.calls;
   const minAbsScore =
-    signalChoice === '1' || signalChoice === '4' || signalChoice === '7'
-      ? 3
-      : precisionMode === 'sniper'
-      ? 2
-      : 1;
+    signalChoice === '1' || signalChoice === '4' || signalChoice === '7' ? 3 : 1;
   const minBars = timeframe === '1d' ? 100 : 50;
   const barsPerDay = timeframe === '1d' ? 1 : timeframe === '4h' ? 2 : timeframe === '1h' ? 6.5 : 26;
   const remainingCount = Math.max(0, total - initialOffset);
@@ -389,14 +429,14 @@ export async function runMarketScreener(
   // Fetch SPY & ^VIX benchmarks ONCE per screener run when scanning stocks (cached & reused for all symbols)
   const benchmarkContext: MarketBenchmarkData = markets.includes('stocks')
     ? await fetchWithHardCap(
-        fetchMarketBenchmarkData({ asOfMs, abortSignal, timeoutMs: 2400 }),
-        2700,
+        fetchMarketBenchmarkData({ asOfMs, abortSignal, timeoutMs: 3200 }),
+        3500,
         {}
       )
     : {};
 
-  // High-throughput sliding worker pool across query1 + query2 endpoints
-  const CONCURRENCY = Math.min(128, Math.max(1, remainingCount));
+  // Optimal sliding worker pool: 64 concurrent TLS sockets avoids Yahoo 429 burst timeouts and delivers ~99% hit rate
+  const CONCURRENCY = Math.min(64, Math.max(1, remainingCount));
   let nextIndex = initialOffset;
   let pendingBatchRows: ScreenerRow[] = [];
   let lastEmitAt = Date.now();
@@ -404,7 +444,7 @@ export async function runMarketScreener(
   const flushProgress = (force = false) => {
     if (!onProgress) return;
     const now = Date.now();
-    if (force || pendingBatchRows.length > 0 || now - lastEmitAt >= 120) {
+    if (force || pendingBatchRows.length > 0 || now - lastEmitAt >= 150) {
       const batch = pendingBatchRows;
       pendingBatchRows = [];
       lastEmitAt = now;
@@ -426,8 +466,8 @@ export async function runMarketScreener(
       const fullCandles = wasSync
         ? peeked
         : await fetchWithHardCap(
-            getMarketCandlesStrict(symbol, market, timeframe, minBars, abortSignal, 1600, { asOfMs }),
-            1850,
+            getMarketCandlesStrict(symbol, market, timeframe, minBars, abortSignal, 3000, { asOfMs }),
+            3400,
             null
           );
       if (!fullCandles || fullCandles.length < minBars) return { row: null, wasSync };
@@ -467,7 +507,7 @@ export async function runMarketScreener(
           minConfidence,
           minWinRate,
           minAbsScore,
-          precisionMode,
+          precisionMode: 'standard',
           targetProfitPct,
           maxRiskPct,
         },
@@ -488,7 +528,7 @@ export async function runMarketScreener(
           minConfidence,
           minWinRate,
           minAbsScore,
-          precisionMode,
+          precisionMode: 'standard',
           targetProfitPct,
           maxRiskPct,
         })
@@ -541,7 +581,7 @@ export async function runMarketScreener(
         pendingBatchRows.push(row);
       }
 
-      if (pendingBatchRows.length >= 6 || completed % 96 === 0 || Date.now() - lastEmitAt >= 120) {
+      if (pendingBatchRows.length >= 6 || completed % 64 === 0 || Date.now() - lastEmitAt >= 150) {
         flushProgress(false);
       }
 

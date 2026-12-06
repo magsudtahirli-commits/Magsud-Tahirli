@@ -176,6 +176,9 @@ export interface SignalProbabilities {
   noTradeProbability: number; // 0-100 calibrated %
   predictedDirection: 'BUY' | 'SELL' | 'NO TRADE';
   expectedMovePct: number; // cost-adjusted expected % move
+  potentialMaxMovePct?: number | null; // structural ceiling / TP2 %
+  probabilityOfTargetPct?: number; // calibrated % probability of hitting target
+  predictionMaePct?: number | null; // causal empirical MAE %
   signalStrength: number; // 0-100
   buyScore: number; // 0-100 separate long composite
   sellScore: number; // 0-100 separate short composite
@@ -230,6 +233,7 @@ export interface IndicatorRow {
   volume: number;
   ema5?: number;
   ema9?: number;
+  ema19?: number;
   ema20?: number;
   emaFast?: number; // EMA21
   emaMid?: number; // EMA50
@@ -242,6 +246,9 @@ export interface IndicatorRow {
   supertrend?: number;
   supertrendBull?: boolean;
   vwap?: number; // Rolling session/swing VWAP
+  buyerVwap?: number; // Buyer-initiated VWAP
+  sellerVwap?: number; // Seller-initiated VWAP
+  buyVolPct?: number; // Rolling buyer-initiated volume share (%)
   rsi?: number;
   stochRsiK?: number;
   stochRsiD?: number;
@@ -285,12 +292,154 @@ export interface RegimePerformanceBreakdown {
   expectancyPct: number;
 }
 
+export interface ConfidenceCalibrationBucket {
+  range: string;
+  minProb: number;
+  maxProb: number;
+  samples: number;
+  wins: number;
+  empiricalWinRate: number;
+  meanPredictedProb: number;
+  calibrationErrorPct: number;
+}
+
+export interface ConfidenceCalibrationReport {
+  enabled: boolean;
+  calibratedConfidence: number;
+  rawConfidence: number;
+  oosSamples: number;
+  expectedCalibrationErrorPct: number;
+  brierScore: number;
+  reliabilityLabel: 'WARMUP' | 'HIGH' | 'MODERATE' | 'LOW';
+  buckets: ConfidenceCalibrationBucket[];
+  lastRecalibratedAtBar: number;
+}
+
+export type AdaptiveMarketCondition = 'TRENDING' | 'RANGING' | 'VOLATILE' | 'REVERSING';
+
+export type IndicatorWeightCategory =
+  | 'marketStructure'
+  | 'trendConfirmation'
+  | 'volumeAnalysis'
+  | 'momentum'
+  | 'volatility'
+  | 'candlestickPatterns';
+
+export interface WeightedCategoryScore {
+  category: IndicatorWeightCategory;
+  label: string;
+  baseWeight: number;
+  activeWeight: number;
+  rawScore: number;
+  deduplicatedScore: number;
+  weightedContribution: number;
+  redundancyNote?: string;
+}
+
+export interface WeightedIndicatorBreakdown {
+  regimeMode: AdaptiveMarketCondition;
+  compositeScore: number;
+  weightsSource: 'prior' | 'causally_tuned' | 'rolled_back';
+  categories: WeightedCategoryScore[];
+  weightAdjustments: Record<IndicatorWeightCategory, number>;
+}
+
+export interface ProjectedMoveBreakdown {
+  expectedMovePct: number;
+  potentialMaxMovePct: number | null;
+  tp1MovePct: number | null;
+  downsideRiskPct: number | null;
+  probabilityOfTargetPct: number;
+  predictionMaePct: number | null;
+  historicalBiasPct: number | null;
+  horizonDays: number;
+  horizonLabel: string;
+}
+
+export interface SelfLearningIteration {
+  iteration: number;
+  proposedChange: string;
+  validationWinRateBefore: number;
+  validationWinRateAfter: number;
+  validationMaeBefore: number;
+  validationMaeAfter: number;
+  adopted: boolean;
+  reason: string;
+}
+
+export interface SelfLearningHoldoutMetrics {
+  signals: number;
+  executableTrades: number;
+  winRate: number;
+  directionalAccuracy: number;
+  netAfterCostAccuracy: number;
+  maePct: number;
+  expectancyPct: number;
+  note: string;
+}
+
+export interface SelfLearningReport {
+  splitSummary: {
+    trainBars: number;
+    validationBars: number;
+    holdoutTestBars: number;
+  };
+  errorAttribution: {
+    topWeakCategory: string;
+    falseBreakoutRatePct: number;
+    trendErrorRatePct: number;
+    notes: string[];
+  };
+  iterations: SelfLearningIteration[];
+  adoptedAdjustments: boolean;
+  validationMetrics: {
+    signals: number;
+    winRate: number;
+    maePct: number;
+    expectancyPct: number;
+  };
+  holdoutTestMetrics: SelfLearningHoldoutMetrics;
+}
+
+export interface SignalTypePerformanceBreakdown {
+  signal: SignalType;
+  signals: number;
+  executableTrades: number;
+  winRate: number;
+  avgProjectedMovePct: number;
+  avgActualMovePct: number;
+  avgErrorPct: number;
+  avgNetReturnPct: number;
+}
+
+export interface IndicatorAttributionBreakdown {
+  category: string;
+  samples: number;
+  directionalWinRate: number;
+  avgContribution: number;
+}
+
 export interface BacktestResult {
   strategyReturn: number; // percentage e.g. 24.5
   buyHoldReturn: number; // percentage e.g. 15.2
   tradesCount: number;
   winningTrades?: number;
   losingTrades?: number;
+  totalSignals?: number;
+  limitSignalsCount?: number;
+  limitFilledCount?: number;
+  limitUnfilledCount?: number;
+  directionalAccuracy?: number;
+  executableAccuracy?: number;
+  netAfterCostAccuracy?: number;
+  avgProjectedMovePct?: number;
+  avgActualMovePct?: number;
+  avgPredictionErrorPct?: number;
+  falseSignalRate?: number;
+  confidenceBuckets?: ConfidenceCalibrationBucket[];
+  bySignalType?: SignalTypePerformanceBreakdown[];
+  byIndicator?: IndicatorAttributionBreakdown[];
+  holdoutValidation?: SelfLearningHoldoutMetrics;
   scoreThreshold: number;
   winRate: number; // 0-100%
   profitFactor: number; // gross profit / gross loss
@@ -325,12 +474,25 @@ export interface DeskSummary {
 export type ExecutionOrderType = 'MARKET' | 'LIMIT' | 'WAIT';
 export type ScreenerOrderTypeFilter = 'all' | 'market' | 'limit';
 
+export interface OrderExecutionZoneStrategy {
+  trigger: string;
+  priceLocation: 'IN_DEMAND' | 'IN_SUPPLY' | 'IN_POC' | 'BELOW_ZONE' | 'ABOVE_ZONE' | 'BETWEEN_ZONES';
+  rsiState: 'OVERSOLD' | 'OVERBOUGHT' | 'NEUTRAL';
+  rsiValue: number;
+  pocPrice: number | null;
+  activeZoneLow: number | null;
+  activeZoneHigh: number | null;
+  summary: string;
+}
+
 export interface OrderExecutionRecommendation {
   orderType: ExecutionOrderType;
   action: 'BUY' | 'SELL' | 'WAIT';
   executionPrice: number | null;
   distancePct: number | null;
   limitRiskReward: number | null;
+  pocTakeProfit?: number | null;
+  zoneStrategy?: OrderExecutionZoneStrategy;
   label: string;
   instruction: string;
   reason: string;
@@ -369,13 +531,32 @@ export interface FrameworkPillarStatus {
   summary: string;
 }
 
+export type PocZoneState =
+  | 'AT_POC_REVERSAL'
+  | 'BELOW_POC_OVERSOLD'
+  | 'ABOVE_POC_OVERBOUGHT'
+  | 'WAIT_FOR_RSI_EXTREME';
+
+export interface ReversalSignalDetails {
+  pocZoneState?: PocZoneState;
+  pocTarget?: number | null;
+  ema200Cross: 'BULLISH' | 'BEARISH' | 'NONE';
+  buyerSellerVwapBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  volumeExhaustion: 'BULLISH_REVERSAL' | 'BEARISH_REVERSAL' | 'NONE';
+  momentumExhaustion: 'BULLISH_REVERSAL' | 'BEARISH_REVERSAL' | 'NONE';
+  activeSignals: string[];
+}
+
 export interface FrameworkBreakdown {
   entry: FrameworkPillarStatus; // Fibonacci retracement + Volume Profile (POC/VAH/VAL)
-  trend: FrameworkPillarStatus; // EMA (fast 21) + Donchian Channels
+  trend: FrameworkPillarStatus; // VWAP + Supertrend + EMA (1/9/19/21) + Donchian Channels
   supportResistance: FrameworkPillarStatus; // EMA200 + RSI
   trendReversal: FrameworkPillarStatus & {
-    bullComponents: number; // 0..4 (MACD, Volume, Breakout, Candlestick)
-    bearComponents: number; // 0..4
+    bullComponents: number; // MACD, Volume, Breakout, Candlestick (+ RSI, EMA200 Cross, Buyer/Seller VWAP, VP POC+RSI, Exhaustion)
+    bearComponents: number;
+    signals?: string[];
+    pocZoneState?: PocZoneState;
+    pocTarget?: number | null;
   };
   bullAlignedCount: number;
   bearAlignedCount: number;
@@ -440,6 +621,7 @@ export interface EvaluationResult {
   dataIntegrity?: DataIntegrityReport;
   orderExecution?: OrderExecutionRecommendation;
   framework?: FrameworkBreakdown;
+  reversalDetails?: ReversalSignalDetails;
   relVol: number;
   bbSqueeze: boolean;
   divergence: 'bullish' | 'bearish' | 'none';
@@ -448,6 +630,9 @@ export interface EvaluationResult {
   volatilityRating?: number;
   volatilityLabel?: string;
   vwap?: number;
+  buyerVwap?: number;
+  sellerVwap?: number;
+  buyVolPct?: number;
   emaMid?: number;
   entryZone: { low: number; high: number } | null;
   takeProfit: number | null;
@@ -465,13 +650,16 @@ export interface EvaluationResult {
   vp: VolumeProfileResult | null;
   reasons: string[];
   warnings: string[];
+  weightedIndicators?: WeightedIndicatorBreakdown;
+  confidenceCalibration?: ConfidenceCalibrationReport;
+  selfLearning?: SelfLearningReport;
   deskSummary: DeskSummary;
   backtest: BacktestResult;
   candles: OHLCV[];
   indicators: IndicatorRow[];
 }
 
-export type PrecisionMode = 'standard' | 'sniper';
+export type PrecisionMode = 'standard';
 
 export interface SniperChecklist {
   qualified95: boolean;
@@ -543,15 +731,17 @@ export interface NotificationDeliveryReceipt {
   detail: string;
 }
 
+export type WorkspaceTabKind =
+  | 'screener'
+  | 'analyzer'
+  | 'watchlist'
+  | 'fundamental_screener'
+  | 'fundamental_analyzer'
+  | 'premarket_news';
+
 export interface WorkspaceTab {
   id: string;
-  kind:
-    | 'screener'
-    | 'analyzer'
-    | 'fundamental-screener'
-    | 'fundamental-analyzer'
-    | 'combined-screener'
-    | 'combined-analyzer';
+  kind: WorkspaceTabKind;
   title: string;
   symbol?: string;
   market?: MarketType;
@@ -634,8 +824,8 @@ export interface ScreenerFilterOptions {
   minAvgVolume: number;
   minConfidence?: number; // e.g., 75 for max-strength Grade A/A+ mode
   minWinRate?: number; // minimum historical backtest win rate %
-  precisionMode?: PrecisionMode; // 'standard' | 'sniper' (strict positive-edge confluence gate)
-  targetProfitPct?: number; // minimum expected % move to TP1
+  precisionMode?: PrecisionMode; // 'standard' precision filter mode
+  targetProfitPct?: number; // minimum expected % move or target gain
   maxRiskPct?: number; // maximum allowed stop-loss risk %
   volatilityRatings?: number[]; // multi-select 1-10 volatility ratings
   minVolatility?: number; // 1-10 volatility rating lower bound

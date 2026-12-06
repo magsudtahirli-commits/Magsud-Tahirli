@@ -1,555 +1,525 @@
 import {
-  CategoryScoreDetail,
-  CompetitiveAdvantageAnalysis,
-  FundamentalAIExplanation,
+  CompetitorComparison,
   FundamentalAnalysisResult,
-  FundamentalMetricField,
-  FundamentalPeerComparison,
-  FundamentalQualityClass,
-  FundamentalVerdictClass,
-  IndustryBenchmarkProfile,
-  MetricSentiment,
-  RawFundamentalData,
+  FundamentalCategoryScore,
+  FundamentalClassification,
+  FundamentalHistoryPoint,
+  FundamentalMetricItem,
+  FundamentalMetricStatus,
+  FundamentalPeriodType,
+  FundamentalThesis,
+  FundamentalVerdict,
+  IndustryBucket,
+  RawFundamentalPayload,
 } from '../types/fundamental';
 
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
+/* ----------------------------- Industry Benchmarks ----------------------------- */
+
+interface CategoryBenchmarks {
+  label: string;
+  roeGood: number;
+  roeWeak: number;
+  roicGood: number;
+  roicWeak: number;
+  grossGood: number;
+  grossWeak: number;
+  opMarginGood: number;
+  opMarginWeak: number;
+  netMarginGood: number;
+  netMarginWeak: number;
+  revGrowthGood: number;
+  revGrowthWeak: number;
+  epsGrowthGood: number;
+  epsGrowthWeak: number;
+  peCheap: number;
+  peExpensive: number;
+  pbCheap: number;
+  pbExpensive: number;
+  psCheap: number;
+  psExpensive: number;
+  evEbitdaCheap: number;
+  evEbitdaExpensive: number;
+  maxSafeDebtToEbitda: number;
+  maxSafeDebtToEquity: number;
+  bankExemptLeverage: boolean;
 }
 
-function round1(v: number): number {
-  return Math.round(v * 10) / 10;
+const BENCHMARKS: Record<IndustryBucket, CategoryBenchmarks> = {
+  BANK_FINANCIAL: {
+    label: 'Banks & Financial Services',
+    roeGood: 14,
+    roeWeak: 6,
+    roicGood: 11,
+    roicWeak: 4,
+    grossGood: 60,
+    grossWeak: 25,
+    opMarginGood: 32,
+    opMarginWeak: 14,
+    netMarginGood: 24,
+    netMarginWeak: 9,
+    revGrowthGood: 10,
+    revGrowthWeak: 0,
+    epsGrowthGood: 12,
+    epsGrowthWeak: 0,
+    peCheap: 10,
+    peExpensive: 20,
+    pbCheap: 1.1,
+    pbExpensive: 2.6,
+    psCheap: 2.2,
+    psExpensive: 5.5,
+    evEbitdaCheap: 10,
+    evEbitdaExpensive: 20,
+    maxSafeDebtToEbitda: 8.0,
+    maxSafeDebtToEquity: 10.0,
+    bankExemptLeverage: true,
+  },
+  REIT: {
+    label: 'Real Estate / REITs',
+    roeGood: 11,
+    roeWeak: 3,
+    roicGood: 8,
+    roicWeak: 3,
+    grossGood: 65,
+    grossWeak: 35,
+    opMarginGood: 34,
+    opMarginWeak: 15,
+    netMarginGood: 22,
+    netMarginWeak: 5,
+    revGrowthGood: 9,
+    revGrowthWeak: 0,
+    epsGrowthGood: 10,
+    epsGrowthWeak: 0,
+    peCheap: 18,
+    peExpensive: 38,
+    pbCheap: 1.4,
+    pbExpensive: 3.4,
+    psCheap: 4.5,
+    psExpensive: 11.0,
+    evEbitdaCheap: 14,
+    evEbitdaExpensive: 24,
+    maxSafeDebtToEbitda: 6.5,
+    maxSafeDebtToEquity: 2.2,
+    bankExemptLeverage: false,
+  },
+  TECH_SOFTWARE: {
+    label: 'Software & Internet Tech',
+    roeGood: 24,
+    roeWeak: 6,
+    roicGood: 20,
+    roicWeak: 5,
+    grossGood: 72,
+    grossWeak: 45,
+    opMarginGood: 26,
+    opMarginWeak: 4,
+    netMarginGood: 20,
+    netMarginWeak: 2,
+    revGrowthGood: 20,
+    revGrowthWeak: 3,
+    epsGrowthGood: 22,
+    epsGrowthWeak: 2,
+    peCheap: 22,
+    peExpensive: 52,
+    pbCheap: 4.0,
+    pbExpensive: 18.0,
+    psCheap: 4.0,
+    psExpensive: 14.0,
+    evEbitdaCheap: 15,
+    evEbitdaExpensive: 36,
+    maxSafeDebtToEbitda: 2.8,
+    maxSafeDebtToEquity: 1.4,
+    bankExemptLeverage: false,
+  },
+  SEMICONDUCTOR: {
+    label: 'Semiconductors & Hardware',
+    roeGood: 25,
+    roeWeak: 7,
+    roicGood: 22,
+    roicWeak: 6,
+    grossGood: 58,
+    grossWeak: 32,
+    opMarginGood: 28,
+    opMarginWeak: 6,
+    netMarginGood: 22,
+    netMarginWeak: 3,
+    revGrowthGood: 22,
+    revGrowthWeak: 2,
+    epsGrowthGood: 25,
+    epsGrowthWeak: 0,
+    peCheap: 20,
+    peExpensive: 46,
+    pbCheap: 3.5,
+    pbExpensive: 16.0,
+    psCheap: 3.5,
+    psExpensive: 12.0,
+    evEbitdaCheap: 14,
+    evEbitdaExpensive: 32,
+    maxSafeDebtToEbitda: 2.5,
+    maxSafeDebtToEquity: 1.2,
+    bankExemptLeverage: false,
+  },
+  HEALTHCARE_BIOTECH: {
+    label: 'Healthcare & Biotech',
+    roeGood: 20,
+    roeWeak: 4,
+    roicGood: 16,
+    roicWeak: 4,
+    grossGood: 68,
+    grossWeak: 35,
+    opMarginGood: 22,
+    opMarginWeak: 4,
+    netMarginGood: 16,
+    netMarginWeak: 1,
+    revGrowthGood: 15,
+    revGrowthWeak: 2,
+    epsGrowthGood: 16,
+    epsGrowthWeak: 0,
+    peCheap: 16,
+    peExpensive: 36,
+    pbCheap: 2.5,
+    pbExpensive: 9.0,
+    psCheap: 2.5,
+    psExpensive: 8.5,
+    evEbitdaCheap: 12,
+    evEbitdaExpensive: 24,
+    maxSafeDebtToEbitda: 3.0,
+    maxSafeDebtToEquity: 1.5,
+    bankExemptLeverage: false,
+  },
+  ENERGY_COMMODITIES: {
+    label: 'Energy & Basic Materials',
+    roeGood: 16,
+    roeWeak: 5,
+    roicGood: 13,
+    roicWeak: 4,
+    grossGood: 38,
+    grossWeak: 16,
+    opMarginGood: 18,
+    opMarginWeak: 6,
+    netMarginGood: 12,
+    netMarginWeak: 3,
+    revGrowthGood: 12,
+    revGrowthWeak: -2,
+    epsGrowthGood: 15,
+    epsGrowthWeak: -5,
+    peCheap: 10,
+    peExpensive: 22,
+    pbCheap: 1.3,
+    pbExpensive: 3.6,
+    psCheap: 1.0,
+    psExpensive: 3.2,
+    evEbitdaCheap: 6.5,
+    evEbitdaExpensive: 14.0,
+    maxSafeDebtToEbitda: 2.5,
+    maxSafeDebtToEquity: 1.2,
+    bankExemptLeverage: false,
+  },
+  UTILITIES: {
+    label: 'Regulated Utilities',
+    roeGood: 11,
+    roeWeak: 6,
+    roicGood: 7.5,
+    roicWeak: 3.5,
+    grossGood: 42,
+    grossWeak: 20,
+    opMarginGood: 22,
+    opMarginWeak: 10,
+    netMarginGood: 14,
+    netMarginWeak: 5,
+    revGrowthGood: 8,
+    revGrowthWeak: 1,
+    epsGrowthGood: 8,
+    epsGrowthWeak: 1,
+    peCheap: 15,
+    peExpensive: 26,
+    pbCheap: 1.4,
+    pbExpensive: 2.8,
+    psCheap: 1.8,
+    psExpensive: 4.5,
+    evEbitdaCheap: 10,
+    evEbitdaExpensive: 17,
+    maxSafeDebtToEbitda: 5.5,
+    maxSafeDebtToEquity: 2.0,
+    bankExemptLeverage: false,
+  },
+  INDUSTRIAL_MANUFACTURING: {
+    label: 'Industrials & Manufacturing',
+    roeGood: 18,
+    roeWeak: 6,
+    roicGood: 15,
+    roicWeak: 5,
+    grossGood: 38,
+    grossWeak: 18,
+    opMarginGood: 16,
+    opMarginWeak: 6,
+    netMarginGood: 12,
+    netMarginWeak: 3,
+    revGrowthGood: 12,
+    revGrowthWeak: 1,
+    epsGrowthGood: 15,
+    epsGrowthWeak: 0,
+    peCheap: 15,
+    peExpensive: 30,
+    pbCheap: 2.2,
+    pbExpensive: 7.5,
+    psCheap: 1.5,
+    psExpensive: 4.8,
+    evEbitdaCheap: 10,
+    evEbitdaExpensive: 20,
+    maxSafeDebtToEbitda: 3.0,
+    maxSafeDebtToEquity: 1.6,
+    bankExemptLeverage: false,
+  },
+  CONSUMER_RETAIL: {
+    label: 'Consumer & Retail',
+    roeGood: 20,
+    roeWeak: 6,
+    roicGood: 16,
+    roicWeak: 5,
+    grossGood: 45,
+    grossWeak: 22,
+    opMarginGood: 14,
+    opMarginWeak: 4,
+    netMarginGood: 10,
+    netMarginWeak: 2.5,
+    revGrowthGood: 12,
+    revGrowthWeak: 1,
+    epsGrowthGood: 14,
+    epsGrowthWeak: 0,
+    peCheap: 16,
+    peExpensive: 32,
+    pbCheap: 2.5,
+    pbExpensive: 9.0,
+    psCheap: 1.2,
+    psExpensive: 4.5,
+    evEbitdaCheap: 10,
+    evEbitdaExpensive: 22,
+    maxSafeDebtToEbitda: 3.0,
+    maxSafeDebtToEquity: 1.8,
+    bankExemptLeverage: false,
+  },
+  GENERAL: {
+    label: 'General Corporate',
+    roeGood: 18,
+    roeWeak: 6,
+    roicGood: 14,
+    roicWeak: 5,
+    grossGood: 45,
+    grossWeak: 20,
+    opMarginGood: 18,
+    opMarginWeak: 5,
+    netMarginGood: 12,
+    netMarginWeak: 3,
+    revGrowthGood: 14,
+    revGrowthWeak: 1,
+    epsGrowthGood: 15,
+    epsGrowthWeak: 0,
+    peCheap: 15,
+    peExpensive: 32,
+    pbCheap: 2.0,
+    pbExpensive: 7.0,
+    psCheap: 1.8,
+    psExpensive: 6.0,
+    evEbitdaCheap: 10,
+    evEbitdaExpensive: 22,
+    maxSafeDebtToEbitda: 3.2,
+    maxSafeDebtToEquity: 1.6,
+    bankExemptLeverage: false,
+  },
+};
+
+export function classifyIndustryBucket(
+  sector: string | null | undefined,
+  industry: string | null | undefined
+): IndustryBucket {
+  const s = (sector || '').toLowerCase();
+  const ind = (industry || '').toLowerCase();
+
+  if (ind.includes('reit') || s.includes('real estate')) return 'REIT';
+  if (
+    s.includes('financial') ||
+    ind.includes('bank') ||
+    ind.includes('insurance') ||
+    ind.includes('capital markets') ||
+    ind.includes('asset management') ||
+    ind.includes('credit')
+  ) {
+    return 'BANK_FINANCIAL';
+  }
+  if (
+    ind.includes('semiconductor') ||
+    ind.includes('consumer electronics') ||
+    ind.includes('computer hardware') ||
+    ind.includes('electronic equipment') ||
+    ind.includes('communication equipment')
+  ) {
+    return 'SEMICONDUCTOR';
+  }
+  if (
+    ind.includes('software') ||
+    ind.includes('internet') ||
+    ind.includes('cloud') ||
+    ind.includes('cyber') ||
+    s.includes('technology')
+  ) {
+    return 'TECH_SOFTWARE';
+  }
+  if (s.includes('health') || ind.includes('biotech') || ind.includes('pharma') || ind.includes('medical')) {
+    return 'HEALTHCARE_BIOTECH';
+  }
+  if (s.includes('energy') || s.includes('materials') || ind.includes('oil') || ind.includes('mining') || ind.includes('gold')) {
+    return 'ENERGY_COMMODITIES';
+  }
+  if (s.includes('utilit') || ind.includes('electric') || ind.includes('gas utilities')) {
+    return 'UTILITIES';
+  }
+  if (s.includes('industrial') || ind.includes('aerospace') || ind.includes('machinery') || ind.includes('railroad')) {
+    return 'INDUSTRIAL_MANUFACTURING';
+  }
+  if (s.includes('consumer') || ind.includes('retail') || ind.includes('restaurant') || ind.includes('beverages') || ind.includes('food')) {
+    return 'CONSUMER_RETAIL';
+  }
+  if (s.includes('communication')) return 'TECH_SOFTWARE';
+  return 'GENERAL';
 }
 
-export function formatCompactCurrency(val: number | null, currency = 'USD'): string {
+/* ----------------------------- Formatting & Scoring Helpers ----------------------------- */
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+/** Piecewise higher-is-better scorer mapping [bad .. good] -> [15 .. 92] with smooth tails [0..100]. */
+function scoreHigherBetter(val: number | null, weak: number, good: number): number | null {
+  if (val === null || !Number.isFinite(val)) return null;
+  if (good <= weak) return 50;
+  if (val >= good) {
+    const bonus = Math.min(8, ((val - good) / Math.max(1, Math.abs(good))) * 10);
+    return clamp(92 + bonus, 0, 100);
+  }
+  if (val <= weak) {
+    const deficit = Math.min(18, ((weak - val) / Math.max(1, Math.abs(good - weak))) * 22);
+    return clamp(20 - deficit, 0, 100);
+  }
+  const t = (val - weak) / (good - weak);
+  return clamp(20 + t * 72, 0, 100);
+}
+
+/** Piecewise lower-is-better scorer (multiples, debt) mapping [cheap .. expensive] -> [92 .. 18]. */
+function scoreLowerBetter(val: number | null, cheap: number, expensive: number, allowNegativeZeroGood = false): number | null {
+  if (val === null || !Number.isFinite(val)) return null;
+  if (!allowNegativeZeroGood && val <= 0) return 5;
+  if (expensive <= cheap) return 50;
+  if (val <= cheap) {
+    const bonus = Math.min(8, ((cheap - val) / Math.max(0.5, cheap)) * 10);
+    return clamp(92 + bonus, 0, 100);
+  }
+  if (val >= expensive) {
+    const penalty = Math.min(16, ((val - expensive) / Math.max(1, expensive - cheap)) * 18);
+    return clamp(18 - penalty, 0, 100);
+  }
+  const t = (val - cheap) / (expensive - cheap);
+  return clamp(92 - t * 74, 0, 100);
+}
+
+export function formatCompactCurrency(val: number | null): string {
   if (val === null || !Number.isFinite(val)) return 'N/A';
   const sign = val < 0 ? '-' : '';
   const abs = Math.abs(val);
-  const sym = currency === 'USD' ? '$' : `${currency} `;
-  if (abs >= 1e12) return `${sign}${sym}${(abs / 1e12).toFixed(2)}T`;
-  if (abs >= 1e9) return `${sign}${sym}${(abs / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `${sign}${sym}${(abs / 1e6).toFixed(1)}M`;
-  if (abs >= 1e3) return `${sign}${sym}${(abs / 1e3).toFixed(1)}K`;
-  return `${sign}${sym}${abs.toFixed(0)}`;
+  if (abs >= 1e12) return `${sign}$${(abs / 1e12).toFixed(2)}T`;
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}$${abs.toFixed(0)}`;
 }
 
-function fmtPct(v: number | null, decimals = 1, signed = false): string {
-  if (v === null || !Number.isFinite(v)) return 'N/A';
-  const prefix = signed && v > 0 ? '+' : '';
-  return `${prefix}${v.toFixed(decimals)}%`;
-}
-
-function fmtMultiple(v: number | null, suffix = 'x'): string {
-  if (v === null || !Number.isFinite(v)) return 'N/A';
-  return `${v.toFixed(2)}${suffix}`;
-}
-
-export function resolveIndustryProfile(
-  sector: string | null,
-  industry: string | null
-): { profile: IndustryBenchmarkProfile; label: string } {
-  const s = (sector || '').toLowerCase();
-  const i = (industry || '').toLowerCase();
-
-  if (
-    i.includes('reit') ||
-    s.includes('real estate') ||
-    i.includes('real estate')
-  ) {
-    return { profile: 'REAL_ESTATE_REIT', label: 'Real Estate / REIT (FFO-Adjusted)' };
-  }
-
-  if (
-    s.includes('financial') ||
-    i.includes('bank') ||
-    i.includes('insurance') ||
-    i.includes('credit') ||
-    i.includes('capital markets') ||
-    i.includes('asset management')
-  ) {
-    return { profile: 'FINANCIAL_BANK', label: 'Financials & Banking (Capital-Adjusted)' };
-  }
-
-  if (
-    i.includes('software') ||
-    i.includes('internet content') ||
-    i.includes('information tech')
-  ) {
-    return { profile: 'TECH_SOFTWARE', label: 'Software & Cloud Technology' };
-  }
-
-  if (
-    s.includes('technology') ||
-    i.includes('semiconductor') ||
-    i.includes('hardware') ||
-    i.includes('consumer electronics') ||
-    i.includes('communication equipment')
-  ) {
-    return { profile: 'TECH_HARDWARE_SEMI', label: 'Semiconductors & Tech Hardware' };
-  }
-
-  if (
-    s.includes('health') ||
-    i.includes('biotech') ||
-    i.includes('drug') ||
-    i.includes('pharma') ||
-    i.includes('medical') ||
-    i.includes('diagnostics')
-  ) {
-    return { profile: 'HEALTHCARE_BIOTECH', label: 'Healthcare, Pharma & Biotech' };
-  }
-
-  if (
-    s.includes('energy') ||
-    s.includes('basic materials') ||
-    s === 'materials' ||
-    i.includes('oil') ||
-    i.includes('gas') ||
-    i.includes('mining') ||
-    i.includes('chemical') ||
-    i.includes('steel')
-  ) {
-    return { profile: 'ENERGY_MATERIALS', label: 'Energy & Basic Materials (Cyclical)' };
-  }
-
-  if (
-    s.includes('utilities') ||
-    i.includes('utilities') ||
-    i.includes('telecom')
-  ) {
-    return { profile: 'UTILITIES_TELECOM', label: 'Utilities & Telecom (Income / Regulated)' };
-  }
-
-  if (
-    s.includes('consumer defensive') ||
-    s.includes('consumer staples') ||
-    i.includes('household') ||
-    i.includes('beverages') ||
-    i.includes('packaged foods') ||
-    i.includes('discount stores') ||
-    i.includes('grocery')
-  ) {
-    return { profile: 'CONSUMER_DEFENSIVE', label: 'Consumer Defensive / Staples' };
-  }
-
-  if (
-    s.includes('consumer cyclical') ||
-    s.includes('consumer discretionary') ||
-    s.includes('communication') ||
-    i.includes('retail') ||
-    i.includes('auto') ||
-    i.includes('restaurant') ||
-    i.includes('entertainment') ||
-    i.includes('travel')
-  ) {
-    return { profile: 'CONSUMER_CYCLICAL_GROWTH', label: 'Consumer Cyclical & Media' };
-  }
-
-  if (
-    s.includes('industrial') ||
-    i.includes('aerospace') ||
-    i.includes('machinery') ||
-    i.includes('freight') ||
-    i.includes('railroad') ||
-    i.includes('defense')
-  ) {
-    return { profile: 'INDUSTRIALS', label: 'Industrials & Aerospace' };
-  }
-
-  return { profile: 'GENERAL', label: 'Broad Equities (General Benchmark)' };
-}
-
-interface BenchmarkCurve {
-  poor: number;
-  avg: number;
-  good: number;
-  excellent: number;
-}
-
-interface IndustryBenchmarks {
-  grossMargin: BenchmarkCurve;
-  operatingMargin: BenchmarkCurve;
-  netMargin: BenchmarkCurve;
-  roe: BenchmarkCurve;
-  roa: BenchmarkCurve;
-  roic: BenchmarkCurve;
-  revGrowth: BenchmarkCurve;
-  epsGrowth: BenchmarkCurve;
-  fwdEpsGrowth: BenchmarkCurve;
-  fcfGrowth: BenchmarkCurve;
-  // Lower is better for debtToEquity, debtToEbitda, pe, forwardPe, peg, ps, pb, evEbitda, evFcf
-  debtToEquity: BenchmarkCurve;
-  debtToEbitda: BenchmarkCurve;
-  currentRatio: BenchmarkCurve;
-  interestCoverage: BenchmarkCurve;
-  pe: BenchmarkCurve;
-  forwardPe: BenchmarkCurve;
-  peg: BenchmarkCurve;
-  ps: BenchmarkCurve;
-  pb: BenchmarkCurve;
-  evEbitda: BenchmarkCurve;
-  evFcf: BenchmarkCurve;
-}
-
-function buildBenchmarks(profile: IndustryBenchmarkProfile, isHighGrowth: boolean): IndustryBenchmarks {
-  // Growth premium multiplier for valuation tolerances when company grows rapidly
-  const gMult = isHighGrowth ? 1.35 : 1.0;
-
-  switch (profile) {
-    case 'TECH_SOFTWARE':
-      return {
-        grossMargin: { poor: 45, avg: 62, good: 74, excellent: 83 },
-        operatingMargin: { poor: 0, avg: 14, good: 25, excellent: 36 },
-        netMargin: { poor: -2, avg: 12, good: 22, excellent: 32 },
-        roe: { poor: 4, avg: 14, good: 24, excellent: 38 },
-        roa: { poor: 2, avg: 7, good: 13, excellent: 20 },
-        roic: { poor: 4, avg: 12, good: 20, excellent: 32 },
-        revGrowth: { poor: 2, avg: 10, good: 18, excellent: 30 },
-        epsGrowth: { poor: 0, avg: 12, good: 22, excellent: 35 },
-        fwdEpsGrowth: { poor: 3, avg: 12, good: 20, excellent: 32 },
-        fcfGrowth: { poor: -5, avg: 10, good: 20, excellent: 35 },
-        debtToEquity: { poor: 2.2, avg: 1.1, good: 0.5, excellent: 0.15 },
-        debtToEbitda: { poor: 4.5, avg: 2.5, good: 1.2, excellent: 0.3 },
-        currentRatio: { poor: 0.85, avg: 1.25, good: 1.8, excellent: 2.6 },
-        interestCoverage: { poor: 2, avg: 6, good: 14, excellent: 30 },
-        pe: { poor: 60 * gMult, avg: 36 * gMult, good: 24 * gMult, excellent: 16 * gMult },
-        forwardPe: { poor: 48 * gMult, avg: 30 * gMult, good: 21 * gMult, excellent: 14 * gMult },
-        peg: { poor: 3.2, avg: 2.0, good: 1.35, excellent: 0.85 },
-        ps: { poor: 15 * gMult, avg: 8 * gMult, good: 4.5 * gMult, excellent: 2.5 * gMult },
-        pb: { poor: 18, avg: 9, good: 5, excellent: 2.5 },
-        evEbitda: { poor: 40 * gMult, avg: 24 * gMult, good: 16 * gMult, excellent: 10 * gMult },
-        evFcf: { poor: 45 * gMult, avg: 28 * gMult, good: 19 * gMult, excellent: 12 * gMult },
-      };
-
-    case 'TECH_HARDWARE_SEMI':
-      return {
-        grossMargin: { poor: 30, avg: 44, good: 56, excellent: 68 },
-        operatingMargin: { poor: 5, avg: 16, good: 26, excellent: 38 },
-        netMargin: { poor: 3, avg: 13, good: 22, excellent: 32 },
-        roe: { poor: 6, avg: 16, good: 26, excellent: 40 },
-        roa: { poor: 3, avg: 9, good: 15, excellent: 24 },
-        roic: { poor: 5, avg: 13, good: 22, excellent: 34 },
-        revGrowth: { poor: 0, avg: 8, good: 16, excellent: 28 },
-        epsGrowth: { poor: -2, avg: 10, good: 20, excellent: 34 },
-        fwdEpsGrowth: { poor: 2, avg: 11, good: 20, excellent: 32 },
-        fcfGrowth: { poor: -8, avg: 8, good: 18, excellent: 32 },
-        debtToEquity: { poor: 2.0, avg: 1.0, good: 0.45, excellent: 0.15 },
-        debtToEbitda: { poor: 4.0, avg: 2.2, good: 1.0, excellent: 0.3 },
-        currentRatio: { poor: 0.9, avg: 1.35, good: 1.9, excellent: 2.8 },
-        interestCoverage: { poor: 2.5, avg: 6, good: 15, excellent: 30 },
-        pe: { poor: 48 * gMult, avg: 29 * gMult, good: 20 * gMult, excellent: 13 * gMult },
-        forwardPe: { poor: 38 * gMult, avg: 24 * gMult, good: 17 * gMult, excellent: 12 * gMult },
-        peg: { poor: 3.0, avg: 1.85, good: 1.25, excellent: 0.8 },
-        ps: { poor: 12 * gMult, avg: 6 * gMult, good: 3.2 * gMult, excellent: 1.8 * gMult },
-        pb: { poor: 14, avg: 6.5, good: 3.5, excellent: 1.8 },
-        evEbitda: { poor: 32 * gMult, avg: 20 * gMult, good: 13 * gMult, excellent: 8.5 * gMult },
-        evFcf: { poor: 38 * gMult, avg: 24 * gMult, good: 16 * gMult, excellent: 10 * gMult },
-      };
-
-    case 'FINANCIAL_BANK':
-      return {
-        grossMargin: { poor: 30, avg: 50, good: 65, excellent: 80 },
-        operatingMargin: { poor: 12, avg: 24, good: 34, excellent: 44 },
-        netMargin: { poor: 8, avg: 18, good: 26, excellent: 35 },
-        roe: { poor: 6, avg: 11, good: 15, excellent: 20 },
-        roa: { poor: 0.5, avg: 0.95, good: 1.3, excellent: 1.7 },
-        roic: { poor: 4, avg: 8, good: 12, excellent: 16 },
-        revGrowth: { poor: -2, avg: 4, good: 8, excellent: 14 },
-        epsGrowth: { poor: -4, avg: 6, good: 12, excellent: 20 },
-        fwdEpsGrowth: { poor: 0, avg: 6, good: 11, excellent: 17 },
-        fcfGrowth: { poor: -5, avg: 5, good: 12, excellent: 20 },
-        debtToEquity: { poor: 3.5, avg: 1.8, good: 1.0, excellent: 0.5 },
-        debtToEbitda: { poor: 6, avg: 3.5, good: 2.0, excellent: 1.0 },
-        currentRatio: { poor: 0.8, avg: 1.0, good: 1.2, excellent: 1.5 },
-        interestCoverage: { poor: 1.5, avg: 3, good: 6, excellent: 10 },
-        pe: { poor: 24, avg: 15, good: 11, excellent: 8 },
-        forwardPe: { poor: 20, avg: 13.5, good: 10, excellent: 7.5 },
-        peg: { poor: 2.6, avg: 1.7, good: 1.2, excellent: 0.8 },
-        ps: { poor: 6, avg: 3.5, good: 2.2, excellent: 1.3 },
-        pb: { poor: 2.8, avg: 1.6, good: 1.15, excellent: 0.85 },
-        evEbitda: { poor: 20, avg: 13, good: 9, excellent: 6 },
-        evFcf: { poor: 25, avg: 15, good: 10, excellent: 7 },
-      };
-
-    case 'REAL_ESTATE_REIT':
-      return {
-        grossMargin: { poor: 42, avg: 58, good: 70, excellent: 80 },
-        operatingMargin: { poor: 15, avg: 28, good: 38, excellent: 50 },
-        netMargin: { poor: 6, avg: 16, good: 26, excellent: 38 },
-        roe: { poor: 3, avg: 7, good: 11, excellent: 16 },
-        roa: { poor: 1.5, avg: 3.5, good: 5.5, excellent: 8 },
-        roic: { poor: 3, avg: 5.5, good: 8, excellent: 11 },
-        revGrowth: { poor: -1, avg: 4, good: 8, excellent: 14 },
-        epsGrowth: { poor: -5, avg: 4, good: 9, excellent: 15 },
-        fwdEpsGrowth: { poor: 0, avg: 5, good: 9, excellent: 14 },
-        fcfGrowth: { poor: -5, avg: 4, good: 9, excellent: 16 },
-        // REITs structurally carry higher debt backed by real property
-        debtToEquity: { poor: 2.6, avg: 1.4, good: 0.8, excellent: 0.45 },
-        debtToEbitda: { poor: 8.5, avg: 6.0, good: 4.5, excellent: 3.0 },
-        currentRatio: { poor: 0.5, avg: 0.9, good: 1.4, excellent: 2.0 },
-        interestCoverage: { poor: 1.6, avg: 3.0, good: 5.0, excellent: 8.0 },
-        // P/FFO & EV/FFO will use these calibrated curves
-        pe: { poor: 34, avg: 22, good: 16, excellent: 11 },
-        forwardPe: { poor: 30, avg: 20, good: 15, excellent: 10.5 },
-        peg: { poor: 3.4, avg: 2.3, good: 1.6, excellent: 1.0 },
-        ps: { poor: 12, avg: 7.5, good: 4.8, excellent: 3.0 },
-        pb: { poor: 3.6, avg: 2.1, good: 1.4, excellent: 0.9 },
-        evEbitda: { poor: 28, avg: 19, good: 14, excellent: 10 },
-        evFcf: { poor: 32, avg: 21, good: 15, excellent: 11 },
-      };
-
-    case 'HEALTHCARE_BIOTECH':
-      return {
-        grossMargin: { poor: 38, avg: 58, good: 72, excellent: 82 },
-        operatingMargin: { poor: 0, avg: 15, good: 26, excellent: 36 },
-        netMargin: { poor: -3, avg: 11, good: 20, excellent: 29 },
-        roe: { poor: 4, avg: 14, good: 24, excellent: 36 },
-        roa: { poor: 2, avg: 7, good: 12, excellent: 19 },
-        roic: { poor: 4, avg: 11, good: 18, excellent: 28 },
-        revGrowth: { poor: 0, avg: 7, good: 14, excellent: 25 },
-        epsGrowth: { poor: -3, avg: 9, good: 17, excellent: 28 },
-        fwdEpsGrowth: { poor: 2, avg: 10, good: 18, excellent: 28 },
-        fcfGrowth: { poor: -6, avg: 7, good: 16, excellent: 28 },
-        debtToEquity: { poor: 2.4, avg: 1.2, good: 0.6, excellent: 0.2 },
-        debtToEbitda: { poor: 4.5, avg: 2.6, good: 1.4, excellent: 0.4 },
-        currentRatio: { poor: 0.9, avg: 1.4, good: 2.0, excellent: 3.0 },
-        interestCoverage: { poor: 2.2, avg: 6, good: 14, excellent: 28 },
-        pe: { poor: 44 * gMult, avg: 26 * gMult, good: 18 * gMult, excellent: 12 * gMult },
-        forwardPe: { poor: 36 * gMult, avg: 22 * gMult, good: 15 * gMult, excellent: 10.5 * gMult },
-        peg: { poor: 3.0, avg: 1.9, good: 1.3, excellent: 0.85 },
-        ps: { poor: 10 * gMult, avg: 5.2 * gMult, good: 3.0 * gMult, excellent: 1.6 * gMult },
-        pb: { poor: 10, avg: 5, good: 2.8, excellent: 1.5 },
-        evEbitda: { poor: 28 * gMult, avg: 17 * gMult, good: 12 * gMult, excellent: 8 * gMult },
-        evFcf: { poor: 35 * gMult, avg: 22 * gMult, good: 15 * gMult, excellent: 10 * gMult },
-      };
-
-    case 'ENERGY_MATERIALS':
-      return {
-        grossMargin: { poor: 18, avg: 30, good: 42, excellent: 55 },
-        operatingMargin: { poor: 4, avg: 13, good: 22, excellent: 32 },
-        netMargin: { poor: 2, avg: 9, good: 16, excellent: 24 },
-        roe: { poor: 4, avg: 12, good: 19, excellent: 28 },
-        roa: { poor: 2, avg: 6, good: 11, excellent: 16 },
-        roic: { poor: 3, avg: 9, good: 15, excellent: 23 },
-        revGrowth: { poor: -6, avg: 3, good: 9, excellent: 18 },
-        epsGrowth: { poor: -10, avg: 5, good: 14, excellent: 25 },
-        fwdEpsGrowth: { poor: -5, avg: 5, good: 12, excellent: 22 },
-        fcfGrowth: { poor: -12, avg: 5, good: 15, excellent: 28 },
-        debtToEquity: { poor: 1.8, avg: 0.9, good: 0.45, excellent: 0.2 },
-        debtToEbitda: { poor: 3.6, avg: 2.0, good: 1.0, excellent: 0.35 },
-        currentRatio: { poor: 0.85, avg: 1.25, good: 1.7, excellent: 2.4 },
-        interestCoverage: { poor: 2.5, avg: 6, good: 12, excellent: 25 },
-        pe: { poor: 26, avg: 15, good: 10.5, excellent: 7.5 },
-        forwardPe: { poor: 22, avg: 14, good: 10, excellent: 7 },
-        peg: { poor: 2.8, avg: 1.7, good: 1.15, excellent: 0.75 },
-        ps: { poor: 3.5, avg: 1.8, good: 1.0, excellent: 0.6 },
-        pb: { poor: 3.5, avg: 2.0, good: 1.3, excellent: 0.85 },
-        evEbitda: { poor: 14, avg: 8.5, good: 5.8, excellent: 3.8 },
-        evFcf: { poor: 24, avg: 14, good: 9.5, excellent: 6.5 },
-      };
-
-    case 'UTILITIES_TELECOM':
-      return {
-        grossMargin: { poor: 28, avg: 44, good: 58, excellent: 72 },
-        operatingMargin: { poor: 10, avg: 20, good: 28, excellent: 36 },
-        netMargin: { poor: 4, avg: 11, good: 17, excellent: 24 },
-        roe: { poor: 5, avg: 10, good: 14, excellent: 19 },
-        roa: { poor: 1.5, avg: 3.5, good: 5.5, excellent: 8 },
-        roic: { poor: 3, avg: 5.5, good: 8, excellent: 11 },
-        revGrowth: { poor: -1, avg: 3, good: 6.5, excellent: 11 },
-        epsGrowth: { poor: -2, avg: 4.5, good: 8.5, excellent: 14 },
-        fwdEpsGrowth: { poor: 1, avg: 5.5, good: 9, excellent: 13 },
-        fcfGrowth: { poor: -6, avg: 4, good: 9, excellent: 16 },
-        debtToEquity: { poor: 2.8, avg: 1.6, good: 1.0, excellent: 0.55 },
-        debtToEbitda: { poor: 6.8, avg: 4.8, good: 3.3, excellent: 2.0 },
-        currentRatio: { poor: 0.6, avg: 0.95, good: 1.3, excellent: 1.8 },
-        interestCoverage: { poor: 1.8, avg: 3.4, good: 5.5, excellent: 9 },
-        pe: { poor: 28, avg: 19, good: 14.5, excellent: 11 },
-        forwardPe: { poor: 24, avg: 17, good: 13.5, excellent: 10.5 },
-        peg: { poor: 3.4, avg: 2.4, good: 1.7, excellent: 1.1 },
-        ps: { poor: 4.5, avg: 2.6, good: 1.6, excellent: 1.0 },
-        pb: { poor: 3.2, avg: 1.9, good: 1.3, excellent: 0.9 },
-        evEbitda: { poor: 16, avg: 11.5, good: 8.5, excellent: 6.0 },
-        evFcf: { poor: 30, avg: 20, good: 14, excellent: 9.5 },
-      };
-
-    case 'CONSUMER_DEFENSIVE':
-      return {
-        grossMargin: { poor: 24, avg: 38, good: 50, excellent: 62 },
-        operatingMargin: { poor: 6, avg: 14, good: 21, excellent: 29 },
-        netMargin: { poor: 3, avg: 9, good: 15, excellent: 22 },
-        roe: { poor: 8, avg: 18, good: 28, excellent: 40 },
-        roa: { poor: 3, avg: 8, good: 13, excellent: 19 },
-        roic: { poor: 6, avg: 13, good: 20, excellent: 28 },
-        revGrowth: { poor: 0, avg: 4, good: 8, excellent: 13 },
-        epsGrowth: { poor: 0, avg: 6, good: 11, excellent: 18 },
-        fwdEpsGrowth: { poor: 2, avg: 6.5, good: 11, excellent: 16 },
-        fcfGrowth: { poor: -4, avg: 5, good: 11, excellent: 18 },
-        debtToEquity: { poor: 2.5, avg: 1.3, good: 0.7, excellent: 0.3 },
-        debtToEbitda: { poor: 4.4, avg: 2.6, good: 1.5, excellent: 0.6 },
-        currentRatio: { poor: 0.75, avg: 1.1, good: 1.55, excellent: 2.2 },
-        interestCoverage: { poor: 2.5, avg: 6.5, good: 13, excellent: 25 },
-        pe: { poor: 34, avg: 23, good: 17, excellent: 12.5 },
-        forwardPe: { poor: 30, avg: 21, good: 16, excellent: 11.5 },
-        peg: { poor: 3.5, avg: 2.4, good: 1.7, excellent: 1.1 },
-        ps: { poor: 5.5, avg: 3.0, good: 1.7, excellent: 0.9 },
-        pb: { poor: 10, avg: 5.2, good: 2.8, excellent: 1.5 },
-        evEbitda: { poor: 22, avg: 15, good: 11, excellent: 7.5 },
-        evFcf: { poor: 32, avg: 22, good: 16, excellent: 11 },
-      };
-
-    case 'INDUSTRIALS':
-      return {
-        grossMargin: { poor: 20, avg: 31, good: 42, excellent: 54 },
-        operatingMargin: { poor: 5, avg: 13, good: 20, excellent: 28 },
-        netMargin: { poor: 2.5, avg: 9, good: 15, excellent: 22 },
-        roe: { poor: 6, avg: 15, good: 24, excellent: 35 },
-        roa: { poor: 2.5, avg: 7, good: 11, excellent: 17 },
-        roic: { poor: 5, avg: 11, good: 18, excellent: 26 },
-        revGrowth: { poor: -1, avg: 5, good: 10, excellent: 18 },
-        epsGrowth: { poor: -2, avg: 8, good: 15, excellent: 25 },
-        fwdEpsGrowth: { poor: 2, avg: 9, good: 15, excellent: 23 },
-        fcfGrowth: { poor: -6, avg: 6, good: 14, excellent: 24 },
-        debtToEquity: { poor: 2.3, avg: 1.2, good: 0.65, excellent: 0.25 },
-        debtToEbitda: { poor: 4.2, avg: 2.5, good: 1.4, excellent: 0.5 },
-        currentRatio: { poor: 0.85, avg: 1.25, good: 1.75, excellent: 2.5 },
-        interestCoverage: { poor: 2.5, avg: 6, good: 13, excellent: 25 },
-        pe: { poor: 34 * gMult, avg: 22 * gMult, good: 16 * gMult, excellent: 11.5 * gMult },
-        forwardPe: { poor: 30 * gMult, avg: 19 * gMult, good: 14.5 * gMult, excellent: 10.5 * gMult },
-        peg: { poor: 2.9, avg: 1.9, good: 1.3, excellent: 0.85 },
-        ps: { poor: 5.5, avg: 2.8, good: 1.6, excellent: 0.9 },
-        pb: { poor: 8.5, avg: 4.5, good: 2.4, excellent: 1.3 },
-        evEbitda: { poor: 22 * gMult, avg: 14.5 * gMult, good: 10.5 * gMult, excellent: 7 * gMult },
-        evFcf: { poor: 32 * gMult, avg: 20 * gMult, good: 14 * gMult, excellent: 9.5 * gMult },
-      };
-
-    case 'CONSUMER_CYCLICAL_GROWTH':
-    case 'GENERAL':
-    default:
-      return {
-        grossMargin: { poor: 22, avg: 36, good: 48, excellent: 62 },
-        operatingMargin: { poor: 4, avg: 13, good: 21, excellent: 30 },
-        netMargin: { poor: 2, avg: 9, good: 16, excellent: 24 },
-        roe: { poor: 5, avg: 14, good: 23, excellent: 35 },
-        roa: { poor: 2, avg: 6.5, good: 11, excellent: 17 },
-        roic: { poor: 4, avg: 11, good: 18, excellent: 27 },
-        revGrowth: { poor: 0, avg: 7, good: 14, excellent: 24 },
-        epsGrowth: { poor: -2, avg: 9, good: 17, excellent: 28 },
-        fwdEpsGrowth: { poor: 2, avg: 10, good: 17, excellent: 27 },
-        fcfGrowth: { poor: -6, avg: 7, good: 16, excellent: 28 },
-        debtToEquity: { poor: 2.3, avg: 1.2, good: 0.6, excellent: 0.2 },
-        debtToEbitda: { poor: 4.3, avg: 2.5, good: 1.3, excellent: 0.4 },
-        currentRatio: { poor: 0.85, avg: 1.25, good: 1.75, excellent: 2.5 },
-        interestCoverage: { poor: 2.2, avg: 6, good: 13, excellent: 26 },
-        pe: { poor: 38 * gMult, avg: 23 * gMult, good: 16.5 * gMult, excellent: 11.5 * gMult },
-        forwardPe: { poor: 32 * gMult, avg: 20 * gMult, good: 14.5 * gMult, excellent: 10 * gMult },
-        peg: { poor: 2.9, avg: 1.9, good: 1.3, excellent: 0.85 },
-        ps: { poor: 7.5 * gMult, avg: 3.6 * gMult, good: 2.0 * gMult, excellent: 1.0 * gMult },
-        pb: { poor: 9.5, avg: 4.8, good: 2.5, excellent: 1.4 },
-        evEbitda: { poor: 25 * gMult, avg: 15.5 * gMult, good: 11 * gMult, excellent: 7.5 * gMult },
-        evFcf: { poor: 35 * gMult, avg: 22 * gMult, good: 15 * gMult, excellent: 10 * gMult },
-      };
-  }
-}
-
-function scoreHigherBetter(val: number | null, curve: BenchmarkCurve): { score01: number; sentiment: MetricSentiment } {
-  if (val === null || !Number.isFinite(val)) return { score01: 0, sentiment: 'unavailable' };
-  if (val <= curve.poor) {
-    const below = Math.max(0, 0.22 * Math.exp((val - curve.poor) / Math.max(10, Math.abs(curve.avg - curve.poor))));
-    return { score01: clamp(below, 0, 0.22), sentiment: 'weak' };
-  }
-  if (val <= curve.avg) {
-    const t = (val - curve.poor) / Math.max(1e-6, curve.avg - curve.poor);
-    return { score01: 0.22 + t * 0.33, sentiment: t < 0.45 ? 'weak' : 'average' };
-  }
-  if (val <= curve.good) {
-    const t = (val - curve.avg) / Math.max(1e-6, curve.good - curve.avg);
-    return { score01: 0.55 + t * 0.25, sentiment: t >= 0.55 ? 'strong' : 'average' };
-  }
-  if (val <= curve.excellent) {
-    const t = (val - curve.good) / Math.max(1e-6, curve.excellent - curve.good);
-    return { score01: 0.80 + t * 0.20, sentiment: 'strong' };
-  }
-  return { score01: 1.0, sentiment: 'strong' };
-}
-
-function scoreLowerBetter(val: number | null, curve: BenchmarkCurve): { score01: number; sentiment: MetricSentiment } {
-  if (val === null || !Number.isFinite(val)) return { score01: 0, sentiment: 'unavailable' };
-  if (val <= 0) return { score01: 0, sentiment: 'unavailable' };
-  if (val <= curve.excellent) return { score01: 1.0, sentiment: 'strong' };
-  if (val <= curve.good) {
-    const t = (curve.good - val) / Math.max(1e-6, curve.good - curve.excellent);
-    return { score01: 0.80 + t * 0.20, sentiment: 'strong' };
-  }
-  if (val <= curve.avg) {
-    const t = (curve.avg - val) / Math.max(1e-6, curve.avg - curve.good);
-    return { score01: 0.55 + t * 0.25, sentiment: t >= 0.5 ? 'strong' : 'average' };
-  }
-  if (val <= curve.poor) {
-    const t = (curve.poor - val) / Math.max(1e-6, curve.poor - curve.avg);
-    return { score01: 0.20 + t * 0.35, sentiment: t < 0.45 ? 'weak' : 'average' };
-  }
-  const excess = (val - curve.poor) / Math.max(1, curve.poor);
-  return { score01: clamp(0.20 * Math.exp(-excess * 1.5), 0.02, 0.20), sentiment: 'weak' };
-}
-
-function scoreLowerBetterNonNegative(val: number | null, curve: BenchmarkCurve): { score01: number; sentiment: MetricSentiment } {
-  if (val === null || !Number.isFinite(val)) return { score01: 0, sentiment: 'unavailable' };
-  if (val <= curve.excellent) return { score01: 1.0, sentiment: 'strong' };
-  return scoreLowerBetter(val, curve);
-}
-
-interface WeightedMetricInput {
-  field: FundamentalMetricField;
-  weight: number;
-  score01: number;
-  applicable: boolean;
-}
-
-function aggregateCategory(
-  inputs: WeightedMetricInput[],
-  maxScore: number,
-  categoryName: string,
-  missingMetrics: string[]
-): CategoryScoreDetail {
-  const applicable = inputs.filter((i) => i.applicable);
-  let usedWeight = 0;
-  let weightedSum = 0;
-  let metricsUsed = 0;
-
-  for (const item of applicable) {
-    if (item.field.sentiment === 'unavailable') {
-      missingMetrics.push(`${categoryName}: ${item.field.label}`);
-      continue;
+function formatMetricDisplay(
+  value: number | null,
+  unit: FundamentalMetricItem['unit'],
+  notMeaningfulReason?: string
+): string {
+  if (notMeaningfulReason) return `N/M (${notMeaningfulReason})`;
+  if (value === null || !Number.isFinite(value)) return 'N/A';
+  switch (unit) {
+    case 'pct':
+      return `${value >= 0 ? '' : ''}${value.toFixed(2)}%`;
+    case 'ratio':
+      return `${value.toFixed(2)}x`;
+    case 'multiple':
+      return `${value.toFixed(2)}x`;
+    case 'currency':
+      return `$${value.toFixed(2)}`;
+    case 'compact_currency':
+      return formatCompactCurrency(value);
+    case 'shares': {
+      const sign = value > 0 ? '+' : value < 0 ? '-' : '';
+      const abs = Math.abs(value);
+      if (abs >= 1e6) return `${sign}${(abs / 1e6).toFixed(2)}M sh`;
+      if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)}K sh`;
+      return `${sign}${abs.toLocaleString()} sh`;
     }
-    metricsUsed++;
-    usedWeight += item.weight;
-    weightedSum += item.score01 * item.weight;
+    default:
+      return String(value);
   }
+}
 
-  const ratio = usedWeight > 0 ? weightedSum / usedWeight : 0.42;
-  const score = round1(clamp(ratio * maxScore, 0, maxScore));
-  const pct = round1((score / maxScore) * 100);
+function statusFromScore(score: number | null): FundamentalMetricStatus {
+  if (score === null) return 'neutral';
+  if (score >= 64) return 'positive';
+  if (score <= 38) return 'negative';
+  return 'neutral';
+}
 
-  const summary =
-    metricsUsed === 0
-      ? `Insufficient reported data for ${categoryName.toLowerCase()}; neutral baseline applied.`
-      : pct >= 78
-      ? `Strong ${categoryName.toLowerCase()} across ${metricsUsed}/${applicable.length} benchmarked metrics.`
-      : pct >= 55
-      ? `Solid to mixed ${categoryName.toLowerCase()} relative to sector peers.`
-      : `Below-benchmark ${categoryName.toLowerCase()} dragging overall score.`;
-
+function makeMetric(
+  key: string,
+  label: string,
+  value: number | null,
+  unit: FundamentalMetricItem['unit'],
+  periodType: FundamentalPeriodType,
+  periodLabel: string,
+  score: number | null,
+  benchmarkNote: string,
+  notMeaningfulReason?: string
+): FundamentalMetricItem {
   return {
-    score,
-    maxScore,
-    pct,
-    metricsUsed,
-    metricsTotal: applicable.length,
-    summary,
+    key,
+    label,
+    value,
+    displayValue: formatMetricDisplay(value, unit, notMeaningfulReason),
+    unit,
+    periodType,
+    periodLabel,
+    status: statusFromScore(score),
+    benchmarkNote,
+    ...(notMeaningfulReason ? { notMeaningfulReason } : {}),
   };
 }
 
-export function classifyFundamentalScore(score: number): FundamentalQualityClass {
+function weightedPillarAverage(
+  entries: Array<{ score: number | null; weight: number }>
+): { pct: number; available: number; total: number } {
+  const valid = entries.filter((e): e is { score: number; weight: number } => e.score !== null && Number.isFinite(e.score));
+  const total = entries.length;
+  const available = valid.length;
+  if (available === 0) {
+    return { pct: 50, available: 0, total };
+  }
+  const sumW = valid.reduce((acc, e) => acc + e.weight, 0);
+  const rawPct = sumW > 0 ? valid.reduce((acc, e) => acc + e.score * e.weight, 0) / sumW : 50;
+  // Coverage confidence guard: if fewer than half the metrics are available, softly dampen extremes toward 50
+  const coverage = available / Math.max(1, total);
+  const reliability = coverage >= 0.5 ? 1 : 0.55 + 0.45 * (coverage / 0.5);
+  const pct = clamp(50 + (rawPct - 50) * reliability, 0, 100);
+  return { pct: Number(pct.toFixed(1)), available, total };
+}
+
+function stdDev(nums: number[]): number {
+  if (nums.length < 2) return 0;
+  const mean = nums.reduce((a, b) => a + b, 0) / nums.length;
+  const variance = nums.reduce((acc, x) => acc + (x - mean) ** 2, 0) / nums.length;
+  return Math.sqrt(variance);
+}
+
+export function classifyScore(score: number): FundamentalClassification {
   if (score >= 90) return 'Exceptional';
   if (score >= 80) return 'Excellent';
   if (score >= 70) return 'Good';
@@ -558,853 +528,760 @@ export function classifyFundamentalScore(score: number): FundamentalQualityClass
   return 'Very weak';
 }
 
-function computeStdDev(values: number[]): number | null {
-  if (values.length < 2) return null;
-  const mean = values.reduce((a, b) => a + b, 0) / values.length;
-  const variance = values.reduce((acc, v) => acc + (v - mean) ** 2, 0) / values.length;
-  return Math.sqrt(variance);
-}
+/* ----------------------------- Core Engine Evaluation ----------------------------- */
 
-function evaluateCompetitiveAdvantage(
-  raw: RawFundamentalData,
-  profile: IndustryBenchmarkProfile
-): CompetitiveAdvantageAnalysis {
-  const gmSeries = raw.annualHistory
-    .map((a) => a.grossMarginPct)
-    .filter((v): v is number => v !== null && Number.isFinite(v));
-  const roicSeries = raw.annualHistory
-    .map((a) => a.roicPct)
-    .filter((v): v is number => v !== null && Number.isFinite(v));
-  const revSeries = raw.annualHistory
-    .filter((a) => a.revenue !== null && a.revenue > 0)
-    .map((a) => ({ year: a.fiscalYear, rev: a.revenue as number }));
-
-  const gmStd = computeStdDev(gmSeries);
-  const gmAvg = gmSeries.length > 0 ? gmSeries.reduce((a, b) => a + b, 0) / gmSeries.length : null;
-  let gmConsistencyScore: number | null = null;
-  if (gmStd !== null && gmAvg !== null && profile !== 'FINANCIAL_BANK') {
-    const stability = clamp(100 - gmStd * 8, 10, 100);
-    const levelBonus = gmAvg >= 55 ? 10 : gmAvg >= 35 ? 4 : -10;
-    gmConsistencyScore = round1(clamp(stability + levelBonus, 0, 100));
-  }
-
-  const roicAvg = roicSeries.length > 0 ? roicSeries.reduce((a, b) => a + b, 0) / roicSeries.length : raw.roicPct;
-  const roicStd = computeStdDev(roicSeries);
-  let roicConsistencyScore: number | null = null;
-  if (roicAvg !== null) {
-    const base = clamp(((roicAvg - 2) / 22) * 80, 0, 85);
-    const volPenalty = roicStd !== null ? clamp(roicStd * 1.5, 0, 25) : 5;
-    roicConsistencyScore = round1(clamp(base + 15 - volPenalty, 0, 100));
-  }
-
-  let positiveRevYears: number | null = null;
-  let revenueStabilityScore: number | null = null;
-  if (revSeries.length >= 2) {
-    let pos = 0;
-    const transitions = revSeries.length - 1;
-    for (let i = 1; i < revSeries.length; i++) {
-      if (revSeries[i].rev > revSeries[i - 1].rev) pos++;
-    }
-    positiveRevYears = pos;
-    revenueStabilityScore = round1((pos / transitions) * 100);
-  }
-
-  let marketShareTrend = 'Insufficient multi-year revenue history to infer market share trajectory.';
-  if (raw.revenueCagr5yPct !== null) {
-    const spanLabel = `${raw.revenueCagrYears ?? 3}Y`;
-    if (raw.revenueCagr5yPct >= 14) {
-      marketShareTrend = `Expanding share proxy: ${spanLabel} revenue CAGR of +${raw.revenueCagr5yPct.toFixed(1)}% materially outpaces typical GDP/sector baselines.`;
-    } else if (raw.revenueCagr5yPct >= 4) {
-      marketShareTrend = `Steady to modest share defense: ${spanLabel} revenue CAGR of +${raw.revenueCagr5yPct.toFixed(1)}% reflects durable demand.`;
-    } else if (raw.revenueCagr5yPct >= 0) {
-      marketShareTrend = `Mature / flat positioning: ${spanLabel} revenue CAGR of +${raw.revenueCagr5yPct.toFixed(1)}% suggests limited share expansion.`;
-    } else {
-      marketShareTrend = `Share / demand pressure: ${spanLabel} revenue CAGR of ${raw.revenueCagr5yPct.toFixed(1)}% indicates top-line contraction.`;
-    }
-  } else if (raw.revenueGrowthYoYPct !== null) {
-    marketShareTrend = `Latest YoY revenue growth is ${fmtPct(raw.revenueGrowthYoYPct, 1, true)} (multi-year CAGR unavailable).`;
-  }
-
-  const customerConcentration =
-    'Not disclosed in structured XBRL/Yahoo financial feeds (requires manual 10-K Segment/Customer footnote review for >10% single-customer dependency).';
-
-  const signals: number[] = [];
-  if (gmConsistencyScore !== null) signals.push(gmConsistencyScore);
-  if (roicConsistencyScore !== null) signals.push(roicConsistencyScore);
-  if (revenueStabilityScore !== null) signals.push(revenueStabilityScore);
-
-  const avgMoatSignal = signals.length > 0 ? signals.reduce((a, b) => a + b, 0) / signals.length : null;
-  const moatRating: CompetitiveAdvantageAnalysis['moatRating'] =
-    avgMoatSignal === null
-      ? 'Insufficient Data'
-      : avgMoatSignal >= 75 && (roicAvg === null || roicAvg >= 14)
-      ? 'Wide'
-      : avgMoatSignal >= 52
-      ? 'Narrow'
-      : 'Weak / None';
-
-  const competitivePositioning =
-    moatRating === 'Wide'
-      ? `Strong economic moat evidence: durable margins${gmAvg !== null ? ` (${gmAvg.toFixed(1)}% avg gross margin)` : ''} and high returns on capital${roicAvg !== null ? ` (${roicAvg.toFixed(1)}% avg ROIC)` : ''} with resilient top-line execution.`
-      : moatRating === 'Narrow'
-      ? `Moderate competitive positioning: selective pricing power or scale advantages, though margins or capital returns show cyclical sensitivity.`
-      : moatRating === 'Weak / None'
-      ? `Limited moat protection: compressed margins, low/negative ROIC, or inconsistent multi-year revenue execution.`
-      : `Historical statement coverage is too sparse to classify moat durability reliably.`;
-
-  return {
-    grossMarginConsistencyScore: gmConsistencyScore,
-    grossMarginStdDevPct: gmStd !== null ? round1(gmStd) : null,
-    roicConsistencyScore,
-    roicAvgPct: roicAvg !== null ? round1(roicAvg) : null,
-    revenueStabilityScore,
-    revenueGrowthYearsPositive: positiveRevYears,
-    revenueYearsObserved: revSeries.length,
-    marketShareTrend,
-    customerConcentration,
-    competitivePositioning,
-    moatRating,
-  };
-}
-
-function buildMetric(
-  key: string,
-  label: string,
-  value: number | null,
-  formatted: string,
-  sentiment: MetricSentiment,
-  basis: FundamentalMetricField['basis'],
-  note?: string,
-  unavailableReason?: string
-): FundamentalMetricField {
-  return {
-    key,
-    label,
-    value,
-    formatted,
-    sentiment,
-    basis,
-    note,
-    unavailableReason: sentiment === 'unavailable' ? unavailableReason || 'Not reported by data source' : undefined,
-  };
-}
-
-export function analyzeFundamentals(
-  raw: RawFundamentalData,
-  peers: FundamentalPeerComparison[] = []
+export function evaluateFundamentals(
+  raw: RawFundamentalPayload,
+  competitors: CompetitorComparison[] = []
 ): FundamentalAnalysisResult {
-  const { profile, label: benchmarkLabel } = resolveIndustryProfile(raw.sector, raw.industry);
-  const isBank = profile === 'FINANCIAL_BANK';
-  const isReit = profile === 'REAL_ESTATE_REIT';
+  const bucket = classifyIndustryBucket(raw.sector, raw.industry);
+  const bm = BENCHMARKS[bucket];
+  const periodStr = raw.latestReportingPeriod ? `As of ${raw.latestReportingPeriod}` : 'Latest TTM';
 
-  const growthAnchor = raw.revenueGrowthYoYPct ?? raw.forwardEpsGrowthPct ?? raw.epsGrowthYoYPct ?? 0;
-  const isHighGrowth = growthAnchor >= 16;
-  const b = buildBenchmarks(profile, isHighGrowth);
-  const missingMetrics: string[] = [];
+  // ---------------- SECTION A: PROFITABILITY (Weight 25) ----------------
+  const sRoe = scoreHigherBetter(raw.roePct, bm.roeWeak, bm.roeGood);
+  const sRoa = scoreHigherBetter(raw.roaPct, bm.bankExemptLeverage ? 0.6 : 2.5, bm.bankExemptLeverage ? 1.4 : 10);
+  const sRoic = bm.bankExemptLeverage ? null : scoreHigherBetter(raw.roicPct, bm.roicWeak, bm.roicGood);
+  const sGross = scoreHigherBetter(raw.grossMarginPct, bm.grossWeak, bm.grossGood);
+  const sOpMargin = scoreHigherBetter(raw.operatingMarginPct, bm.opMarginWeak, bm.opMarginGood);
+  const sNetMargin = scoreHigherBetter(raw.netMarginPct, bm.netMarginWeak, bm.netMarginGood);
+  const sEbitdaMargin = bm.bankExemptLeverage ? null : scoreHigherBetter(raw.ebitdaMarginPct, bm.opMarginWeak + 3, bm.opMarginGood + 6);
 
-  // --- A. PROFITABILITY (25 points) ---
-  const roeEval = scoreHigherBetter(raw.roePct, b.roe);
-  const roaEval = scoreHigherBetter(raw.roaPct, b.roa);
-  const roicEval = scoreHigherBetter(raw.roicPct, b.roic);
-  const gmEval = isBank
-    ? { score01: 0, sentiment: 'unavailable' as MetricSentiment }
-    : scoreHigherBetter(raw.grossMarginPct, b.grossMargin);
-  const omEval = scoreHigherBetter(raw.operatingMarginPct, b.operatingMargin);
-  const nmEval = scoreHigherBetter(raw.netMarginPct, b.netMargin);
-  const ebitdaMEval = isBank
-    ? { score01: 0, sentiment: 'unavailable' as MetricSentiment }
-    : scoreHigherBetter(raw.ebitdaMarginPct, b.operatingMargin);
-
-  const profitabilityInputs: WeightedMetricInput[] = [
-    {
-      field: buildMetric('roic', 'ROIC', raw.roicPct, fmtPct(raw.roicPct), roicEval.sentiment, 'derived', 'NOPAT / Invested Capital'),
-      weight: isBank ? 0.1 : 0.24,
-      score01: roicEval.score01,
-      applicable: !isBank,
-    },
-    {
-      field: buildMetric('roe', 'ROE', raw.roePct, fmtPct(raw.roePct), roeEval.sentiment, 'trailing', 'Return on Equity'),
-      weight: isBank ? 0.34 : 0.14,
-      score01: roeEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric('roa', 'ROA', raw.roaPct, fmtPct(raw.roaPct), roaEval.sentiment, 'trailing', 'Return on Assets'),
-      weight: isBank ? 0.28 : 0.10,
-      score01: roaEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric(
-        'grossMargin',
-        'Gross Margin',
-        isBank ? null : raw.grossMarginPct,
-        isBank ? 'N/A (Bank)' : fmtPct(raw.grossMarginPct),
-        gmEval.sentiment,
-        'trailing',
-        isBank ? 'Banks do not report GAAP gross profit' : undefined,
-        isBank ? 'Not applicable to banking/financial institutions' : undefined
-      ),
-      weight: 0.16,
-      score01: gmEval.score01,
-      applicable: !isBank,
-    },
-    {
-      field: buildMetric('operatingMargin', 'Operating Margin', raw.operatingMarginPct, fmtPct(raw.operatingMarginPct), omEval.sentiment, 'trailing'),
-      weight: isBank ? 0.14 : 0.18,
-      score01: omEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric('netMargin', 'Net Profit Margin', raw.netMarginPct, fmtPct(raw.netMarginPct), nmEval.sentiment, 'trailing'),
-      weight: isBank ? 0.24 : 0.12,
-      score01: nmEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric(
-        'ebitdaMargin',
-        'EBITDA Margin',
-        isBank ? null : raw.ebitdaMarginPct,
-        isBank ? 'N/A (Bank)' : fmtPct(raw.ebitdaMarginPct),
-        ebitdaMEval.sentiment,
-        'trailing',
-        undefined,
-        isBank ? 'Not applicable to banking institutions' : undefined
-      ),
-      weight: 0.06,
-      score01: ebitdaMEval.score01,
-      applicable: !isBank,
-    },
-  ];
-  const profitabilityCat = aggregateCategory(profitabilityInputs, 25, 'Profitability', missingMetrics);
-
-  // --- B. GROWTH (25 points) ---
-  const revYoyEval = scoreHigherBetter(raw.revenueGrowthYoYPct, b.revGrowth);
-  const revCagrEval = scoreHigherBetter(raw.revenueCagr5yPct, b.revGrowth);
-  const epsYoyEval = scoreHigherBetter(raw.epsGrowthYoYPct, b.epsGrowth);
-  const eps5yEval = scoreHigherBetter(raw.epsGrowth5yPct, b.epsGrowth);
-  const fwdEpsEval = scoreHigherBetter(raw.forwardEpsGrowthPct, b.fwdEpsGrowth);
-  const fcfGrEval = isBank
-    ? { score01: 0, sentiment: 'unavailable' as MetricSentiment }
-    : scoreHigherBetter(raw.fcfGrowthYoYPct, b.fcfGrowth);
-
-  const avgSurprise =
-    raw.earningsSurprises.length > 0
-      ? raw.earningsSurprises.reduce((acc, s) => acc + (s.surprisePct ?? 0), 0) / raw.earningsSurprises.length
-      : null;
-  const surpriseEval = scoreHigherBetter(avgSurprise, { poor: -5, avg: 1, good: 5, excellent: 12 });
-
-  const cagrLabel = raw.revenueCagrYears && raw.revenueCagrYears < 5
-    ? `Revenue CAGR (${raw.revenueCagrYears}Y avail.)`
-    : 'Revenue CAGR (5Y)';
-  const eps5Label = raw.epsGrowthYears && raw.epsGrowthYears < 5
-    ? `EPS CAGR (${raw.epsGrowthYears}Y avail.)`
-    : 'EPS Growth (5Y CAGR)';
-
-  const growthInputs: WeightedMetricInput[] = [
-    {
-      field: buildMetric('revGrowthYoY', 'Revenue Growth YoY', raw.revenueGrowthYoYPct, fmtPct(raw.revenueGrowthYoYPct, 1, true), revYoyEval.sentiment, 'trailing'),
-      weight: 0.22,
-      score01: revYoyEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric('revCagr5y', cagrLabel, raw.revenueCagr5yPct, fmtPct(raw.revenueCagr5yPct, 1, true), revCagrEval.sentiment, 'historical', raw.revenueCagrYears ? `Computed over ${raw.revenueCagrYears} annual periods` : undefined),
-      weight: 0.18,
-      score01: revCagrEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric('epsGrowthYoY', 'EPS Growth YoY', raw.epsGrowthYoYPct, fmtPct(raw.epsGrowthYoYPct, 1, true), epsYoyEval.sentiment, 'trailing'),
-      weight: 0.18,
-      score01: epsYoyEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric('epsGrowth5y', eps5Label, raw.epsGrowth5yPct, fmtPct(raw.epsGrowth5yPct, 1, true), eps5yEval.sentiment, 'historical'),
-      weight: 0.14,
-      score01: eps5yEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric('forwardEpsGrowth', 'Forward EPS Growth (Est.)', raw.forwardEpsGrowthPct, fmtPct(raw.forwardEpsGrowthPct, 1, true), fwdEpsEval.sentiment, 'forward', 'Consensus +1Y analyst estimate'),
-      weight: 0.14,
-      score01: fwdEpsEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric(
-        'fcfGrowthYoY',
-        'Free Cash Flow Growth YoY',
-        isBank ? null : raw.fcfGrowthYoYPct,
-        isBank ? 'N/A (Bank)' : fmtPct(raw.fcfGrowthYoYPct, 1, true),
-        fcfGrEval.sentiment,
-        'trailing',
-        undefined,
-        isBank ? 'FCF not standard for banking institutions' : undefined
-      ),
-      weight: 0.08,
-      score01: fcfGrEval.score01,
-      applicable: !isBank,
-    },
-    {
-      field: buildMetric('earningsSurprises', 'Avg Earnings Surprise (4Q)', avgSurprise, fmtPct(avgSurprise, 1, true), surpriseEval.sentiment, 'historical', raw.earningsSurprises.length > 0 ? `Across ${raw.earningsSurprises.length} recent quarters` : undefined),
-      weight: 0.06,
-      score01: surpriseEval.score01,
-      applicable: true,
-    },
-  ];
-  const growthCat = aggregateCategory(growthInputs, 25, 'Growth', missingMetrics);
-
-  // --- C. FINANCIAL HEALTH (20 points) ---
-  const deEval = scoreLowerBetterNonNegative(raw.debtToEquityRatio, b.debtToEquity);
-  const dEbitdaEval = isBank
-    ? { score01: 0, sentiment: 'unavailable' as MetricSentiment }
-    : scoreLowerBetterNonNegative(raw.debtToEbitda, b.debtToEbitda);
-  const crEval = isBank
-    ? { score01: 0, sentiment: 'unavailable' as MetricSentiment }
-    : scoreHigherBetter(raw.currentRatio, b.currentRatio);
-  const qrEval = isBank
-    ? { score01: 0, sentiment: 'unavailable' as MetricSentiment }
-    : scoreHigherBetter(raw.quickRatio, { poor: b.currentRatio.poor * 0.75, avg: b.currentRatio.avg * 0.75, good: b.currentRatio.good * 0.75, excellent: b.currentRatio.excellent * 0.75 });
-  const icEval = scoreHigherBetter(raw.interestCoverage, b.interestCoverage);
-  const ctdEval =
-    raw.totalDebt === 0 && raw.totalCash !== null && raw.totalCash > 0
-      ? { score01: 1.0, sentiment: 'strong' as MetricSentiment }
-      : scoreHigherBetter(raw.cashToDebtRatio, { poor: 0.12, avg: 0.35, good: 0.75, excellent: 1.5 });
-
-  const fcfPositiveEval: { score01: number; sentiment: MetricSentiment } = isBank
-    ? { score01: 0, sentiment: 'unavailable' }
-    : raw.freeCashFlow === null
-    ? { score01: 0, sentiment: 'unavailable' }
-    : raw.freeCashFlow > 0
-    ? raw.totalRevenue && raw.totalRevenue > 0
-      ? scoreHigherBetter((raw.freeCashFlow / raw.totalRevenue) * 100, { poor: 1, avg: 7, good: 14, excellent: 24 })
-      : { score01: 0.78, sentiment: 'strong' }
-    : { score01: 0.08, sentiment: 'weak' };
-
-  const eqAssetsEval = scoreHigherBetter(raw.equityToAssetsPct, { poor: 5.5, avg: 8.5, good: 11, excellent: 14 });
-
-  const healthInputs: WeightedMetricInput[] = [
-    {
-      field: buildMetric('debtToEquity', 'Debt-to-Equity', raw.debtToEquityRatio, fmtMultiple(raw.debtToEquityRatio), deEval.sentiment, 'point-in-time'),
-      weight: isBank ? 0.20 : 0.16,
-      score01: deEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric(
-        'debtToEbitda',
-        'Debt / EBITDA',
-        isBank ? null : raw.debtToEbitda,
-        isBank ? 'N/A (Bank)' : raw.ebitda !== null && raw.ebitda <= 0 ? 'Negative EBITDA' : fmtMultiple(raw.debtToEbitda),
-        isBank
-          ? 'unavailable'
-          : raw.ebitda !== null && raw.ebitda <= 0 && raw.totalDebt && raw.totalDebt > 0
-          ? 'weak'
-          : dEbitdaEval.sentiment,
-        'trailing',
-        undefined,
-        isBank ? 'Not applicable to banks' : raw.ebitda !== null && raw.ebitda <= 0 ? 'Negative EBITDA' : undefined
-      ),
-      weight: 0.20,
-      score01: !isBank && raw.ebitda !== null && raw.ebitda <= 0 && raw.totalDebt && raw.totalDebt > 0 ? 0.05 : dEbitdaEval.score01,
-      applicable: !isBank,
-    },
-    {
-      field: buildMetric(
-        'currentRatio',
-        'Current Ratio',
-        isBank ? null : raw.currentRatio,
-        isBank ? 'N/A (Bank)' : fmtMultiple(raw.currentRatio),
-        crEval.sentiment,
-        'point-in-time',
-        undefined,
-        isBank ? 'Deposits distort traditional current ratio' : undefined
-      ),
-      weight: 0.14,
-      score01: crEval.score01,
-      applicable: !isBank,
-    },
-    {
-      field: buildMetric(
-        'quickRatio',
-        'Quick Ratio',
-        isBank ? null : raw.quickRatio,
-        isBank ? 'N/A (Bank)' : fmtMultiple(raw.quickRatio),
-        qrEval.sentiment,
-        'point-in-time',
-        undefined,
-        isBank ? 'Not applicable to banks' : undefined
-      ),
-      weight: 0.10,
-      score01: qrEval.score01,
-      applicable: !isBank,
-    },
-    {
-      field: buildMetric('interestCoverage', 'Interest Coverage (EBIT/Int)', raw.interestCoverage, fmtMultiple(raw.interestCoverage), icEval.sentiment, 'trailing'),
-      weight: 0.14,
-      score01: icEval.score01,
-      applicable: !isBank,
-    },
-    {
-      field: buildMetric(
-        'freeCashFlow',
-        'Free Cash Flow',
-        isBank ? null : raw.freeCashFlow,
-        isBank ? 'N/A (Bank)' : formatCompactCurrency(raw.freeCashFlow, raw.currency),
-        fcfPositiveEval.sentiment,
-        'trailing',
-        undefined,
-        isBank ? 'FCF not applicable to banks' : undefined
-      ),
-      weight: 0.16,
-      score01: fcfPositiveEval.score01,
-      applicable: !isBank,
-    },
-    {
-      field: buildMetric(
-        'cashToDebt',
-        'Cash-to-Debt',
-        raw.cashToDebtRatio,
-        raw.totalDebt === 0 && raw.totalCash && raw.totalCash > 0 ? 'Debt-Free' : fmtMultiple(raw.cashToDebtRatio),
-        ctdEval.sentiment,
-        'point-in-time'
-      ),
-      weight: isBank ? 0.30 : 0.10,
-      score01: ctdEval.score01,
-      applicable: true,
-    },
+  const sectionProfitability: FundamentalMetricItem[] = [
+    makeMetric('roePct', 'Return on Equity (ROE)', raw.roePct, 'pct', 'TTM', periodStr, sRoe, `Target >= ${bm.roeGood}%`),
+    makeMetric('roaPct', 'Return on Assets (ROA)', raw.roaPct, 'pct', 'TTM', periodStr, sRoa, bm.bankExemptLeverage ? 'Banks target >= 1.1%' : 'Target >= 8%'),
+    makeMetric(
+      'roicPct',
+      'Return on Invested Capital (ROIC)',
+      raw.roicPct,
+      'pct',
+      'TTM',
+      periodStr,
+      sRoic,
+      bm.bankExemptLeverage ? 'Not primary bank metric' : `Target >= ${bm.roicGood}%`,
+      bm.bankExemptLeverage ? 'Bank model' : undefined
+    ),
+    makeMetric('grossMarginPct', 'Gross Margin', raw.grossMarginPct, 'pct', 'TTM', periodStr, sGross, `Sector target >= ${bm.grossGood}%`),
+    makeMetric('operatingMarginPct', 'Operating Margin', raw.operatingMarginPct, 'pct', 'TTM', periodStr, sOpMargin, `Sector target >= ${bm.opMarginGood}%`),
+    makeMetric('netMarginPct', 'Net Profit Margin', raw.netMarginPct, 'pct', 'TTM', periodStr, sNetMargin, `Sector target >= ${bm.netMarginGood}%`),
+    makeMetric(
+      'ebitdaMarginPct',
+      'EBITDA Margin',
+      raw.ebitdaMarginPct,
+      'pct',
+      'TTM',
+      periodStr,
+      sEbitdaMargin,
+      bm.bankExemptLeverage ? 'N/M for depository banks' : `Target >= ${bm.opMarginGood + 6}%`,
+      bm.bankExemptLeverage ? 'Bank model' : undefined
+    ),
   ];
 
-  if (isBank) {
-    healthInputs.push({
-      field: buildMetric('equityToAssets', 'Equity / Assets (Capital Buffer)', raw.equityToAssetsPct, fmtPct(raw.equityToAssetsPct), eqAssetsEval.sentiment, 'point-in-time', 'Bank balance-sheet capitalization proxy'),
-      weight: 0.50,
-      score01: eqAssetsEval.score01,
-      applicable: true,
-    });
-  }
-  if (isReit && raw.ffo !== null) {
-    const ffoPositive = raw.ffo > 0;
-    healthInputs.push({
-      field: buildMetric('ffo', 'Funds From Operations (FFO)', raw.ffo, formatCompactCurrency(raw.ffo, raw.currency), ffoPositive ? 'strong' : 'weak', 'trailing', raw.affoProxy !== null ? `AFFO proxy: ${formatCompactCurrency(raw.affoProxy, raw.currency)}` : undefined),
-      weight: 0.15,
-      score01: ffoPositive ? 0.82 : 0.12,
-      applicable: true,
-    });
+  const profPillar = weightedPillarAverage([
+    { score: sRoe, weight: 1.4 },
+    { score: sRoa, weight: 1.0 },
+    { score: sRoic, weight: 1.8 },
+    { score: sGross, weight: 1.2 },
+    { score: sOpMargin, weight: 1.6 },
+    { score: sNetMargin, weight: 1.2 },
+    { score: sEbitdaMargin, weight: 0.9 },
+  ]);
+
+  // ---------------- SECTION B: GROWTH (Weight 25) ----------------
+  const sRevYoy = scoreHigherBetter(raw.revenueGrowthYoYPct, bm.revGrowthWeak, bm.revGrowthGood);
+  const sRev5y = scoreHigherBetter(raw.revenueCagr5YPct, Math.max(0, bm.revGrowthWeak + 1), bm.revGrowthGood - 2);
+  const sEpsYoy = scoreHigherBetter(raw.epsGrowthYoYPct, bm.epsGrowthWeak, bm.epsGrowthGood);
+  const sEps5y = scoreHigherBetter(raw.epsCagr5YPct, Math.max(0, bm.epsGrowthWeak + 1), bm.epsGrowthGood - 2);
+  const sFwdEps = scoreHigherBetter(raw.forwardEpsGrowthPct, bm.epsGrowthWeak + 2, bm.epsGrowthGood);
+  const sFcfGrowth = scoreHigherBetter(raw.fcfGrowthYoYPct, 0, Math.max(12, bm.epsGrowthGood - 2));
+  const sSurprise = scoreHigherBetter(raw.earningsSurpriseAvgPct, -2, 8);
+
+  const surpriseNote =
+    raw.earningsBeatCount !== null && raw.earningsTotalQuarters !== null
+      ? `Beat ${raw.earningsBeatCount}/${raw.earningsTotalQuarters} qtrs`
+      : '4-quarter consensus surprise';
+
+  const sectionGrowth: FundamentalMetricItem[] = [
+    makeMetric('revenueGrowthYoYPct', 'Revenue Growth (YoY)', raw.revenueGrowthYoYPct, 'pct', 'TTM', periodStr, sRevYoy, `Strong >= ${bm.revGrowthGood}%`),
+    makeMetric('revenueCagr5YPct', 'Revenue 5Y CAGR', raw.revenueCagr5YPct, 'pct', 'MULTI_YEAR', 'Multi-Year Annual', sRev5y, 'Consistent top-line compounding'),
+    makeMetric('epsGrowthYoYPct', 'EPS / Earnings Growth (YoY)', raw.epsGrowthYoYPct, 'pct', 'TTM', periodStr, sEpsYoy, `Strong >= ${bm.epsGrowthGood}%`),
+    makeMetric('epsCagr5YPct', 'EPS 5Y CAGR', raw.epsCagr5YPct, 'pct', 'MULTI_YEAR', 'Multi-Year Annual', sEps5y, 'Long-term earnings power'),
+    makeMetric('forwardEpsGrowthPct', 'Forward EPS Growth Est.', raw.forwardEpsGrowthPct, 'pct', 'FORWARD', 'Next 12M Consensus', sFwdEps, 'Forward analyst expectation'),
+    makeMetric('fcfGrowthYoYPct', 'Free Cash Flow Growth (YoY)', raw.fcfGrowthYoYPct, 'pct', 'FY', periodStr, sFcfGrowth, 'Cash conversion growth'),
+    makeMetric('earningsSurpriseAvgPct', 'Avg Earnings Surprise', raw.earningsSurpriseAvgPct, 'pct', 'TTM', 'Recent 4 Quarters', sSurprise, surpriseNote),
+  ];
+
+  const growthPillar = weightedPillarAverage([
+    { score: sRevYoy, weight: 1.7 },
+    { score: sRev5y, weight: 1.3 },
+    { score: sEpsYoy, weight: 1.6 },
+    { score: sEps5y, weight: 1.1 },
+    { score: sFwdEps, weight: 1.5 },
+    { score: sFcfGrowth, weight: 1.1 },
+    { score: sSurprise, weight: 0.9 },
+  ]);
+
+  // ---------------- SECTION C: FINANCIAL HEALTH (Weight 20) ----------------
+  const deCheap = bucket === 'REIT' || bucket === 'UTILITIES' ? bm.maxSafeDebtToEquity * 0.4 : 0.35;
+  const deExpensive = bm.maxSafeDebtToEquity * 1.15;
+  const sDe = bm.bankExemptLeverage
+    ? null
+    : scoreLowerBetter(raw.debtToEquity, deCheap, deExpensive, true);
+
+  const debtEbitdaCheap =
+    bucket === 'REIT' || bucket === 'UTILITIES' ? bm.maxSafeDebtToEbitda * 0.45 : 0.85;
+  const debtEbitdaExpensive = bm.maxSafeDebtToEbitda * 1.15;
+  const sDebtEbitda = bm.bankExemptLeverage
+    ? null
+    : scoreLowerBetter(raw.debtToEbitda, debtEbitdaCheap, debtEbitdaExpensive, true);
+  const sCurrent = bm.bankExemptLeverage
+    ? null
+    : scoreHigherBetter(raw.currentRatio, 0.85, 1.75);
+  const sQuick = bm.bankExemptLeverage
+    ? null
+    : scoreHigherBetter(raw.quickRatio, 0.65, 1.35);
+  const sIntCov = bm.bankExemptLeverage
+    ? null
+    : scoreHigherBetter(raw.interestCoverage, 2.5, 10.0);
+
+  let sFcfAbs: number | null = null;
+  if (raw.fcfMarginPct !== null) {
+    sFcfAbs = scoreHigherBetter(raw.fcfMarginPct, 1, bucket === 'TECH_SOFTWARE' ? 18 : 11);
+  } else if (raw.freeCashFlowTTM !== null) {
+    sFcfAbs = raw.freeCashFlowTTM > 0 ? 78 : 15;
   }
 
-  const healthCat = aggregateCategory(healthInputs, 20, 'Financial Health', missingMetrics);
+  let sNetCash: number | null = null;
+  if (raw.netCash !== null) {
+    if (raw.netCash >= 0) {
+      sNetCash = 90;
+    } else if (raw.freeCashFlowTTM !== null && raw.freeCashFlowTTM > 0) {
+      const yearsToPayoff = Math.abs(raw.netCash) / raw.freeCashFlowTTM;
+      sNetCash = scoreLowerBetter(yearsToPayoff, 1.5, bm.maxSafeDebtToEbitda * 1.35, true);
+    } else if (raw.totalCash !== null && raw.totalDebt !== null && raw.totalDebt > 0) {
+      sNetCash = scoreHigherBetter(raw.totalCash / raw.totalDebt, 0.15, 0.75);
+    } else {
+      sNetCash = 25;
+    }
+  }
 
-  // --- D. VALUATION (20 points) ---
-  // Handle REIT FFO multiples + negative earnings cleanly
-  const effectivePeVal = isReit && raw.priceToFfo !== null ? raw.priceToFfo : raw.trailingPE;
-  const effectivePeLabel = isReit && raw.priceToFfo !== null ? 'Price / FFO (REIT)' : 'P/E Ratio (Trailing)';
-  const peEval = raw.negativeTrailingEarnings && !(isReit && raw.priceToFfo !== null)
-    ? { score01: 0.12, sentiment: 'weak' as MetricSentiment }
-    : scoreLowerBetter(effectivePeVal, b.pe);
-
-  const fwdPeEval = raw.negativeForwardEarnings
-    ? { score01: 0.14, sentiment: 'weak' as MetricSentiment }
-    : scoreLowerBetter(raw.forwardPE, b.forwardPe);
-
-  const pegEval = scoreLowerBetter(raw.pegRatio, b.peg);
-  const psEval = scoreLowerBetter(raw.priceToSales, b.ps);
-  const pbEval = scoreLowerBetter(raw.priceToBook, b.pb);
-  const evEbitdaEval = isBank
-    ? { score01: 0, sentiment: 'unavailable' as MetricSentiment }
-    : isReit && raw.evToFfo !== null
-    ? scoreLowerBetter(raw.evToFfo, b.evEbitda)
-    : scoreLowerBetter(raw.evToEbitda, b.evEbitda);
-  const evFcfEval = isBank
-    ? { score01: 0, sentiment: 'unavailable' as MetricSentiment }
-    : scoreLowerBetter(raw.evToFcf, b.evFcf);
-
-  const valuationInputs: WeightedMetricInput[] = [
-    {
-      field: buildMetric(
-        'peRatio',
-        effectivePeLabel,
-        effectivePeVal,
-        raw.negativeTrailingEarnings && !(isReit && raw.priceToFfo !== null)
-          ? 'N/A (Neg. EPS)'
-          : fmtMultiple(effectivePeVal),
-        raw.negativeTrailingEarnings && !(isReit && raw.priceToFfo !== null) ? 'weak' : peEval.sentiment,
-        'trailing',
-        raw.negativeTrailingEarnings ? 'Trailing EPS <= 0; earnings multiple invalid' : undefined
-      ),
-      weight: isBank ? 0.30 : 0.20,
-      score01: peEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric(
-        'forwardPE',
-        'Forward P/E (Est.)',
-        raw.forwardPE,
-        raw.negativeForwardEarnings ? 'N/A (Neg. Est. EPS)' : fmtMultiple(raw.forwardPE),
-        raw.negativeForwardEarnings ? 'weak' : fwdPeEval.sentiment,
-        'forward',
-        raw.negativeForwardEarnings ? 'Forward EPS estimate <= 0' : undefined
-      ),
-      weight: isBank ? 0.25 : 0.20,
-      score01: fwdPeEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric(
-        'pegRatio',
-        'PEG Ratio',
-        raw.pegRatio,
-        raw.negativeForwardEarnings || raw.negativeTrailingEarnings ? 'N/A (Neg. EPS)' : fmtMultiple(raw.pegRatio),
-        pegEval.sentiment,
-        'forward',
-        raw.pegRatio === null ? 'Requires positive earnings & positive growth' : undefined
-      ),
-      weight: 0.14,
-      score01: pegEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric('priceToSales', 'Price-to-Sales (P/S)', raw.priceToSales, fmtMultiple(raw.priceToSales), psEval.sentiment, 'trailing'),
-      weight: isBank ? 0.10 : 0.10,
-      score01: psEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric('priceToBook', 'Price-to-Book (P/B)', raw.priceToBook, fmtMultiple(raw.priceToBook), pbEval.sentiment, 'point-in-time'),
-      weight: isBank ? 0.35 : 0.08,
-      score01: pbEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric(
-        'evToEbitda',
-        isReit && raw.evToFfo !== null ? 'EV / FFO (REIT)' : 'EV / EBITDA',
-        isBank ? null : isReit && raw.evToFfo !== null ? raw.evToFfo : raw.evToEbitda,
-        isBank
-          ? 'N/A (Bank)'
-          : raw.ebitda !== null && raw.ebitda <= 0
-          ? 'N/A (Neg. EBITDA)'
-          : fmtMultiple(isReit && raw.evToFfo !== null ? raw.evToFfo : raw.evToEbitda),
-        isBank
-          ? 'unavailable'
-          : raw.ebitda !== null && raw.ebitda <= 0
-          ? 'weak'
-          : evEbitdaEval.sentiment,
-        'trailing',
-        undefined,
-        isBank ? 'EV/EBITDA not applicable to banks' : undefined
-      ),
-      weight: 0.14,
-      score01: !isBank && raw.ebitda !== null && raw.ebitda <= 0 ? 0.10 : evEbitdaEval.score01,
-      applicable: !isBank,
-    },
-    {
-      field: buildMetric(
-        'evToFcf',
-        'EV / Free Cash Flow',
-        isBank ? null : raw.evToFcf,
-        isBank ? 'N/A (Bank)' : raw.freeCashFlow !== null && raw.freeCashFlow <= 0 ? 'N/A (Neg. FCF)' : fmtMultiple(raw.evToFcf),
-        isBank
-          ? 'unavailable'
-          : raw.freeCashFlow !== null && raw.freeCashFlow <= 0
-          ? 'weak'
-          : evFcfEval.sentiment,
-        'trailing',
-        undefined,
-        isBank ? 'FCF multiple not applicable to banks' : undefined
-      ),
-      weight: 0.14,
-      score01: !isBank && raw.freeCashFlow !== null && raw.freeCashFlow <= 0 ? 0.10 : evFcfEval.score01,
-      applicable: !isBank,
-    },
+  const sectionHealth: FundamentalMetricItem[] = [
+    makeMetric(
+      'debtToEquity',
+      'Debt-to-Equity',
+      raw.debtToEquity,
+      'ratio',
+      'MRQ',
+      periodStr,
+      sDe,
+      bm.bankExemptLeverage ? 'N/M for banks (deposits as liabilities)' : `Healthy <= ${bm.maxSafeDebtToEquity}x`,
+      bm.bankExemptLeverage ? 'Bank balance sheet' : undefined
+    ),
+    makeMetric(
+      'debtToEbitda',
+      'Debt-to-EBITDA',
+      raw.debtToEbitda,
+      'ratio',
+      'TTM',
+      periodStr,
+      sDebtEbitda,
+      bm.bankExemptLeverage ? 'N/M for banks' : `Safe <= ${bm.maxSafeDebtToEbitda}x`,
+      bm.bankExemptLeverage ? 'Bank balance sheet' : raw.ebitdaTTM !== null && raw.ebitdaTTM <= 0 ? 'Negative EBITDA' : undefined
+    ),
+    makeMetric(
+      'currentRatio',
+      'Current Ratio',
+      raw.currentRatio,
+      'ratio',
+      'MRQ',
+      periodStr,
+      sCurrent,
+      bm.bankExemptLeverage ? 'N/M for banks' : 'Liquidity healthy >= 1.5x',
+      bm.bankExemptLeverage ? 'Bank model' : undefined
+    ),
+    makeMetric(
+      'quickRatio',
+      'Quick Ratio',
+      raw.quickRatio,
+      'ratio',
+      'MRQ',
+      periodStr,
+      sQuick,
+      bm.bankExemptLeverage ? 'N/M for banks' : 'Immediate liquidity >= 1.0x',
+      bm.bankExemptLeverage ? 'Bank model' : undefined
+    ),
+    makeMetric(
+      'interestCoverage',
+      'Interest Coverage (EBIT/Int)',
+      raw.interestCoverage,
+      'ratio',
+      'TTM',
+      periodStr,
+      sIntCov,
+      bm.bankExemptLeverage ? 'Interest income business' : 'Safe >= 5.0x',
+      bm.bankExemptLeverage ? 'Bank model' : undefined
+    ),
+    makeMetric(
+      'freeCashFlowTTM',
+      'Free Cash Flow (TTM)',
+      raw.freeCashFlowTTM,
+      'compact_currency',
+      'TTM',
+      periodStr,
+      sFcfAbs,
+      raw.fcfMarginPct !== null ? `FCF Margin: ${raw.fcfMarginPct.toFixed(1)}%` : 'Positive FCF preferred'
+    ),
+    makeMetric(
+      'netCash',
+      'Net Cash (Cash - Total Debt)',
+      raw.netCash,
+      'compact_currency',
+      'MRQ',
+      periodStr,
+      sNetCash,
+      `Cash ${formatCompactCurrency(raw.totalCash)} vs Debt ${formatCompactCurrency(raw.totalDebt)}`
+    ),
   ];
-  const valuationCat = aggregateCategory(valuationInputs, 20, 'Valuation', missingMetrics);
 
-  // --- E. MANAGEMENT & OWNERSHIP (10 points) ---
-  // Insider ownership: sweet spot >= 1-2% (mega caps have lower % naturally)
-  const insOwnEval = scoreHigherBetter(raw.insiderOwnershipPct, { poor: 0.1, avg: 0.8, good: 3.5, excellent: 12 });
-  // Insider net 6m activity: positive net share purchases = bullish alignment
-  const insNetEval =
-    raw.insiderNetActivityPct !== null
-      ? scoreHigherBetter(raw.insiderNetActivityPct, { poor: -3, avg: -0.2, good: 0.5, excellent: 3 })
-      : raw.insiderBuyCount6m !== null && raw.insiderSellCount6m !== null
-      ? {
-          score01:
-            raw.insiderBuyCount6m > raw.insiderSellCount6m
-              ? 0.85
-              : raw.insiderBuyCount6m === raw.insiderSellCount6m
-              ? 0.55
-              : 0.35,
-          sentiment: (raw.insiderBuyCount6m > raw.insiderSellCount6m
-            ? 'strong'
-            : raw.insiderBuyCount6m === raw.insiderSellCount6m
-            ? 'average'
-            : 'weak') as MetricSentiment,
-        }
-      : { score01: 0, sentiment: 'unavailable' as MetricSentiment };
+  const healthPillar = weightedPillarAverage([
+    { score: sDe, weight: 1.3 },
+    { score: sDebtEbitda, weight: 1.7 },
+    { score: sCurrent, weight: 1.0 },
+    { score: sQuick, weight: 0.8 },
+    { score: sIntCov, weight: 1.3 },
+    { score: sFcfAbs, weight: 1.8 },
+    { score: sNetCash, weight: 1.4 },
+  ]);
 
-  // Institutional ownership: healthy 45%-85%
-  const instOwnEval =
+  // ---------------- SECTION D: VALUATION (Weight 20) ----------------
+  // Handle negative earnings cleanly: never treat <= 0 as cheap!
+  const negTrailingEps = raw.trailingEps !== null && raw.trailingEps <= 0;
+  const negFwdEps = raw.forwardEps !== null && raw.forwardEps <= 0;
+
+  // Growth-adjusted P/E tolerance for fast compounders
+  const growthBonus =
+    raw.revenueGrowthYoYPct !== null && raw.revenueGrowthYoYPct >= 18
+      ? 1.25
+      : raw.revenueGrowthYoYPct !== null && raw.revenueGrowthYoYPct >= 10
+      ? 1.1
+      : 1.0;
+
+  const sPe = negTrailingEps
+    ? 14
+    : scoreLowerBetter(raw.peRatio, bm.peCheap * growthBonus, bm.peExpensive * growthBonus);
+  const sFwdPe = negFwdEps
+    ? 16
+    : scoreLowerBetter(raw.forwardPe, bm.peCheap * 0.9 * growthBonus, bm.peExpensive * 0.9 * growthBonus);
+  const sPeg = negTrailingEps || negFwdEps
+    ? 15
+    : scoreLowerBetter(raw.pegRatio, 0.95, 2.4);
+  const sPs = scoreLowerBetter(raw.priceToSales, bm.psCheap, bm.psExpensive);
+  const sPb = scoreLowerBetter(raw.priceToBook, bm.pbCheap, bm.pbExpensive);
+  const sEvEbitda =
+    bm.bankExemptLeverage
+      ? null
+      : raw.ebitdaTTM !== null && raw.ebitdaTTM <= 0
+      ? 15
+      : scoreLowerBetter(raw.evToEbitda, bm.evEbitdaCheap * growthBonus, bm.evEbitdaExpensive * growthBonus);
+  const sEvFcf =
+    raw.freeCashFlowTTM !== null && raw.freeCashFlowTTM <= 0
+      ? 16
+      : scoreLowerBetter(raw.evToFcf, 14, 34);
+
+  const sectionValuation: FundamentalMetricItem[] = [
+    makeMetric(
+      'peRatio',
+      'P/E Ratio (Trailing)',
+      raw.peRatio,
+      'multiple',
+      'TTM',
+      periodStr,
+      sPe,
+      negTrailingEps ? 'Negative trailing earnings' : `Fair <= ${(bm.peCheap * 1.3 * growthBonus).toFixed(0)}x`,
+      negTrailingEps ? 'Negative EPS' : undefined
+    ),
+    makeMetric(
+      'forwardPe',
+      'Forward P/E',
+      raw.forwardPe,
+      'multiple',
+      'FORWARD',
+      'Next 12M Est.',
+      sFwdPe,
+      negFwdEps ? 'Negative forward EPS est.' : `Fair <= ${(bm.peCheap * 1.15 * growthBonus).toFixed(0)}x`,
+      negFwdEps ? 'Negative Fwd EPS' : undefined
+    ),
+    makeMetric(
+      'pegRatio',
+      'PEG Ratio',
+      raw.pegRatio,
+      'ratio',
+      'FORWARD',
+      'Growth-Adjusted',
+      sPeg,
+      'Attractive <= 1.2x · Fair <= 1.8x',
+      negTrailingEps || negFwdEps ? 'Negative earnings' : undefined
+    ),
+    makeMetric('priceToSales', 'Price-to-Sales (P/S)', raw.priceToSales, 'multiple', 'TTM', periodStr, sPs, `Fair <= ${((bm.psCheap + bm.psExpensive) / 2).toFixed(1)}x`),
+    makeMetric('priceToBook', 'Price-to-Book (P/B)', raw.priceToBook, 'multiple', 'MRQ', periodStr, sPb, `Fair <= ${((bm.pbCheap + bm.pbExpensive) / 2).toFixed(1)}x`),
+    makeMetric(
+      'evToEbitda',
+      'EV / EBITDA',
+      raw.evToEbitda,
+      'multiple',
+      'TTM',
+      periodStr,
+      sEvEbitda,
+      bm.bankExemptLeverage ? 'N/M for banks' : `Fair <= ${bm.evEbitdaCheap * 1.3}x`,
+      bm.bankExemptLeverage ? 'Bank model' : raw.ebitdaTTM !== null && raw.ebitdaTTM <= 0 ? 'Negative EBITDA' : undefined
+    ),
+    makeMetric(
+      'evToFcf',
+      'EV / Free Cash Flow',
+      raw.evToFcf,
+      'multiple',
+      'TTM',
+      periodStr,
+      sEvFcf,
+      raw.freeCashFlowTTM !== null && raw.freeCashFlowTTM <= 0 ? 'Negative free cash flow' : 'Attractive <= 20x',
+      raw.freeCashFlowTTM !== null && raw.freeCashFlowTTM <= 0 ? 'Negative FCF' : undefined
+    ),
+  ];
+
+  const pbWeight =
+    bm.bankExemptLeverage
+      ? 1.8
+      : raw.roePct !== null && raw.roePct >= 30 && (raw.shareDilutionYoYPct ?? 0) <= 0
+      ? 0.2
+      : 0.75;
+
+  const valPillar = weightedPillarAverage([
+    { score: sPe, weight: 1.5 },
+    { score: sFwdPe, weight: 1.8 },
+    { score: sPeg, weight: 1.5 },
+    { score: sPs, weight: 0.9 },
+    { score: sPb, weight: pbWeight },
+    { score: sEvEbitda, weight: 1.3 },
+    { score: sEvFcf, weight: 1.4 },
+  ]);
+
+  // ---------------- SECTION E: MANAGEMENT & OWNERSHIP (Weight 10) ----------------
+  const sInsiderOwn =
+    raw.insiderOwnershipPct === null
+      ? null
+      : raw.insiderOwnershipPct >= 2 && raw.insiderOwnershipPct <= 45
+      ? 80
+      : raw.insiderOwnershipPct >= 0.4
+      ? 62
+      : 45;
+
+  let sInsiderActivity: number | null = null;
+  if (raw.netInsiderShares6M !== null) {
+    if (raw.netInsiderShares6M > 0) sInsiderActivity = 88;
+    else if ((raw.insiderBuyTxCount6M ?? 0) >= (raw.insiderSellTxCount6M ?? 0)) sInsiderActivity = 64;
+    else if ((raw.insiderSellTxCount6M ?? 0) >= 6 && (raw.insiderBuyTxCount6M ?? 0) === 0) sInsiderActivity = 30;
+    else sInsiderActivity = 46;
+  }
+
+  const sInstOwn =
     raw.institutionalOwnershipPct === null
-      ? { score01: 0, sentiment: 'unavailable' as MetricSentiment }
-      : raw.institutionalOwnershipPct >= 45 && raw.institutionalOwnershipPct <= 92
-      ? { score01: 0.85, sentiment: 'strong' as MetricSentiment }
+      ? null
+      : raw.institutionalOwnershipPct >= 40 && raw.institutionalOwnershipPct <= 90
+      ? 80
       : raw.institutionalOwnershipPct >= 20
-      ? { score01: 0.58, sentiment: 'average' as MetricSentiment }
-      : { score01: 0.25, sentiment: 'weak' as MetricSentiment };
+      ? 65
+      : 40;
 
-  const instChangeEval = scoreHigherBetter(raw.institutionalChangePct, { poor: -8, avg: -1, good: 3, excellent: 10 });
-
-  // Share dilution: negative means buybacks reducing share count (excellent!), >3% annual dilution is weak!
-  const dilutionEval =
+  // Share dilution (< 0 = net buyback reduction -> great!; > 3% = dilution penalty!)
+  const sDilution =
     raw.shareDilutionYoYPct === null
-      ? { score01: 0, sentiment: 'unavailable' as MetricSentiment }
+      ? null
       : raw.shareDilutionYoYPct <= -1.5
-      ? { score01: 0.95, sentiment: 'strong' as MetricSentiment }
+      ? 94
       : raw.shareDilutionYoYPct <= 0.5
-      ? { score01: 0.78, sentiment: 'strong' as MetricSentiment }
+      ? 78
       : raw.shareDilutionYoYPct <= 2.5
-      ? { score01: 0.52, sentiment: 'average' as MetricSentiment }
-      : { score01: clamp(0.3 - (raw.shareDilutionYoYPct - 2.5) * 0.04, 0.05, 0.3), sentiment: 'weak' as MetricSentiment };
+      ? 55
+      : raw.shareDilutionYoYPct <= 6
+      ? 30
+      : 10;
 
-  const buybackEval = scoreHigherBetter(raw.shareBuybackYieldPct, { poor: 0, avg: 0.8, good: 2.2, excellent: 4.5 });
+  const insiderActNote =
+    raw.insiderBuyTxCount6M !== null || raw.insiderSellTxCount6M !== null
+      ? `${raw.insiderBuyTxCount6M ?? 0} buys / ${raw.insiderSellTxCount6M ?? 0} sells (6M)`
+      : 'Open-market insider transactions (6M)';
 
-  const managementInputs: WeightedMetricInput[] = [
+  const sectionManagement: FundamentalMetricItem[] = [
+    makeMetric('insiderOwnershipPct', 'Insider Ownership', raw.insiderOwnershipPct, 'pct', 'CURRENT', 'Latest Filings', sInsiderOwn, 'Skin in the game (2%–40% ideal)'),
+    makeMetric('netInsiderShares6M', 'Net Insider Activity (6M)', raw.netInsiderShares6M, 'shares', 'CURRENT', 'Last 6 Months', sInsiderActivity, insiderActNote),
+    makeMetric('institutionalOwnershipPct', 'Institutional Ownership', raw.institutionalOwnershipPct, 'pct', 'CURRENT', '13F Holdings', sInstOwn, 'Healthy institutional backing 40%–85%'),
+    makeMetric(
+      'shareDilutionYoYPct',
+      'Share Dilution / Buybacks (YoY)',
+      raw.shareDilutionYoYPct,
+      'pct',
+      'TTM',
+      periodStr,
+      sDilution,
+      raw.shareDilutionYoYPct !== null && raw.shareDilutionYoYPct < 0 ? 'Net share buybacks (accretive)' : 'Low/zero share dilution <= 1%'
+    ),
+    makeMetric(
+      'dividendYieldPct',
+      'Dividend Yield',
+      raw.dividendYieldPct,
+      'pct',
+      'CURRENT',
+      'Indicated Annual',
+      raw.dividendYieldPct !== null && raw.dividendYieldPct > 0 && raw.dividendYieldPct <= 7 ? 74 : null,
+      'Capital return yield'
+    ),
+  ];
+
+  const mgmtPillar = weightedPillarAverage([
+    { score: sInsiderOwn, weight: 1.1 },
+    { score: sInsiderActivity, weight: 1.3 },
+    { score: sInstOwn, weight: 1.1 },
+    { score: sDilution, weight: 1.7 },
+  ]);
+
+  // ---------------- SECTION F: COMPETITIVE ADVANTAGE & MOAT ----------------
+  const histSource = raw.annualHistory.length >= 2 ? raw.annualHistory : raw.quarterlyHistory;
+  const opMargins = histSource.map((h) => h.operatingMarginPct ?? h.netMarginPct).filter((v): v is number => v !== null);
+  const marginVol = stdDev(opMargins);
+  const marginStabilityScore = opMargins.length >= 2 ? scoreLowerBetter(marginVol, 1.5, 9.0, true) : null;
+
+  const revSeries = histSource.map((h) => h.revenue).filter((v): v is number => v !== null && v > 0);
+  const revGrowthSteps: number[] = [];
+  for (let i = 1; i < revSeries.length; i++) {
+    revGrowthSteps.push(((revSeries[i] - revSeries[i - 1]) / revSeries[i - 1]) * 100);
+  }
+  const revStabilityVol = stdDev(revGrowthSteps);
+  const revStabilityScore = revGrowthSteps.length >= 2 ? scoreLowerBetter(revStabilityVol, 4.0, 22.0, true) : null;
+
+  const marketShareScore =
+    raw.revenueGrowthYoYPct !== null && raw.marketCap !== null
+      ? clamp((sRevYoy ?? 50) * 0.7 + (raw.marketCap >= 50e9 ? 85 : raw.marketCap >= 10e9 ? 72 : 55) * 0.3, 0, 100)
+      : sRevYoy;
+
+  const roicDurabilityScore =
+    sRoic !== null && marginStabilityScore !== null
+      ? Number(((sRoic * 0.65 + marginStabilityScore * 0.35)).toFixed(1))
+      : sRoic ?? sRoe;
+
+  const pricingPowerScore =
+    sGross !== null && marginStabilityScore !== null
+      ? Number((sGross * 0.6 + marginStabilityScore * 0.4).toFixed(1))
+      : sGross;
+
+  const moatScoreAvg = weightedPillarAverage([
+    { score: marketShareScore, weight: 1.0 },
+    { score: marginStabilityScore, weight: 1.0 },
+    { score: roicDurabilityScore, weight: 1.0 },
+    { score: revStabilityScore, weight: 1.0 },
+    { score: pricingPowerScore, weight: 1.0 },
+  ]).pct;
+
+  const moatLabel =
+    moatScoreAvg >= 76 ? 'Wide / Durable Moat' : moatScoreAvg >= 58 ? 'Moderate Competitive Moat' : 'Narrow / Contested Positioning';
+
+  const sectionMoat: FundamentalMetricItem[] = [
+    makeMetric('marketShareTrend', 'Scale & Revenue Share Trend', raw.revenueGrowthYoYPct, 'pct', 'TTM', periodStr, marketShareScore, raw.marketCap && raw.marketCap >= 50e9 ? 'Large-cap category leader' : 'Competitive share trajectory'),
+    makeMetric('marginConsistency', 'Operating Margin Volatility (StdDev)', opMargins.length >= 2 ? Number(marginVol.toFixed(2)) : null, 'pct', 'MULTI_YEAR', `${opMargins.length} periods`, marginStabilityScore, 'Lower volatility = durable pricing power'),
+    makeMetric('roicConsistency', 'Capital Efficiency (ROIC / ROE)', raw.roicPct ?? raw.roePct, 'pct', 'TTM', periodStr, roicDurabilityScore, 'Sustained returns above cost of capital'),
+    makeMetric('revenueStability', 'Revenue Growth Volatility (StdDev)', revGrowthSteps.length >= 2 ? Number(revStabilityVol.toFixed(2)) : null, 'pct', 'MULTI_YEAR', `${revGrowthSteps.length + 1} periods`, revStabilityScore, 'Lower variance = predictable demand'),
     {
-      field: buildMetric('insiderOwnership', 'Insider Ownership', raw.insiderOwnershipPct, fmtPct(raw.insiderOwnershipPct, 2), insOwnEval.sentiment, 'point-in-time'),
-      weight: 0.16,
-      score01: insOwnEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric(
-        'insiderActivity',
-        'Insider Net Activity (6M)',
-        raw.insiderNetShares6m,
-        raw.insiderBuyCount6m !== null || raw.insiderSellCount6m !== null
-          ? `${raw.insiderBuyCount6m ?? 0} Buys / ${raw.insiderSellCount6m ?? 0} Sells (${fmtPct(raw.insiderNetActivityPct, 2, true)})`
-          : 'N/A',
-        insNetEval.sentiment,
-        'historical'
-      ),
-      weight: 0.16,
-      score01: insNetEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric('institutionalOwnership', 'Institutional Ownership', raw.institutionalOwnershipPct, fmtPct(raw.institutionalOwnershipPct, 1), instOwnEval.sentiment, 'point-in-time', raw.institutionalCount ? `${Math.round(raw.institutionalCount).toLocaleString()} institutions` : undefined),
-      weight: 0.18,
-      score01: instOwnEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric('institutionalChange', 'Institutional Flow Change', raw.institutionalChangePct, fmtPct(raw.institutionalChangePct, 1, true), instChangeEval.sentiment, 'historical'),
-      weight: 0.12,
-      score01: instChangeEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric(
-        'shareDilution',
-        'Share Dilution (YoY)',
-        raw.shareDilutionYoYPct,
-        fmtPct(raw.shareDilutionYoYPct, 2, true),
-        dilutionEval.sentiment,
-        'trailing',
-        raw.shareDilutionYoYPct !== null
-          ? raw.shareDilutionYoYPct < 0
-            ? 'Net share count contraction (accrual)'
-            : raw.shareDilutionYoYPct > 2.5
-            ? 'Material equity dilution'
-            : 'Controlled share count'
-          : undefined
-      ),
-      weight: 0.24,
-      score01: dilutionEval.score01,
-      applicable: true,
-    },
-    {
-      field: buildMetric('shareBuybacks', 'Share Buyback Yield', raw.shareBuybackYieldPct, raw.netBuybackAmount && raw.shareBuybackYieldPct !== null ? `${fmtPct(raw.shareBuybackYieldPct, 2)} (${formatCompactCurrency(raw.netBuybackAmount, raw.currency)})` : fmtPct(raw.shareBuybackYieldPct, 2), buybackEval.sentiment, 'trailing'),
-      weight: 0.14,
-      score01: buybackEval.score01,
-      applicable: true,
+      key: 'competitivePositioning',
+      label: 'Competitive Moat & Positioning',
+      value: Number(moatScoreAvg.toFixed(1)),
+      displayValue: `${moatLabel} (${Math.round(moatScoreAvg)}/100)`,
+      unit: 'text',
+      periodType: 'MULTI_YEAR',
+      periodLabel: bm.label,
+      status: statusFromScore(moatScoreAvg),
+      benchmarkNote: 'Synthesizes gross margins, ROIC durability, and revenue consistency',
     },
   ];
-  const managementCat = aggregateCategory(managementInputs, 10, 'Management & Ownership', missingMetrics);
 
-  const totalScore = round1(
-    clamp(
-      profitabilityCat.score +
-        growthCat.score +
-        healthCat.score +
-        valuationCat.score +
-        managementCat.score,
-      0,
-      100
-    )
+  // ---------------- WEIGHTED 100-PT AGGREGATION ----------------
+  const categories: FundamentalAnalysisResult['categories'] = {
+    profitability: {
+      key: 'profitability',
+      label: 'Profitability',
+      weight: 25,
+      score: Number(((profPillar.pct / 100) * 25).toFixed(1)),
+      normalizedPct: profPillar.pct,
+      availableMetrics: profPillar.available,
+      totalMetrics: profPillar.total,
+      summary: profPillar.pct >= 75 ? 'Superior capital returns & margins' : profPillar.pct >= 55 ? 'Solid commercial profitability' : 'Sub-par earnings & margin profile',
+    },
+    growth: {
+      key: 'growth',
+      label: 'Growth',
+      weight: 25,
+      score: Number(((growthPillar.pct / 100) * 25).toFixed(1)),
+      normalizedPct: growthPillar.pct,
+      availableMetrics: growthPillar.available,
+      totalMetrics: growthPillar.total,
+      summary: growthPillar.pct >= 75 ? 'Strong top & bottom-line expansion' : growthPillar.pct >= 55 ? 'Steady operational growth' : 'Sluggish or contracting revenue/EPS',
+    },
+    financialHealth: {
+      key: 'financialHealth',
+      label: 'Financial Health',
+      weight: 20,
+      score: Number(((healthPillar.pct / 100) * 20).toFixed(1)),
+      normalizedPct: healthPillar.pct,
+      availableMetrics: healthPillar.available,
+      totalMetrics: healthPillar.total,
+      summary: healthPillar.pct >= 75 ? 'Fortress balance sheet & FCF' : healthPillar.pct >= 55 ? 'Manageable leverage & liquidity' : 'Elevated balance-sheet / cash-flow risk',
+    },
+    valuation: {
+      key: 'valuation',
+      label: 'Valuation',
+      weight: 20,
+      score: Number(((valPillar.pct / 100) * 20).toFixed(1)),
+      normalizedPct: valPillar.pct,
+      availableMetrics: valPillar.available,
+      totalMetrics: valPillar.total,
+      summary: valPillar.pct >= 70 ? 'Attractively priced vs fundamentals' : valPillar.pct >= 50 ? 'Fairly valued for quality' : 'Richly valued or unprofitable multiples',
+    },
+    management: {
+      key: 'management',
+      label: 'Management & Ownership',
+      weight: 10,
+      score: Number(((mgmtPillar.pct / 100) * 10).toFixed(1)),
+      normalizedPct: mgmtPillar.pct,
+      availableMetrics: mgmtPillar.available,
+      totalMetrics: mgmtPillar.total,
+      summary: mgmtPillar.pct >= 70 ? 'Shareholder-aligned capital allocation' : mgmtPillar.pct >= 50 ? 'Balanced governance & share count' : 'Dilution or insider selling headwind',
+    },
+  };
+
+  let overallScore = Math.round(
+    categories.profitability.score +
+      categories.growth.score +
+      categories.financialHealth.score +
+      categories.valuation.score +
+      categories.management.score
   );
-  const classification = classifyFundamentalScore(totalScore);
+  overallScore = clamp(overallScore, 0, 100);
 
-  const totalUsed =
-    profitabilityCat.metricsUsed +
-    growthCat.metricsUsed +
-    healthCat.metricsUsed +
-    valuationCat.metricsUsed +
-    managementCat.metricsUsed;
-  const totalPossible =
-    profitabilityCat.metricsTotal +
-    growthCat.metricsTotal +
-    healthCat.metricsTotal +
-    valuationCat.metricsTotal +
-    managementCat.metricsTotal;
-  const dataCoveragePct = totalPossible > 0 ? Math.round((totalUsed / totalPossible) * 100) : 0;
+  // Guardrail caps against hidden distress
+  if (raw.freeCashFlowTTM !== null && raw.freeCashFlowTTM < 0 && raw.debtToEbitda !== null && raw.debtToEbitda > bm.maxSafeDebtToEbitda * 1.4 && !bm.bankExemptLeverage) {
+    overallScore = Math.min(overallScore, 58);
+  }
+  if (raw.netIncomeTTM !== null && raw.netIncomeTTM < 0 && raw.revenueGrowthYoYPct !== null && raw.revenueGrowthYoYPct < 0) {
+    overallScore = Math.min(overallScore, 48);
+  }
 
-  const competitiveAdvantage = evaluateCompetitiveAdvantage(raw, profile);
+  const classification = classifyScore(overallScore);
 
-  // --- AI RESEARCH EXPLANATION & VERDICT ---
-  let verdictClass: FundamentalVerdictClass = 'NEUTRAL';
-  if (totalScore >= 82 && healthCat.pct >= 60 && valuationCat.pct >= 45) {
-    verdictClass = 'STRONG BUY CANDIDATE';
-  } else if (totalScore >= 69 && healthCat.pct >= 45) {
-    verdictClass = 'BUY CANDIDATE';
-  } else if (totalScore >= 52) {
-    verdictClass = 'NEUTRAL';
-  } else if (totalScore >= 36) {
-    verdictClass = 'WEAK';
+  let verdict: FundamentalVerdict;
+  if (overallScore >= 85 && categories.financialHealth.normalizedPct >= 60 && categories.valuation.normalizedPct >= 45) {
+    verdict = 'STRONG BUY CANDIDATE';
+  } else if (overallScore >= 72) {
+    verdict = 'BUY CANDIDATE';
+  } else if (overallScore >= 58) {
+    verdict = 'NEUTRAL';
+  } else if (overallScore >= 42) {
+    verdict = 'WEAK';
   } else {
-    verdictClass = 'AVOID';
+    verdict = 'AVOID';
   }
 
-  const allFields = [
-    ...profitabilityInputs,
-    ...growthInputs,
-    ...healthInputs,
-    ...valuationInputs,
-    ...managementInputs,
-  ].filter((i) => i.applicable && i.field.sentiment !== 'unavailable');
+  const totalAvail =
+    profPillar.available + growthPillar.available + healthPillar.available + valPillar.available + mgmtPillar.available;
+  const totalTracked =
+    profPillar.total + growthPillar.total + healthPillar.total + valPillar.total + mgmtPillar.total;
+  const dataCompletenessPct = Math.round((totalAvail / Math.max(1, totalTracked)) * 100);
 
-  const biggestStrengths = allFields
-    .filter((i) => i.field.sentiment === 'strong')
-    .sort((a, bItem) => bItem.score01 - a.score01)
-    .slice(0, 4)
-    .map((i) => `${i.field.label}: ${i.field.formatted}`);
-
-  const biggestWeaknesses = allFields
-    .filter((i) => i.field.sentiment === 'weak')
-    .sort((a, bItem) => a.score01 - bItem.score01)
-    .slice(0, 4)
-    .map((i) => `${i.field.label}: ${i.field.formatted}`);
-
-  if (biggestStrengths.length === 0) {
-    biggestStrengths.push('No standout top-quartile fundamental metrics reported in the current period.');
-  }
-  if (biggestWeaknesses.length === 0) {
-    biggestWeaknesses.push('No acute fundamental red flags detected among reported metrics.');
-  }
-
-  const financialHealthAssessment = isBank
-    ? `Bank balance-sheet evaluation (${benchmarkLabel}): Equity/Assets is ${fmtPct(raw.equityToAssetsPct)}, ROE is ${fmtPct(raw.roePct)}, and Debt-to-Equity stands at ${fmtMultiple(raw.debtToEquityRatio)}. Financial Health scores ${healthCat.score}/${healthCat.maxScore} (${healthCat.pct}%).`
-    : `${raw.name} scores ${healthCat.score}/${healthCat.maxScore} on Financial Health. Free Cash Flow is ${formatCompactCurrency(raw.freeCashFlow, raw.currency)}, Debt/EBITDA is ${raw.ebitda !== null && raw.ebitda <= 0 ? 'negative EBITDA' : fmtMultiple(raw.debtToEbitda)}, Current Ratio is ${fmtMultiple(raw.currentRatio)}, and Cash-to-Debt is ${raw.totalDebt === 0 && raw.totalCash && raw.totalCash > 0 ? 'Debt-Free' : fmtMultiple(raw.cashToDebtRatio)}.`;
-
-  const earningsGrowthSustainability =
-    `Trailing YoY revenue growth is ${fmtPct(raw.revenueGrowthYoYPct, 1, true)}${raw.revenueCagr5yPct !== null ? ` (${raw.revenueCagrYears ?? 3}Y CAGR ${fmtPct(raw.revenueCagr5yPct, 1, true)})` : ''}, while YoY EPS growth is ${fmtPct(raw.epsGrowthYoYPct, 1, true)} and consensus Forward EPS growth is ${fmtPct(raw.forwardEpsGrowthPct, 1, true)}. ` +
-    (raw.freeCashFlow !== null && raw.freeCashFlow > 0 && (raw.operatingMarginPct ?? 0) > 10
-      ? 'Positive operating margins and cash generation support earnings durability.'
-      : raw.freeCashFlow !== null && raw.freeCashFlow <= 0
-      ? 'Negative free cash flow raises sustainability concerns until cash conversion turns positive.'
-      : 'Growth sustainability should be monitored alongside upcoming quarterly margin trends.');
-
-  const valuationAssessment =
-    raw.negativeTrailingEarnings && !(isReit && raw.priceToFfo !== null)
-      ? `Trailing earnings are negative (P/E and PEG N/A). Valuation relies on Price/Sales (${fmtMultiple(raw.priceToSales)}) and Price/Book (${fmtMultiple(raw.priceToBook)}), scoring ${valuationCat.score}/${valuationCat.maxScore} under ${benchmarkLabel}.`
-      : valuationCat.pct >= 68
-      ? `Appears attractively valued relative to ${benchmarkLabel} benchmarks (Score ${valuationCat.score}/${valuationCat.maxScore}): ${effectivePeLabel} ${fmtMultiple(effectivePeVal)}, Forward P/E ${fmtMultiple(raw.forwardPE)}, PEG ${fmtMultiple(raw.pegRatio)}.`
-      : valuationCat.pct >= 45
-      ? `Fairly valued relative to sector growth and quality (Score ${valuationCat.score}/${valuationCat.maxScore}): ${effectivePeLabel} ${fmtMultiple(effectivePeVal)}, Forward P/E ${fmtMultiple(raw.forwardPE)}, EV/EBITDA ${fmtMultiple(raw.evToEbitda)}.`
-      : `Trades at a premium / stretched valuation relative to current fundamentals (Score ${valuationCat.score}/${valuationCat.maxScore}): ${effectivePeLabel} ${fmtMultiple(effectivePeVal)}, Forward P/E ${fmtMultiple(raw.forwardPE)}, EV/FCF ${fmtMultiple(raw.evToFcf)}.`;
-
-  const potentialRisks: string[] = [];
-  if (raw.negativeTrailingEarnings || raw.negativeForwardEarnings) {
-    potentialRisks.push('Unprofitable trailing or forward earnings increase sensitivity to capital markets and dilution.');
-  }
-  if (raw.freeCashFlow !== null && raw.freeCashFlow < 0 && !isBank) {
-    potentialRisks.push(`Negative Free Cash Flow (${formatCompactCurrency(raw.freeCashFlow, raw.currency)}) reduces self-funding capacity.`);
-  }
-  if (!isBank && !isReit && raw.debtToEbitda !== null && raw.debtToEbitda > 3.5) {
-    potentialRisks.push(`Elevated leverage (Debt/EBITDA ${raw.debtToEbitda.toFixed(2)}x) heightens refinancing and rate risk.`);
-  }
-  if (raw.shareDilutionYoYPct !== null && raw.shareDilutionYoYPct > 3.0) {
-    potentialRisks.push(`Meaningful shareholder dilution (+${raw.shareDilutionYoYPct.toFixed(1)}% YoY share count growth).`);
-  }
-  if (valuationCat.pct < 40 && !raw.negativeTrailingEarnings) {
-    potentialRisks.push('Rich valuation multiples leave limited margin of safety if growth decelerates.');
-  }
-  if (raw.revenueGrowthYoYPct !== null && raw.revenueGrowthYoYPct < 0) {
-    potentialRisks.push(`Top-line contraction (${raw.revenueGrowthYoYPct.toFixed(1)}% YoY revenue) pressures operating leverage.`);
-  }
-  if (missingMetrics.length > 5) {
-    potentialRisks.push(`${missingMetrics.length} fundamental metrics were unavailable from live feeds; review primary filings.`);
-  }
-  if (potentialRisks.length === 0) {
-    potentialRisks.push('Standard sector cyclicality, macro interest-rate sensitivity, and execution vs forward consensus estimates.');
-  }
-
-  let competitorComparisonSummary = 'No industry peers loaded for direct comparison.';
-  if (peers.length > 0) {
-    const avgPeerScore = peers.reduce((a, p) => a + p.fundamentalScore, 0) / peers.length;
-    const diff = totalScore - avgPeerScore;
-    competitorComparisonSummary = `${raw.symbol} scores ${totalScore.toFixed(1)}/100 versus a peer average of ${avgPeerScore.toFixed(1)}/100 across ${peers.length} industry competitors (${peers.map((p) => p.symbol).join(', ')}), ranking ${diff >= 4 ? 'ahead of' : diff <= -4 ? 'behind' : 'in line with'} sector peers.`;
-  }
-
-  const overallVerdict = `${raw.name} (${raw.symbol}) earns ${totalScore.toFixed(1)}/100 (${classification}) under the ${benchmarkLabel} framework, resulting in a ${verdictClass} research classification. Profitability scores ${profitabilityCat.score}/25, Growth ${growthCat.score}/25, Financial Health ${healthCat.score}/20, Valuation ${valuationCat.score}/20, and Management ${managementCat.score}/10.`;
-
-  const rankingReasons: string[] = [
-    ...biggestStrengths.slice(0, 2).map((s) => `+ ${s}`),
-    ...biggestWeaknesses.slice(0, 1).map((w) => `- ${w}`),
-  ];
+  const thesis = buildDeterministicFundamentalThesis(raw, bucket, bm, overallScore, classification, verdict, categories, moatLabel);
+  const rankingReasons = buildRankingReasons(raw, categories, verdict);
 
   return {
-    raw,
-    benchmarkProfile: profile,
-    benchmarkLabel,
-    totalScore,
+    symbol: raw.symbol,
+    companyName: raw.companyName,
+    exchange: raw.exchange,
+    sector: raw.sector,
+    industry: raw.industry,
+    industryBucket: bucket,
+    industryBucketLabel: bm.label,
+    country: raw.country,
+    website: raw.website,
+    currency: raw.currency,
+    price: raw.price,
+    marketCap: raw.marketCap,
+    enterpriseValue: raw.enterpriseValue,
+    latestReportingPeriod: raw.latestReportingPeriod,
+    fetchedAt: raw.fetchedAt,
+    dataSource: raw.dataSource,
+    sourceNotes: raw.sourceNotes,
+
+    overallScore,
     classification,
-    categories: {
-      profitability: profitabilityCat,
-      growth: growthCat,
-      financialHealth: healthCat,
-      valuation: valuationCat,
-      management: managementCat,
+    verdict,
+    dataCompletenessPct,
+
+    categories,
+    sections: {
+      profitability: sectionProfitability,
+      growth: sectionGrowth,
+      financialHealth: sectionHealth,
+      valuation: sectionValuation,
+      management: sectionManagement,
+      competitiveAdvantage: sectionMoat,
     },
-    pillars: {
-      valuation: valuationInputs.map((i) => i.field),
-      profitability: profitabilityInputs.map((i) => i.field),
-      growth: growthInputs.map((i) => i.field),
-      financialHealth: healthInputs.map((i) => i.field),
-      management: managementInputs.map((i) => i.field),
-    },
-    competitiveAdvantage,
-    explanation: {
-      verdictClass,
-      overallVerdict,
-      biggestStrengths,
-      biggestWeaknesses,
-      financialHealthAssessment,
-      earningsGrowthSustainability,
-      valuationAssessment,
-      competitiveAdvantageAssessment: competitiveAdvantage.competitivePositioning,
-      potentialRisks,
-      competitorComparisonSummary,
-      disclaimer:
-        'Fundamental research classification for informational analysis only — not personalized financial advice or a guaranteed trading recommendation.',
-    },
-    peers,
-    missingMetrics,
-    dataCoveragePct,
+    annualHistory: raw.annualHistory,
+    quarterlyHistory: raw.quarterlyHistory,
+    competitors,
+    thesis,
     rankingReasons,
+    raw,
+  };
+}
+
+function buildRankingReasons(
+  raw: RawFundamentalPayload,
+  categories: FundamentalAnalysisResult['categories'],
+  verdict: FundamentalVerdict
+): string[] {
+  const reasons: string[] = [];
+
+  if (raw.roicPct !== null && raw.roicPct >= 15) reasons.push(`High ROIC (${raw.roicPct.toFixed(1)}%)`);
+  else if (raw.roicPct !== null && raw.roicPct < 5) reasons.push(`Weak ROIC (${raw.roicPct.toFixed(1)}%)`);
+
+  if (raw.revenueGrowthYoYPct !== null && raw.revenueGrowthYoYPct >= 12) {
+    reasons.push(`Revenue +${raw.revenueGrowthYoYPct.toFixed(1)}% YoY`);
+  } else if (raw.revenueGrowthYoYPct !== null && raw.revenueGrowthYoYPct < 0) {
+    reasons.push(`Declining Revenue (${raw.revenueGrowthYoYPct.toFixed(1)}%)`);
+  }
+
+  if (raw.freeCashFlowTTM !== null && raw.freeCashFlowTTM > 0 && raw.fcfMarginPct !== null && raw.fcfMarginPct >= 10) {
+    reasons.push(`Strong FCF Margin (${raw.fcfMarginPct.toFixed(1)}%)`);
+  } else if (raw.freeCashFlowTTM !== null && raw.freeCashFlowTTM < 0) {
+    reasons.push(`Negative Free Cash Flow (${formatCompactCurrency(raw.freeCashFlowTTM)})`);
+  }
+
+  if (raw.debtToEbitda !== null && raw.debtToEbitda <= 1.8) {
+    reasons.push(`Low Leverage (${raw.debtToEbitda.toFixed(1)}x Debt/EBITDA)`);
+  } else if (raw.debtToEbitda !== null && raw.debtToEbitda >= 4.0) {
+    reasons.push(`High Debt/EBITDA (${raw.debtToEbitda.toFixed(1)}x)`);
+  }
+
+  if (raw.peRatio !== null && raw.forwardPe !== null && raw.forwardPe < raw.peRatio) {
+    reasons.push(`Fwd P/E Compression (${raw.forwardPe.toFixed(1)}x)`);
+  } else if (raw.trailingEps !== null && raw.trailingEps <= 0) {
+    reasons.push('Unprofitable (Negative EPS)');
+  }
+
+  if (raw.shareDilutionYoYPct !== null && raw.shareDilutionYoYPct <= -1) {
+    reasons.push(`Share Buybacks (${raw.shareDilutionYoYPct.toFixed(1)}% YoY)`);
+  } else if (raw.shareDilutionYoYPct !== null && raw.shareDilutionYoYPct >= 4) {
+    reasons.push(`Heavy Dilution (+${raw.shareDilutionYoYPct.toFixed(1)}% YoY)`);
+  }
+
+  if (reasons.length === 0) {
+    reasons.push(`${verdict}: Prof ${Math.round(categories.profitability.normalizedPct)} / Gr ${Math.round(categories.growth.normalizedPct)}`);
+  }
+
+  return reasons.slice(0, 4);
+}
+
+function buildDeterministicFundamentalThesis(
+  raw: RawFundamentalPayload,
+  bucket: IndustryBucket,
+  bm: CategoryBenchmarks,
+  overallScore: number,
+  classification: FundamentalClassification,
+  verdict: FundamentalVerdict,
+  categories: FundamentalAnalysisResult['categories'],
+  moatLabel: string
+): FundamentalThesis {
+  const strengths: string[] = [];
+  const weaknesses: string[] = [];
+  const keyRisks: string[] = [];
+
+  if (raw.roicPct !== null && raw.roicPct >= bm.roicGood) {
+    strengths.push(`Strong capital efficiency with ROIC of ${raw.roicPct.toFixed(1)}% (above the ${bm.roicGood}% ${bm.label} benchmark).`);
+  }
+  if (raw.operatingMarginPct !== null && raw.operatingMarginPct >= bm.opMarginGood) {
+    strengths.push(`High operating margin at ${raw.operatingMarginPct.toFixed(1)}% demonstrating pricing power and cost discipline.`);
+  }
+  if (raw.revenueGrowthYoYPct !== null && raw.revenueGrowthYoYPct >= bm.revGrowthGood) {
+    strengths.push(`Top-line momentum of +${raw.revenueGrowthYoYPct.toFixed(1)}% YoY paired with ${raw.epsGrowthYoYPct !== null ? `${raw.epsGrowthYoYPct.toFixed(1)}% EPS growth` : 'solid scale'}.`);
+  }
+  if (raw.freeCashFlowTTM !== null && raw.freeCashFlowTTM > 0) {
+    strengths.push(`Positive TTM Free Cash Flow of ${formatCompactCurrency(raw.freeCashFlowTTM)}${raw.fcfMarginPct !== null ? ` (${raw.fcfMarginPct.toFixed(1)}% FCF margin)` : ''}.`);
+  }
+  if (raw.netCash !== null && raw.netCash > 0) {
+    strengths.push(`Net cash balance sheet surplus of ${formatCompactCurrency(raw.netCash)} provides ample downside cushion.`);
+  }
+  if (raw.shareDilutionYoYPct !== null && raw.shareDilutionYoYPct <= -1) {
+    strengths.push(`Shareholder-friendly capital return reducing share count by ${Math.abs(raw.shareDilutionYoYPct).toFixed(1)}% YoY.`);
+  }
+
+  if (raw.roicPct !== null && raw.roicPct < bm.roicWeak) {
+    weaknesses.push(`Sub-par capital returns with ROIC at ${raw.roicPct.toFixed(1)}%, trailing industry peers.`);
+  }
+  if (raw.revenueGrowthYoYPct !== null && raw.revenueGrowthYoYPct < bm.revGrowthWeak) {
+    weaknesses.push(`Weak or contracting revenue growth (${raw.revenueGrowthYoYPct.toFixed(1)}% YoY).`);
+  }
+  if (raw.epsGrowthYoYPct !== null && raw.epsGrowthYoYPct < 0) {
+    weaknesses.push(`Earnings contraction of ${raw.epsGrowthYoYPct.toFixed(1)}% YoY pressures near-term valuation support.`);
+  }
+  if (raw.freeCashFlowTTM !== null && raw.freeCashFlowTTM < 0) {
+    weaknesses.push(`Negative TTM Free Cash Flow (${formatCompactCurrency(raw.freeCashFlowTTM)}) increases external financing dependence.`);
+  }
+  if (!bm.bankExemptLeverage && raw.debtToEbitda !== null && raw.debtToEbitda > bm.maxSafeDebtToEbitda) {
+    weaknesses.push(`Elevated Debt/EBITDA of ${raw.debtToEbitda.toFixed(2)}x exceeds the ${bm.maxSafeDebtToEbitda}x sector comfort limit.`);
+  }
+  if (raw.peRatio !== null && raw.peRatio > bm.peExpensive) {
+    weaknesses.push(`Valuation multiple is demanding at ${raw.peRatio.toFixed(1)}x trailing P/E.`);
+  }
+  if (raw.shareDilutionYoYPct !== null && raw.shareDilutionYoYPct >= 3.5) {
+    weaknesses.push(`Notable equity dilution (+${raw.shareDilutionYoYPct.toFixed(1)}% YoY) erodes per-share compounding.`);
+  }
+
+  if (strengths.length === 0) {
+    strengths.push(`Balanced operational footprint within ${bm.label} (${raw.companyName}).`);
+  }
+  if (weaknesses.length === 0) {
+    weaknesses.push('Limited structural weaknesses flagged across core financial statements; monitor valuation sensitivity.');
+  }
+
+  const healthAssessment = bm.bankExemptLeverage
+    ? `As a ${bm.label} business, balance-sheet quality centers on asset returns (ROA ${raw.roaPct !== null ? raw.roaPct.toFixed(2) + '%' : 'N/A'}), ROE (${raw.roePct !== null ? raw.roePct.toFixed(1) + '%' : 'N/A'}), and net income generation (${formatCompactCurrency(raw.netIncomeTTM)}).`
+    : `Financial Health scores ${Math.round(categories.financialHealth.normalizedPct)}/100: Total Cash ${formatCompactCurrency(raw.totalCash)} vs Total Debt ${formatCompactCurrency(raw.totalDebt)}, Current Ratio ${raw.currentRatio !== null ? raw.currentRatio.toFixed(2) + 'x' : 'N/A'}, and Debt/EBITDA ${raw.debtToEbitda !== null ? raw.debtToEbitda.toFixed(2) + 'x' : 'N/A'}.`;
+
+  const earningsSustainability =
+    raw.freeCashFlowTTM !== null && raw.netIncomeTTM !== null && raw.netIncomeTTM > 0
+      ? raw.freeCashFlowTTM >= raw.netIncomeTTM * 0.8
+        ? `High-quality cash-backed earnings: Free Cash Flow (${formatCompactCurrency(raw.freeCashFlowTTM)}) converts >= 80% of Net Income (${formatCompactCurrency(raw.netIncomeTTM)}), backed by ${raw.earningsBeatCount !== null && raw.earningsTotalQuarters !== null ? `${raw.earningsBeatCount}/${raw.earningsTotalQuarters} quarterly EPS beats` : 'consistent margin execution'}.`
+        : `Moderate earnings conversion: Free Cash Flow (${formatCompactCurrency(raw.freeCashFlowTTM)}) lags reported Net Income (${formatCompactCurrency(raw.netIncomeTTM)}), warranting attention to capex intensity and working capital.`
+      : `Earnings sustainability requires caution as ${raw.netIncomeTTM !== null && raw.netIncomeTTM <= 0 ? 'GAAP net income is currently negative' : 'complete cash-flow history is developing'}.`;
+
+  const valuationVerdict =
+    raw.trailingEps !== null && raw.trailingEps <= 0
+      ? `Trailing P/E is Not Meaningful (negative EPS). Investors must value on Price/Sales (${raw.priceToSales !== null ? raw.priceToSales.toFixed(2) + 'x' : 'N/A'}) and path to cash-flow breakeven.`
+      : `Valuation scores ${Math.round(categories.valuation.normalizedPct)}/100 at ${raw.peRatio !== null ? `${raw.peRatio.toFixed(1)}x` : 'N/A'} P/E, ${raw.forwardPe !== null ? `${raw.forwardPe.toFixed(1)}x` : 'N/A'} Forward P/E, and ${raw.pegRatio !== null ? `${raw.pegRatio.toFixed(2)}x` : 'N/A'} PEG vs ${bm.label} norms.`;
+
+  const competitiveAdvantage = `${moatLabel}: ${bm.label} gross margin stands at ${raw.grossMarginPct !== null ? `${raw.grossMarginPct.toFixed(1)}%` : 'N/A'} with operating margin of ${raw.operatingMarginPct !== null ? `${raw.operatingMarginPct.toFixed(1)}%` : 'N/A'} and 5Y revenue CAGR of ${raw.revenueCagr5YPct !== null ? `${raw.revenueCagr5YPct.toFixed(1)}%` : 'N/A'}.`;
+
+  if (raw.peRatio !== null && raw.peRatio > bm.peExpensive) keyRisks.push('Multiple compression risk if top-line or margin growth decelerates.');
+  if (!bm.bankExemptLeverage && raw.debtToEbitda !== null && raw.debtToEbitda > bm.maxSafeDebtToEbitda) keyRisks.push('Refinancing / interest-rate sensitivity from above-average leverage.');
+  if (raw.freeCashFlowTTM !== null && raw.freeCashFlowTTM < 0) keyRisks.push('Ongoing cash burn could trigger dilutive capital raises or debt issuance.');
+  if (bucket === 'ENERGY_COMMODITIES' || bucket === 'SEMICONDUCTOR') keyRisks.push('Cyclical demand and commodity/inventory pricing swings.');
+  if (keyRisks.length === 0) keyRisks.push('Macroeconomic slowdown, competitive margin pressure, and sector multiple repricing.');
+
+  return {
+    verdict,
+    headline: `${raw.companyName} (${raw.symbol}) scores ${overallScore}/100 (${classification}) — ${verdict}.`,
+    biggestStrengths: strengths.slice(0, 4),
+    biggestWeaknesses: weaknesses.slice(0, 4),
+    financialHealthAssessment: healthAssessment,
+    earningsSustainability,
+    valuationVerdict,
+    competitiveAdvantage,
+    keyRisks: keyRisks.slice(0, 4),
+    source: 'fundamental-engine',
   };
 }
