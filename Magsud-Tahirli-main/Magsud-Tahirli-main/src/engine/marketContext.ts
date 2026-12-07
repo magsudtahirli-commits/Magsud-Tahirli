@@ -87,7 +87,10 @@ interface PreparedBenchmarkSeries {
   ema200Arr: Float64Array;
   ema50Arr: Float64Array;
   ema50PrevArr: Float64Array;
+  avg10Arr: Float64Array;
   avg20Arr: Float64Array;
+  rsi2Arr: Float64Array;
+  rsi5Arr: Float64Array;
 }
 
 const preparedBenchmarkCache = new WeakMap<OHLCV[], PreparedBenchmarkSeries>();
@@ -116,11 +119,17 @@ function getPreparedBenchmark(candles: OHLCV[]): PreparedBenchmarkSeries {
   const ema200Arr = new Float64Array(n);
   const ema50Arr = new Float64Array(n);
   const ema50PrevArr = new Float64Array(n);
+  const avg10Arr = new Float64Array(n);
   const avg20Arr = new Float64Array(n);
+  const rsi2Arr = new Float64Array(n);
+  const rsi5Arr = new Float64Array(n);
   ema200Arr.fill(NaN);
   ema50Arr.fill(NaN);
   ema50PrevArr.fill(NaN);
+  avg10Arr.fill(NaN);
   avg20Arr.fill(NaN);
+  rsi2Arr.fill(NaN);
+  rsi5Arr.fill(NaN);
 
   let validCount = 0;
   let sum200 = 0;
@@ -133,6 +142,13 @@ function getPreparedBenchmark(candles: OHLCV[]): PreparedBenchmarkSeries {
   const a50 = 2 / 51;
   const oneMinusA50 = 1 - a50;
 
+  let rsi2AvgGain = 0;
+  let rsi2AvgLoss = 0;
+  let rsi2DeltaCount = 0;
+  let rsi5AvgGain = 0;
+  let rsi5AvgLoss = 0;
+  let rsi5DeltaCount = 0;
+
   let lastValidClose = 0;
   for (let i = 0; i < n; i++) {
     const c = candles[i].close;
@@ -140,6 +156,46 @@ function getPreparedBenchmark(candles: OHLCV[]): PreparedBenchmarkSeries {
     closes[i] = c;
 
     if (Number.isFinite(c) && c > 0) {
+      if (lastValidClose > 0) {
+        const delta = c - lastValidClose;
+        const g = delta > 0 ? delta : 0;
+        const l = delta < 0 ? -delta : 0;
+
+        if (rsi2DeltaCount < 2) {
+          rsi2AvgGain += g;
+          rsi2AvgLoss += l;
+          rsi2DeltaCount++;
+          if (rsi2DeltaCount === 2) {
+            rsi2AvgGain /= 2;
+            rsi2AvgLoss /= 2;
+          }
+        } else {
+          rsi2AvgGain = (rsi2AvgGain + g) / 2;
+          rsi2AvgLoss = (rsi2AvgLoss + l) / 2;
+        }
+        if (rsi2DeltaCount >= 2) {
+          rsi2Arr[i] =
+            rsi2AvgLoss === 0 ? (rsi2AvgGain === 0 ? 50 : 100) : 100 - 100 / (1 + rsi2AvgGain / rsi2AvgLoss);
+        }
+
+        if (rsi5DeltaCount < 5) {
+          rsi5AvgGain += g;
+          rsi5AvgLoss += l;
+          rsi5DeltaCount++;
+          if (rsi5DeltaCount === 5) {
+            rsi5AvgGain /= 5;
+            rsi5AvgLoss /= 5;
+          }
+        } else {
+          rsi5AvgGain = (rsi5AvgGain * 4 + g) / 5;
+          rsi5AvgLoss = (rsi5AvgLoss * 4 + l) / 5;
+        }
+        if (rsi5DeltaCount >= 5) {
+          rsi5Arr[i] =
+            rsi5AvgLoss === 0 ? (rsi5AvgGain === 0 ? 50 : 100) : 100 - 100 / (1 + rsi5AvgGain / rsi5AvgLoss);
+        }
+      }
+
       lastValidClose = c;
       if (validCount < 200) {
         sum200 += c;
@@ -165,6 +221,21 @@ function getPreparedBenchmark(candles: OHLCV[]): PreparedBenchmarkSeries {
     if (validCount >= 50) ema50Arr[i] = ema50;
     if (validCount > 50) ema50PrevArr[i] = ema50Prev;
 
+    if (i >= 9 && Number.isFinite(c) && c > 0) {
+      let sum10 = 0;
+      let cnt10 = 0;
+      for (let k = i - 9; k <= i; k++) {
+        const vc = candles[k].close;
+        if (Number.isFinite(vc) && vc > 0) {
+          sum10 += vc;
+          cnt10++;
+        }
+      }
+      if (cnt10 === 10) {
+        avg10Arr[i] = sum10 / 10;
+      }
+    }
+
     if (i >= 19 && Number.isFinite(c) && c > 0) {
       let sum20 = 0;
       let cnt20 = 0;
@@ -179,7 +250,6 @@ function getPreparedBenchmark(candles: OHLCV[]): PreparedBenchmarkSeries {
         avg20Arr[i] = sum20 / 20;
       }
     }
-    void lastValidClose;
   }
 
   const prepared: PreparedBenchmarkSeries = {
@@ -192,7 +262,10 @@ function getPreparedBenchmark(candles: OHLCV[]): PreparedBenchmarkSeries {
     ema200Arr,
     ema50Arr,
     ema50PrevArr,
+    avg10Arr,
     avg20Arr,
+    rsi2Arr,
+    rsi5Arr,
   };
   preparedBenchmarkCache.set(candles, prepared);
   return prepared;
@@ -449,8 +522,16 @@ export function computeMarketContextAt(
   const ema50PrevVal = spyPrep.ema50PrevArr[spyEndIdx];
 
   const spyAboveEma200: boolean | null = Number.isFinite(ema200Val) ? spyClose > ema200Val : null;
+  const spyAboveEma50: boolean | null = Number.isFinite(ema50Val) ? spyClose > ema50Val : null;
   const spyEma50Rising: boolean | null =
     Number.isFinite(ema50Val) && Number.isFinite(ema50PrevVal) ? ema50Val > ema50PrevVal : null;
+  const spyRsi2Val = spyPrep.rsi2Arr[spyEndIdx];
+  const spyRsi5Val = spyPrep.rsi5Arr[spyEndIdx];
+  const spyPrev3Close = spyEndIdx >= 3 ? spyPrep.closes[spyEndIdx - 3] : NaN;
+  const spyRet3Pct =
+    Number.isFinite(spyPrev3Close) && spyPrev3Close > 0
+      ? Number((((spyClose / spyPrev3Close) - 1) * 100).toFixed(2))
+      : undefined;
 
   if (spyAboveEma200 === null && spyEma50Rising === null) {
     return storeResult(undefined);
@@ -459,16 +540,25 @@ export function computeMarketContextAt(
   let vixAboveAvg20: boolean | null = null;
   let vixClose: number | undefined;
   let vixAvg20: number | undefined;
+  let vixSpikeRatio: number | undefined;
 
   if (vixPrep) {
     const vixEndIdx = findAlignedIdxFromTimes(vixPrep.timesMs, normalizedBarMs, '1d', true);
-    if (vixEndIdx >= 19) {
-      const avg = vixPrep.avg20Arr[vixEndIdx];
+    if (vixEndIdx >= 9) {
+      const avg10 = vixPrep.avg10Arr[vixEndIdx];
       const lastVix = vixPrep.closes[vixEndIdx];
-      if (Number.isFinite(avg) && Number.isFinite(lastVix) && lastVix > 0) {
+      if (Number.isFinite(lastVix) && lastVix > 0) {
         vixClose = lastVix;
-        vixAvg20 = avg;
-        vixAboveAvg20 = vixClose > vixAvg20;
+        if (Number.isFinite(avg10) && avg10 > 0) {
+          vixSpikeRatio = Number((lastVix / avg10).toFixed(3));
+        }
+        if (vixEndIdx >= 19) {
+          const avg20 = vixPrep.avg20Arr[vixEndIdx];
+          if (Number.isFinite(avg20) && avg20 > 0) {
+            vixAvg20 = avg20;
+            vixAboveAvg20 = vixClose > vixAvg20;
+          }
+        }
       }
     }
   }
@@ -487,13 +577,18 @@ export function computeMarketContextAt(
   return storeResult({
     regime,
     spyAboveEma200,
+    spyAboveEma50,
     spyEma50Rising,
     vixAboveAvg20,
     spyClose: Number(spyClose.toFixed(2)),
     spyEma200: Number.isFinite(ema200Val) ? Number(ema200Val.toFixed(2)) : undefined,
     spyEma50: Number.isFinite(ema50Val) ? Number(ema50Val.toFixed(2)) : undefined,
+    spyRsi2: Number.isFinite(spyRsi2Val) ? Number(spyRsi2Val.toFixed(1)) : undefined,
+    spyRsi5: Number.isFinite(spyRsi5Val) ? Number(spyRsi5Val.toFixed(1)) : undefined,
+    spyRet3Pct,
     vixClose: vixClose !== undefined ? Number(vixClose.toFixed(2)) : undefined,
     vixAvg20: vixAvg20 !== undefined ? Number(vixAvg20.toFixed(2)) : undefined,
+    vixSpikeRatio,
     asOfTime: normalizedBarMs,
   });
 }

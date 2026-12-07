@@ -56,8 +56,6 @@ interface AnalyzerViewProps {
 
 const POPULAR_TICKERS: Record<MarketType, string[]> = {
   stocks: ['AAPL', 'NVDA', 'TSLA', 'MSFT', 'AMZN', 'PLTR', 'AMD', 'SPY'],
-  crypto: ['BTC-USD', 'ETH-USD', 'SOL-USD', 'XRP-USD', 'DOGE-USD', 'AVAX-USD'],
-  forex: ['EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF'],
 };
 
 const HOLD_DAY_PRESETS: { label: string; days: number }[] = [
@@ -184,13 +182,8 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
 
     setError(null);
     const horizon = resolveHoldingDuration(daysVal);
-    const normalized = normalizeSymbol(sym, mkt);
-    const inferredMarket: MarketType =
-      normalized.endsWith('-USD') || normalized.endsWith('-USDT')
-        ? 'crypto'
-        : normalized.endsWith('=X')
-        ? 'forex'
-        : mkt;
+    const normalized = normalizeSymbol(sym, 'stocks');
+    const inferredMarket: MarketType = 'stocks';
 
     const ttPayload = asOfPayload(timeTravel);
     const asOfMs = ttPayload.asOf;
@@ -423,26 +416,10 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
       {/* Search, Market & Holding Duration Bar */}
       <div className="p-2.5 sm:p-3 bg-[#141720] border border-[#232938] rounded-xl flex flex-col gap-2.5 min-w-0">
         <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5 min-w-0">
-          <div className="flex items-center gap-1 p-0.5 bg-[#0c0e14] border border-[#1e2330] rounded-lg self-start max-w-full">
-            {(['stocks', 'crypto', 'forex'] as MarketType[]).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => {
-                  setMarket(m);
-                  const defaultSym = POPULAR_TICKERS[m][0];
-                  setInputSymbol(defaultSym);
-                  setCurrentSymbol(defaultSym);
-                }}
-                className={`px-2.5 py-1 text-[10px] font-medium rounded uppercase tracking-wider transition-colors cursor-pointer ${
-                  market === m
-                    ? 'bg-[#232938] text-white shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {m}
-              </button>
-            ))}
+          <div className="flex items-center px-2.5 py-1 bg-[#0c0e14] border border-[#1e2330] rounded-lg self-start">
+            <span className="text-[10px] font-semibold font-mono text-cyan-300 uppercase tracking-wider">
+              US Stocks
+            </span>
           </div>
 
           <form onSubmit={handleSearch} className="flex items-center gap-1.5 flex-1 min-w-0 lg:max-w-sm">
@@ -453,7 +430,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                 aria-label="Ticker symbol"
                 value={inputSymbol}
                 onChange={(e) => setInputSymbol(e.target.value.toUpperCase())}
-                placeholder={`e.g. ${market === 'stocks' ? 'AAPL, NVDA, or BTC-USD' : market === 'crypto' ? 'BTC-USD or ETH-USD' : 'EURUSD'}`}
+                placeholder="e.g. AAPL, NVDA, MSFT"
                 className="w-full pl-7 pr-2.5 py-1.5 bg-[#0c0e14] border border-[#232938] rounded-lg text-[11px] leading-tight text-slate-100 placeholder-slate-500 font-mono focus:outline-none focus:border-cyan-500/60"
               />
             </div>
@@ -924,9 +901,9 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                     }`}
                   >
                     {data.forwardOutcome.directionalHit === true
-                      ? `SIGNAL HIT (${data.forwardOutcome.signalDirection})`
+                      ? `SIGNAL HIT (${data.forwardOutcome.signalDirection} · Peak After Open)`
                       : data.forwardOutcome.directionalHit === false
-                      ? `SIGNAL MISSED (${data.forwardOutcome.signalDirection})`
+                      ? `SIGNAL MISSED (${data.forwardOutcome.signalDirection} · Peak After Open)`
                       : 'NEUTRAL / WAIT WINDOW'}
                   </span>
                 </div>
@@ -934,35 +911,57 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
                   <div className="p-2 rounded bg-[#0c0f16] border border-[#1f2636]">
                     <div className="text-[9px] text-slate-400 uppercase">
-                      Actual Move{' '}
-                      {data.forwardOutcome.holdDays === 0 && data.market === 'stocks' && (
-                        <span className="text-[8px] text-cyan-400/90 normal-case">(Open → Close)</span>
-                      )}
+                      Peak After Open{' '}
+                      <span className="text-[8px] text-cyan-400/90 normal-case">
+                        ({data.forwardOutcome.signalDirection === 'SELL' ? 'Low vs Entry' : 'High vs Entry'})
+                      </span>
                     </div>
                     <div
                       className={`text-sm font-black tabular-nums mt-0.5 ${
-                        data.forwardOutcome.returnPct > 0
+                        data.forwardOutcome.maxGainPct > 0
                           ? 'text-emerald-400'
-                          : data.forwardOutcome.returnPct < 0
+                          : data.forwardOutcome.maxGainPct < 0
                           ? 'text-rose-400'
                           : 'text-slate-300'
                       }`}
                     >
-                      {data.forwardOutcome.returnPct > 0 ? '+' : ''}
-                      {data.forwardOutcome.returnPct}%
-                    </div>
-                  </div>
-                  <div className="p-2 rounded bg-[#0c0f16] border border-[#1f2636]">
-                    <div className="text-[9px] text-slate-400 uppercase">Window End Price</div>
-                    <div className="text-xs sm:text-sm font-bold text-slate-200 tabular-nums mt-0.5">
-                      {formatPrice(data.forwardOutcome.endPrice)}
-                    </div>
-                  </div>
-                  <div className="p-2 rounded bg-[#0c0f16] border border-[#1f2636]">
-                    <div className="text-[9px] text-slate-400 uppercase">Max Favorable</div>
-                    <div className="text-xs sm:text-sm font-bold text-emerald-300 tabular-nums mt-0.5">
                       {data.forwardOutcome.maxGainPct > 0 ? '+' : ''}
                       {data.forwardOutcome.maxGainPct}%
+                    </div>
+                  </div>
+                  <div className="p-2 rounded bg-[#0c0f16] border border-[#1f2636]">
+                    <div className="text-[9px] text-slate-400 uppercase">
+                      {data.forwardOutcome.signalDirection === 'SELL' ? 'Lowest Price' : 'Highest Price'}
+                    </div>
+                    <div className="text-xs sm:text-sm font-bold text-slate-200 tabular-nums mt-0.5">
+                      {formatPrice(
+                        data.forwardOutcome.signalDirection === 'SELL'
+                          ? data.forwardOutcome.minLow
+                          : data.forwardOutcome.maxHigh
+                      )}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded bg-[#0c0f16] border border-[#1f2636]">
+                    <div className="text-[9px] text-slate-400 uppercase">
+                      Close Move{' '}
+                      {data.forwardOutcome.holdDays === 0 && data.market === 'stocks' && (
+                        <span className="text-[8px] text-slate-500 normal-case">(Open → Close)</span>
+                      )}
+                    </div>
+                    <div
+                      className={`text-xs sm:text-sm font-bold tabular-nums mt-0.5 ${
+                        data.forwardOutcome.returnPct > 0
+                          ? 'text-emerald-300'
+                          : data.forwardOutcome.returnPct < 0
+                          ? 'text-rose-300'
+                          : 'text-slate-300'
+                      }`}
+                    >
+                      {data.forwardOutcome.returnPct > 0 ? '+' : ''}
+                      {data.forwardOutcome.returnPct}%{' '}
+                      <span className="text-[10px] text-slate-400 font-normal">
+                        ({formatPrice(data.forwardOutcome.endPrice)})
+                      </span>
                     </div>
                   </div>
                   <div className="p-2 rounded bg-[#0c0f16] border border-[#1f2636]">
@@ -977,8 +976,24 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                 <div className="text-[9.5px] text-slate-400 flex flex-wrap justify-between gap-2">
                   <span>
                     {data.forwardOutcome.holdDays === 0 && data.market === 'stocks'
-                      ? `Market Open @ ${formatPrice(data.forwardOutcome.entryPrice)} → Close (pre-market excluded, ${data.forwardOutcome.barsTracked} RTH bar(s))`
-                      : `Entry @ ${formatPrice(data.forwardOutcome.entryPrice)} → Tracked ${data.forwardOutcome.barsTracked} closed bar(s) over ${data.forwardOutcome.holdDays}d horizon`}
+                      ? `Market Open @ ${formatPrice(data.forwardOutcome.entryPrice)} → Peak ${
+                          data.forwardOutcome.signalDirection === 'SELL' ? 'Low' : 'High'
+                        } ${formatPrice(
+                          data.forwardOutcome.signalDirection === 'SELL'
+                            ? data.forwardOutcome.minLow
+                            : data.forwardOutcome.maxHigh
+                        )} · Close ${formatPrice(data.forwardOutcome.endPrice)} (pre-market excluded, ${
+                          data.forwardOutcome.barsTracked
+                        } RTH bar(s))`
+                      : `Entry @ ${formatPrice(data.forwardOutcome.entryPrice)} → Peak ${
+                          data.forwardOutcome.signalDirection === 'SELL' ? 'Low' : 'High'
+                        } ${formatPrice(
+                          data.forwardOutcome.signalDirection === 'SELL'
+                            ? data.forwardOutcome.minLow
+                            : data.forwardOutcome.maxHigh
+                        )} · End ${formatPrice(data.forwardOutcome.endPrice)} (${
+                          data.forwardOutcome.barsTracked
+                        } closed bar(s) over ${data.forwardOutcome.holdDays}d horizon)`}
                   </span>
                   <span>Window ended {formatAsOfTimestamp(data.forwardOutcome.windowEndTime, activeAsOfTz)}</span>
                 </div>

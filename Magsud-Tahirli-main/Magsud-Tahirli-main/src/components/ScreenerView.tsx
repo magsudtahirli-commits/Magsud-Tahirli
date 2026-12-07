@@ -1,17 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   MarketType,
-  PrecisionMode,
   ScreenerFilterOptions,
   ScreenerOrderTypeFilter,
   ScreenerRow,
 } from '../types/market';
 import { formatPrice } from '../engine/indicators';
-import {
-  DEFAULT_MIN_WIN_RATE,
-  resolveHoldingDuration,
-  SNIPER_MIN_CONFIDENCE,
-} from '../engine/precisionFilter';
+import { resolveHoldingDuration } from '../engine/precisionFilter';
 import { computeProjectedMove } from '../engine/orderExecution';
 import { SIGNAL_CHOICES_MAP } from '../engine/screenerEngine';
 import { asOfPayload, getAsOfMs } from '../engine/timeTravel';
@@ -85,7 +80,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   const [sectorKeyword, setSectorKeyword] = useState('ALL');
   const [signalChoice, setSignalChoice] = useState<'1' | '2' | '3' | '4' | '5' | '6'>('2');
   const [orderTypeFilter, setOrderTypeFilter] = useState<ScreenerOrderTypeFilter>('all');
-  const [precisionMode, setPrecisionMode] = useState<PrecisionMode>('standard');
   const [targetLimitPrice, setTargetLimitPrice] = useState('');
   const [minAvgVolume, setMinAvgVolume] = useState('0');
   const [targetProfitPct, setTargetProfitPct] = useState('');
@@ -198,8 +192,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
       limitPrice: !isNaN(parsedLimit) && parsedLimit > 0 ? parsedLimit : null,
       minAvgVolume: parseFloat(minAvgVolume) || 0,
       minConfidence: 0,
-      minWinRate: precisionMode === 'sniper' && signalChoice !== '5' ? DEFAULT_MIN_WIN_RATE : 0,
-      precisionMode: signalChoice === '5' ? 'standard' : precisionMode,
+      minWinRate: 0,
+      precisionMode: 'standard',
       targetProfitPct: isNaN(profitGoal) ? 0 : Math.max(0, profitGoal),
       volatilityRatings: selectedVolRatings.length > 0 ? selectedVolRatings : undefined,
     };
@@ -1105,42 +1099,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
 
         <div className="px-3 py-1.5 bg-emerald-500/10 border border-emerald-500/30 rounded-lg text-[10px] font-mono text-emerald-300 leading-snug flex flex-wrap items-center justify-between gap-2">
           <span>
-            {precisionMode === 'sniper'
-              ? `Sniper Strict Gate Active: ADX ≥ 20, Conf ≥ ${SNIPER_MIN_CONFIDENCE}%, R:R ≥ 1.8, Win Rate ≥ ${DEFAULT_MIN_WIN_RATE}%, PF ≥ 1.25, 4-Pillar Framework & zero hard warnings.`
-              : `Standard Precision Gate Active: includes all setups matching your signal passing 4-Pillar Framework validation, False-Signal Filtering & Volume Anti-Fakeout checks.`}
+            Precision Filter Active: includes setups matching your selected signal, target gain &amp; risk filters with data-integrity and trap protection.
           </span>
-          <div
-            role="group"
-            aria-label="Precision gate strictness"
-            className="inline-flex items-center gap-1 p-0.5 bg-[#0a0c12] border border-[#1e2536] rounded shrink-0"
-          >
-            <button
-              type="button"
-              data-testid="precision-mode-standard"
-              aria-pressed={precisionMode === 'standard'}
-              onClick={() => setPrecisionMode('standard')}
-              className={`px-2 py-0.5 rounded text-[9.5px] font-semibold transition-colors cursor-pointer ${
-                precisionMode === 'standard'
-                  ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-500/40'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Standard
-            </button>
-            <button
-              type="button"
-              data-testid="precision-mode-sniper"
-              aria-pressed={precisionMode === 'sniper'}
-              onClick={() => setPrecisionMode('sniper')}
-              className={`px-2 py-0.5 rounded text-[9.5px] font-semibold transition-colors cursor-pointer ${
-                precisionMode === 'sniper'
-                  ? 'bg-amber-500/25 text-amber-200 border border-amber-500/40'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Sniper (Strict)
-            </button>
-          </div>
         </div>
 
         {/* Live Progress Bar while scanning */}
@@ -1252,7 +1212,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#181d29] bg-[#0c0e14]">
-                  {filteredResults.slice(0, visibleLimit).map((r) => {
+                  {filteredResults.slice(0, visibleLimit).map((r, idx) => {
                     const isBuy = r.Signal === 'STRONG BUY' || r.Signal === 'BUY / BULLISH BIAS';
                     const isSell = r.Signal === 'STRONG SELL' || r.Signal === 'SELL / BEARISH BIAS';
                     const isStrong = r.Signal.includes('STRONG');
@@ -1265,7 +1225,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
 
                     return (
                       <tr
-                        key={r.Ticker}
+                        key={`${r.Ticker}-${r.Market}-${idx}`}
                         onClick={() => setSelectedRow(r)}
                         className={`hover:bg-[#151924] cursor-pointer transition-colors ${
                           selectedRow?.Ticker === r.Ticker ? 'bg-[#181e2b]' : ''

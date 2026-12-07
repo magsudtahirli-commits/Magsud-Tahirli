@@ -123,7 +123,7 @@ test('synthesizeIntradayDailyBar builds partial mid-session candle strictly from
   assert.equal(combined[1].volume, 5500);
 });
 
-test('computeForwardOutcome verifies directional accuracy strictly on post-asOf bars', () => {
+test('computeForwardOutcome verifies directional accuracy strictly on post-asOf bars using peak after open', () => {
   const t0 = nyWallClockToUtcMs(2026, 10, 14, 9, 30);
   const t1 = nyWallClockToUtcMs(2026, 10, 15, 9, 30);
   const t2 = nyWallClockToUtcMs(2026, 10, 16, 9, 30);
@@ -131,7 +131,7 @@ test('computeForwardOutcome verifies directional accuracy strictly on post-asOf 
 
   const fullCandles: OHLCV[] = [
     { time: t0, open: 98, high: 101, low: 97, close: 100, volume: 1000 },
-    { time: t1, open: 100, high: 104, low: 99, close: 103, volume: 1100 },
+    { time: t1, open: 100, high: 104, low: 100, close: 103, volume: 1100 },
     { time: t2, open: 103, high: 108, low: 102, close: 106, volume: 1200 },
   ];
 
@@ -139,12 +139,24 @@ test('computeForwardOutcome verifies directional accuracy strictly on post-asOf 
   assert.ok(buyOutcome);
   assert.equal(buyOutcome.returnPct, 6);
   assert.equal(buyOutcome.maxGainPct, 8);
-  assert.equal(buyOutcome.maxDrawdownPct, -1);
+  assert.equal(buyOutcome.maxDrawdownPct, 0);
   assert.equal(buyOutcome.directionalHit, true);
 
+  // Price never dipped below 100 entry -> SELL missed
   const sellOutcome = computeForwardOutcome(fullCandles, asOf, 100, 3, 'STRONG SELL', '1d', 'stocks');
   assert.ok(sellOutcome);
   assert.equal(sellOutcome.directionalHit, false);
+
+  // BUY hits when stock rallies above entry after open even if it later fades to close negative
+  const fadedBuyCandles: OHLCV[] = [
+    { time: t0, open: 98, high: 101, low: 97, close: 100, volume: 1000 },
+    { time: t1, open: 100, high: 107, low: 96, close: 97, volume: 1100 },
+  ];
+  const fadedBuy = computeForwardOutcome(fadedBuyCandles, asOf, 100, 1, 'STRONG BUY', '1d', 'stocks');
+  assert.ok(fadedBuy);
+  assert.equal(fadedBuy.returnPct, -3);
+  assert.equal(fadedBuy.maxGainPct, 7);
+  assert.equal(fadedBuy.directionalHit, true);
 });
 
 test('timeTravelStore, buildAsOfPromptBlock, and sliceMtfBundleAsOf behave deterministically', () => {
@@ -179,7 +191,7 @@ test('timeTravelStore, buildAsOfPromptBlock, and sliceMtfBundleAsOf behave deter
   assert.equal(buildAsOfPromptBlock(null, 'America/New_York'), '');
 });
 
-test('computeForwardOutcome ignores pre-market and after-hours for same-day (holdDays = 0) stock trading and measures Market Open -> Close', () => {
+test('computeForwardOutcome ignores pre-market/after-hours and evaluates same-day HIT/MISS by highest point after market open', () => {
   const pre0700 = zonedToEpochMs('2026-10-15', '07:00', 'America/New_York');
   const pre0915 = zonedToEpochMs('2026-10-15', '09:15', 'America/New_York');
   const rth0930 = zonedToEpochMs('2026-10-15', '09:30', 'America/New_York');
@@ -193,18 +205,19 @@ test('computeForwardOutcome ignores pre-market and after-hours for same-day (hol
     // Massive pre-market gap from prior close 100 -> 110 (MUST be ignored in same-day move)
     { time: pre0700, open: 101, high: 108, low: 95, close: 106, volume: 200 },
     { time: pre0915, open: 106, high: 115, low: 105, close: 110, volume: 300 },
-    // Regular session: Opens @ 110.00, High 122.00, Low 108.90, Closes @ 121.00 => strictly +10.00%
-    { time: rth0930, open: 110, high: 114, low: 108.9, close: 113, volume: 2000 },
+    // Regular session: Opens @ 110.00, High 122.00, Low 110.00, Closes @ 105.00 (-4.55% at close, +10.91% peak after open)
+    { time: rth0930, open: 110, high: 114, low: 110, close: 113, volume: 2000 },
     { time: rth1200, open: 113, high: 122, low: 112, close: 118, volume: 2500 },
-    { time: rth1545, open: 118, high: 121.5, low: 117.5, close: 121, volume: 3000 },
+    { time: rth1545, open: 118, high: 119, low: 104, close: 105, volume: 3000 },
     // After-hours volatility & next day MUST be ignored
-    { time: ah1600, open: 121, high: 140, low: 80, close: 90, volume: 500 },
+    { time: ah1600, open: 105, high: 140, low: 80, close: 90, volume: 500 },
     { time: ah1800, open: 90, high: 95, low: 85, close: 88, volume: 400 },
     { time: next0930, open: 88, high: 92, low: 82, close: 84, volume: 1800 },
   ];
 
-  // Even when evaluated during pre-market at 08:00 ET with prior reference price 100,
-  // same-day actual move must measure strictly 09:30 open (110) -> 16:00 close (121) = +10%.
+  // Evaluated during pre-market at 08:00 ET:
+  // Even though session closed below market open (105 vs 110 = -4.55%), the highest point after open
+  // reached 122 (+10.91%), so BUY is a HIT!
   const asOfPremarket = zonedToEpochMs('2026-10-15', '08:00', 'America/New_York');
   const outcomeFromPremarket = computeForwardOutcome(
     intradayCandles,
@@ -219,40 +232,56 @@ test('computeForwardOutcome ignores pre-market and after-hours for same-day (hol
   assert.equal(outcomeFromPremarket.holdDays, 0);
   assert.equal(outcomeFromPremarket.barsTracked, 3);
   assert.equal(outcomeFromPremarket.entryPrice, 110);
-  assert.equal(outcomeFromPremarket.endPrice, 121);
-  assert.equal(outcomeFromPremarket.returnPct, 10);
+  assert.equal(outcomeFromPremarket.endPrice, 105);
+  assert.equal(outcomeFromPremarket.maxHigh, 122);
+  assert.equal(outcomeFromPremarket.returnPct, -4.55);
   assert.equal(outcomeFromPremarket.maxGainPct, Number((((122 - 110) / 110) * 100).toFixed(2)));
-  assert.equal(outcomeFromPremarket.maxDrawdownPct, -1);
   assert.equal(outcomeFromPremarket.directionalHit, true);
 
-  // Also test when asOf is right at 09:30 open
-  const asOfOpen = zonedToEpochMs('2026-10-15', '09:30', 'America/New_York');
-  const outcomeFromOpen = computeForwardOutcome(
-    intradayCandles,
-    asOfOpen,
-    100,
-    0,
-    'STRONG SELL',
-    '15m',
-    'stocks'
-  );
-  assert.ok(outcomeFromOpen);
-  assert.equal(outcomeFromOpen.entryPrice, 110);
-  assert.equal(outcomeFromOpen.endPrice, 121);
-  assert.equal(outcomeFromOpen.returnPct, 10);
-  assert.equal(outcomeFromOpen.directionalHit, false);
+  // If a stock opens at 110 and NEVER goes above 110 after open, BUY is a MISS
+  const neverAboveOpen: OHLCV[] = [
+    { time: rth0930, open: 110, high: 110, low: 107, close: 108, volume: 2000 },
+    { time: rth1200, open: 108, high: 109.5, low: 106, close: 109, volume: 2500 },
+  ];
+  const missedBuy = computeForwardOutcome(neverAboveOpen, asOfPremarket, 100, 0, 'STRONG BUY', '15m', 'stocks');
+  assert.ok(missedBuy);
+  assert.equal(missedBuy.maxHigh, 110);
+  assert.equal(missedBuy.maxGainPct, 0);
+  assert.equal(missedBuy.directionalHit, false);
 
-  // Daily bars on same-day stocks also measure open -> close of the target RTH day
+  // Also test SELL when price stays at/above open (110+) after open -> SELL MISS
+  const alwaysAboveOpen: OHLCV[] = [
+    { time: rth0930, open: 110, high: 114, low: 110, close: 113, volume: 2000 },
+    { time: rth1200, open: 113, high: 122, low: 112, close: 118, volume: 2500 },
+  ];
+  const asOfOpen = zonedToEpochMs('2026-10-15', '09:30', 'America/New_York');
+  const outcomeSellMiss = computeForwardOutcome(alwaysAboveOpen, asOfOpen, 110, 0, 'STRONG SELL', '15m', 'stocks');
+  assert.ok(outcomeSellMiss);
+  assert.equal(outcomeSellMiss.entryPrice, 110);
+  assert.equal(outcomeSellMiss.directionalHit, false);
+
+  // Mid-session evaluation at 12:00 ET excludes earlier 09:30 bar and evaluates against 12:00 entryPrice
+  const asOfNoon = zonedToEpochMs('2026-10-15', '12:00', 'America/New_York');
+  const middayOutcome = computeForwardOutcome(intradayCandles, asOfNoon, 113, 0, 'STRONG BUY', '15m', 'stocks');
+  assert.ok(middayOutcome);
+  assert.equal(middayOutcome.barsTracked, 2); // 12:00 and 15:45 bars only
+  assert.equal(middayOutcome.entryPrice, 113);
+  assert.equal(middayOutcome.maxHigh, 122);
+  assert.equal(middayOutcome.directionalHit, true);
+
+  // Daily bars on same-day stocks also evaluate highest point vs open
   const d0 = nyWallClockToUtcMs(2026, 10, 14, 9, 30);
   const d1 = nyWallClockToUtcMs(2026, 10, 15, 9, 30);
   const dailyCandles: OHLCV[] = [
     { time: d0, open: 99, high: 102, low: 98, close: 100, volume: 10000 },
-    { time: d1, open: 105, high: 118, low: 104, close: 115.5, volume: 12000 },
+    { time: d1, open: 105, high: 118, low: 104, close: 102, volume: 12000 },
   ];
   const dailySameDay = computeForwardOutcome(dailyCandles, asOfPremarket, 100, 0, 'STRONG BUY', '1d', 'stocks');
   assert.ok(dailySameDay);
   assert.equal(dailySameDay.entryPrice, 105);
-  assert.equal(dailySameDay.endPrice, 115.5);
-  assert.equal(dailySameDay.returnPct, 10);
+  assert.equal(dailySameDay.endPrice, 102);
+  assert.equal(dailySameDay.maxHigh, 118);
+  assert.equal(dailySameDay.directionalHit, true);
 });
+
 

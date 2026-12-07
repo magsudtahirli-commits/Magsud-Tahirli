@@ -184,18 +184,18 @@ export function buildConfidenceCalibrationReport(
   };
 }
 
-export function resolveHorizonBarsCount(holdDays: number, timeframe: Timeframe, market: MarketType): number {
+export function resolveHorizonBarsCount(holdDays: number, timeframe: Timeframe, _market: MarketType = 'stocks'): number {
   const d = Number.isFinite(holdDays) ? Math.max(0, Math.min(365, Math.round(holdDays))) : 14;
   if (timeframe === '1m') return d === 0 ? 120 : clamp(d * 390, 60, 390);
   if (timeframe === '5m') return d === 0 ? 60 : clamp(d * 78, 24, 240);
   if (timeframe === '15m') {
-    if (d === 0) return market === 'crypto' ? 48 : 26;
+    if (d === 0) return 26;
     return clamp(Math.round(d * 26), 12, 180);
   }
   if (timeframe === '30m') return d === 0 ? 13 : clamp(Math.round(d * 13), 8, 120);
-  if (timeframe === '1h') return clamp(Math.round(Math.max(1, d) * (market === 'crypto' ? 24 : 6.5)), 6, 96);
-  if (timeframe === '4h') return clamp(Math.round(Math.max(1, d) * (market === 'crypto' ? 6 : 2)), 4, 60);
-  return clamp(Math.round(Math.max(1, d) * (market === 'stocks' ? 0.72 : 1)), 2, 120);
+  if (timeframe === '1h') return clamp(Math.round(Math.max(1, d) * 6.5), 6, 96);
+  if (timeframe === '4h') return clamp(Math.round(Math.max(1, d) * 2), 4, 60);
+  return clamp(Math.round(Math.max(1, d) * 0.72), 2, 120);
 }
 
 export function formatHorizonLabel(holdDays: number): string {

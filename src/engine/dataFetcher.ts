@@ -27,12 +27,6 @@ function getAlphaVantageApiKey(): string | null {
   return key && key.length >= 8 ? key : null;
 }
 
-const BINANCE_BASES = [
-  'https://api.binance.com',
-  'https://data-api.binance.vision',
-  'https://api1.binance.com',
-];
-
 const YAHOO_TIMEFRAME_MAP: Record<Timeframe, { interval: string; range: string }> = {
   '1m': { interval: '1m', range: '7d' },
   '5m': { interval: '5m', range: '60d' },
@@ -41,16 +35,6 @@ const YAHOO_TIMEFRAME_MAP: Record<Timeframe, { interval: string; range: string }
   '1h': { interval: '60m', range: '6mo' },
   '4h': { interval: '60m', range: '1y' },
   '1d': { interval: '1d', range: '2y' },
-};
-
-const BINANCE_INTERVAL_MAP: Record<Timeframe, string> = {
-  '1m': '1m',
-  '5m': '5m',
-  '15m': '15m',
-  '30m': '30m',
-  '1h': '1h',
-  '4h': '4h',
-  '1d': '1d',
 };
 
 interface FetchResultInternal {
@@ -70,58 +54,6 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
       signal.addEventListener('abort', onAbort, { once: true });
     }
   });
-}
-
-/**
- * Fetch Binance Klines for Crypto (500-1000 bars for full EMA200 + walk-forward ML warmup)
- */
-export async function fetchBinanceKlines(
-  symbol: string,
-  timeframe: Timeframe,
-  externalSignal?: AbortSignal,
-  timeoutMs: number = 5000,
-  endTimeMs?: number
-): Promise<OHLCV[] | null> {
-  const interval = BINANCE_INTERVAL_MAP[timeframe];
-  const deadline = Date.now() + timeoutMs;
-  const endQuery = typeof endTimeMs === 'number' && Number.isFinite(endTimeMs) ? `&endTime=${Math.floor(endTimeMs)}` : '';
-  for (const base of BINANCE_BASES) {
-    if (externalSignal?.aborted) return null;
-    const remaining = deadline - Date.now();
-    if (remaining < 400) break;
-    try {
-      const url = `${base}/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=1000${endQuery}`;
-      const timeoutSig = AbortSignal.timeout(remaining);
-      const signal = externalSignal ? AbortSignal.any([externalSignal, timeoutSig]) : timeoutSig;
-      const res = await fetch(url, {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        signal,
-      });
-      if (!res.ok) continue;
-
-      const raw = await res.json();
-      if (!Array.isArray(raw) || raw.length === 0) continue;
-
-      const parsed: OHLCV[] = raw
-        .map((r: any) => ({
-          time: Number(r[0]),
-          open: parseFloat(r[1]),
-          high: parseFloat(r[2]),
-          low: parseFloat(r[3]),
-          close: parseFloat(r[4]),
-          volume: parseFloat(r[5]),
-        }))
-        .filter((c) => c.close > 0 && isFinite(c.close));
-
-      const validated = validateAndCleanCandles(parsed, timeframe, 'crypto', endTimeMs ?? Date.now());
-      if (validated.candles.length >= 50) {
-        return validated.candles;
-      }
-    } catch {
-      // try next base
-    }
-  }
-  return null;
 }
 
 async function fetchYahooChartInternal(
@@ -319,32 +251,10 @@ export async function fetchAlphaVantageCandles(
     if (externalSignal?.aborted) return null;
     try {
       const cleanSym = symbol.trim().toUpperCase();
-      let query = '';
-      if (market === 'forex') {
-        const pair = cleanSym.replace(/=X$/i, '').replace(/[^A-Z]/g, '');
-        if (pair.length !== 6) return null;
-        const fromSym = pair.slice(0, 3);
-        const toSym = pair.slice(3, 6);
-        if (timeframe === '1d') {
-          query = `function=FX_DAILY&from_symbol=${fromSym}&to_symbol=${toSym}&outputsize=compact`;
-        } else {
-          query = `function=FX_INTRADAY&from_symbol=${fromSym}&to_symbol=${toSym}&interval=${AV_INTRADAY_MAP[timeframe]}&outputsize=compact`;
-        }
-      } else if (market === 'crypto') {
-        const base = cleanSym.replace(/-(USD|USDT)$/i, '').replace(/(USDT|USDC|BUSD|FDUSD)$/i, '');
-        if (!base) return null;
-        if (timeframe === '1d') {
-          query = `function=DIGITAL_CURRENCY_DAILY&symbol=${encodeURIComponent(base)}&market=USD`;
-        } else {
-          query = `function=CRYPTO_INTRADAY&symbol=${encodeURIComponent(base)}&market=USD&interval=${AV_INTRADAY_MAP[timeframe]}&outputsize=compact`;
-        }
-      } else {
-        if (timeframe === '1d') {
-          query = `function=TIME_SERIES_DAILY&symbol=${encodeURIComponent(cleanSym)}&outputsize=compact`;
-        } else {
-          query = `function=TIME_SERIES_INTRADAY&symbol=${encodeURIComponent(cleanSym)}&interval=${AV_INTRADAY_MAP[timeframe]}&outputsize=compact`;
-        }
-      }
+      const query =
+        timeframe === '1d'
+          ? `function=TIME_SERIES_DAILY&symbol=${encodeURIComponent(cleanSym)}&outputsize=compact`
+          : `function=TIME_SERIES_INTRADAY&symbol=${encodeURIComponent(cleanSym)}&interval=${AV_INTRADAY_MAP[timeframe]}&outputsize=compact`;
 
       const url = `https://www.alphavantage.co/query?${query}&apikey=${encodeURIComponent(apiKey)}`;
       const timeoutSig = AbortSignal.timeout(timeoutMs);
@@ -387,7 +297,7 @@ export async function fetchAlphaVantageCandles(
         const high = parseFloat(bar['2. high'] ?? bar['2a. high (USD)'] ?? '');
         const low = parseFloat(bar['3. low'] ?? bar['3a. low (USD)'] ?? '');
         const close = parseFloat(bar['4. close'] ?? bar['4a. close (USD)'] ?? '');
-        const volume = market === 'forex' ? 0 : parseFloat(bar['5. volume'] ?? '0') || 0;
+        const volume = parseFloat(bar['5. volume'] ?? '0') || 0;
         if (open > 0 && high > 0 && low > 0 && close > 0 && isFinite(close)) {
           rawCandles.push({ time, open, high, low, close, volume });
         }
@@ -457,38 +367,6 @@ export function generateRealisticCandles(
   const known = US_MARKET_DIRECTORY.find((item) => item.Symbol === s);
   if (known && known.Price) {
     basePrice = known.Price;
-  } else if (s.includes('BTC')) {
-    basePrice = 90500;
-    volatility = 0.02;
-    volumeBase = 45000;
-  } else if (s.includes('ETH')) {
-    basePrice = 3300;
-    volatility = 0.025;
-    volumeBase = 80000;
-  } else if (s.includes('SOL')) {
-    basePrice = 210;
-    volatility = 0.035;
-    volumeBase = 120000;
-  } else if (s.includes('EURUSD')) {
-    basePrice = 1.054;
-    volatility = 0.003;
-    volumeBase = 0;
-  } else if (s.includes('GBPUSD')) {
-    basePrice = 1.265;
-    volatility = 0.004;
-    volumeBase = 0;
-  } else if (s.includes('USDJPY')) {
-    basePrice = 154.2;
-    volatility = 0.005;
-    volumeBase = 0;
-  } else if (market === 'forex') {
-    basePrice = 1.15;
-    volatility = 0.004;
-    volumeBase = 0;
-  } else if (market === 'crypto') {
-    basePrice = 25.0;
-    volatility = 0.03;
-    volumeBase = 500000;
   }
 
   let seed = 0;
@@ -548,13 +426,13 @@ export function generateRealisticCandles(
 }
 
 function resolveHistoricalFetchWindow(
-  market: MarketType,
+  _market: MarketType,
   timeframe: Timeframe,
   asOfMs?: number | null
-): { yahooRange: string; binanceEndTime?: number; windowTag: string } {
+): { yahooRange: string; windowTag: string } {
   const defaultRange = YAHOO_TIMEFRAME_MAP[timeframe].range;
   if (asOfMs == null || !Number.isFinite(asOfMs)) {
-    return { yahooRange: defaultRange, binanceEndTime: undefined, windowTag: 'live' };
+    return { yahooRange: defaultRange, windowTag: 'live' };
   }
 
   const now = Date.now();
@@ -567,31 +445,8 @@ function resolveHistoricalFetchWindow(
     yahooRange = '2y';
   }
 
-  if (market === 'crypto') {
-    const tfMsMap: Record<Timeframe, number> = {
-      '1m': 60_000,
-      '5m': 300_000,
-      '15m': 900_000,
-      '30m': 1_800_000,
-      '1h': 3_600_000,
-      '4h': 14_400_000,
-      '1d': 86_400_000,
-    };
-    const tfMs = tfMsMap[timeframe] || 86_400_000;
-    const barsSinceAsOf = (now - asOfMs) / tfMs;
-    if (barsSinceAsOf > 650) {
-      const binanceEndTime = Math.min(now, Math.round(asOfMs + 45 * Math.max(tfMs, 86_400_000)));
-      return {
-        yahooRange,
-        binanceEndTime,
-        windowTag: `${yahooRange}:end${Math.floor(binanceEndTime / 86_400_000)}`,
-      };
-    }
-  }
-
   return {
     yahooRange,
-    binanceEndTime: undefined,
     windowTag: yahooRange === defaultRange ? 'live' : yahooRange,
   };
 }
@@ -641,7 +496,7 @@ export async function getMarketCandlesStrict(
 ): Promise<OHLCV[] | null> {
   if (externalSignal?.aborted) return null;
 
-  const { yahooRange, binanceEndTime, windowTag } = resolveHistoricalFetchWindow(market, timeframe, options.asOfMs);
+  const { yahooRange, windowTag } = resolveHistoricalFetchWindow(market, timeframe, options.asOfMs);
   const cacheKey = `${symbol}:${market}:${timeframe}:${windowTag}`;
   const now = Date.now();
   const cached = memoryCache.get(cacheKey);
@@ -668,53 +523,17 @@ export async function getMarketCandlesStrict(
     let transient = false;
 
     if (!externalSignal?.aborted) {
-      if (market === 'crypto' || symbol.includes('-USD')) {
-        if (symbol.includes('-')) {
-          const res = await fetchYahooChartInternal(
-            symbol,
-            timeframe,
-            minBars,
-            externalSignal,
-            timeoutMs,
-            'crypto',
-            yahooRange
-          );
-          candles = res.candles;
-          transient = res.transient;
-          if (!candles && !externalSignal?.aborted) {
-            const binanceSym = symbol.replace('-USD', 'USDT');
-            candles = await fetchBinanceKlines(binanceSym, timeframe, externalSignal, timeoutMs, binanceEndTime);
-          }
-        } else {
-          candles = await fetchBinanceKlines(symbol, timeframe, externalSignal, timeoutMs, binanceEndTime);
-          if (!candles && !externalSignal?.aborted) {
-            const base = symbol.replace(/(USDT|USDC|BUSD|FDUSD)$/, '');
-            const res = await fetchYahooChartInternal(
-              `${base}-USD`,
-              timeframe,
-              minBars,
-              externalSignal,
-              timeoutMs,
-              'crypto',
-              yahooRange
-            );
-            candles = res.candles;
-            transient = res.transient;
-          }
-        }
-      } else {
-        const res = await fetchYahooChartInternal(
-          symbol,
-          timeframe,
-          minBars,
-          externalSignal,
-          timeoutMs,
-          market,
-          yahooRange
-        );
-        candles = res.candles;
-        transient = res.transient;
-      }
+      const res = await fetchYahooChartInternal(
+        symbol,
+        timeframe,
+        minBars,
+        externalSignal,
+        timeoutMs,
+        market,
+        yahooRange
+      );
+      candles = res.candles;
+      transient = res.transient;
     }
 
     if (!candles && allowAlphaVantageFallback && minBars <= 100 && !externalSignal?.aborted) {

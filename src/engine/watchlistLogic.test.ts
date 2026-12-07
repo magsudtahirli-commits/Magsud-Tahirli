@@ -50,22 +50,22 @@ test('first evaluation establishes baseline without triggering a change notifica
 
 test('ANY_CHANGE triggers notification whenever signal changes and ignores unchanged polls', () => {
   const base = {
-    ...createWatchlistItem({ symbol: 'BTC-USD', market: 'crypto', holdDays: 7, triggerMode: 'ANY_CHANGE', id: 'wl_3' }),
+    ...createWatchlistItem({ symbol: 'AMD', market: 'stocks', holdDays: 7, triggerMode: 'ANY_CHANGE', id: 'wl_3' }),
     lastSignal: 'NEUTRAL / WAIT' as const,
-    lastPrice: 90000,
+    lastPrice: 140,
   };
 
-  const unchanged = evaluateWatchlistTransition(base, { signal: 'NEUTRAL / WAIT', price: 90100 });
+  const unchanged = evaluateWatchlistTransition(base, { signal: 'NEUTRAL / WAIT', price: 141 });
   assert.equal(unchanged.notification, null);
 
   const changed = evaluateWatchlistTransition(unchanged.updatedItem, {
     signal: 'STRONG BUY',
-    price: 92500,
+    price: 152,
   });
   assert.ok(changed.notification);
   assert.equal(changed.notification?.fromSignal, 'NEUTRAL / WAIT');
   assert.equal(changed.notification?.toSignal, 'STRONG BUY');
-  assert.match(changed.notification!.message, /BTC-USD/);
+  assert.match(changed.notification!.message, /AMD/);
   assert.match(changed.notification!.message, /NEUTRAL \/ WAIT -> STRONG BUY/);
 });
 

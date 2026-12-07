@@ -253,43 +253,6 @@ export const US_MARKET_DIRECTORY: StockUniverseItem[] = [
   { Symbol: 'SOXX', Name: 'iShares Semiconductor ETF', Sector: 'ETFs', Industry: 'Sector ETF', Price: 215.0 },
 ];
 
-/**
- * Top Cryptocurrencies (yfinance "-USD" style)
- */
-export const CRYPTO_DIRECTORY: StockUniverseItem[] = [
-  { Symbol: 'BTC-USD', Name: 'Bitcoin', Sector: 'Crypto', Industry: 'Store of Value (L1)', Price: 90000 },
-  { Symbol: 'ETH-USD', Name: 'Ethereum', Sector: 'Crypto', Industry: 'Smart Contracts (L1)', Price: 3250 },
-  { Symbol: 'SOL-USD', Name: 'Solana', Sector: 'Crypto', Industry: 'High-Throughput (L1)', Price: 210 },
-  { Symbol: 'BNB-USD', Name: 'BNB', Sector: 'Crypto', Industry: 'Exchange Ecosystem', Price: 630 },
-  { Symbol: 'XRP-USD', Name: 'XRP', Sector: 'Crypto', Industry: 'Payments Network', Price: 0.85 },
-  { Symbol: 'DOGE-USD', Name: 'Dogecoin', Sector: 'Crypto', Industry: 'Meme & Payments', Price: 0.38 },
-  { Symbol: 'ADA-USD', Name: 'Cardano', Sector: 'Crypto', Industry: 'Smart Contracts (L1)', Price: 0.58 },
-  { Symbol: 'AVAX-USD', Name: 'Avalanche', Sector: 'Crypto', Industry: 'Subnet Platform (L1)', Price: 35 },
-  { Symbol: 'SUI-USD', Name: 'Sui', Sector: 'Crypto', Industry: 'Move-VM (L1)', Price: 3.2 },
-  { Symbol: 'LINK-USD', Name: 'Chainlink', Sector: 'Crypto', Industry: 'Oracle Network', Price: 14.5 },
-  { Symbol: 'NEAR-USD', Name: 'NEAR Protocol', Sector: 'Crypto', Industry: 'Sharded L1 & AI', Price: 5.6 },
-  { Symbol: 'APT-USD', Name: 'Aptos', Sector: 'Crypto', Industry: 'Move-VM (L1)', Price: 11.8 },
-  { Symbol: 'TAO-USD', Name: 'Bittensor', Sector: 'Crypto', Industry: 'Decentralized AI', Price: 520 },
-  { Symbol: 'RENDER-USD', Name: 'Render', Sector: 'Crypto', Industry: 'GPU Compute', Price: 7.2 },
-  { Symbol: 'FET-USD', Name: 'Artificial Superintelligence', Sector: 'Crypto', Industry: 'AI Ecosystem', Price: 1.35 },
-];
-
-/**
- * Forex Pairs
- */
-export const FOREX_DIRECTORY: StockUniverseItem[] = [
-  { Symbol: 'EURUSD=X', Name: 'Euro / US Dollar', Sector: 'Forex', Industry: 'Forex Major', Price: 1.055 },
-  { Symbol: 'GBPUSD=X', Name: 'British Pound / US Dollar', Sector: 'Forex', Industry: 'Forex Major', Price: 1.265 },
-  { Symbol: 'USDJPY=X', Name: 'US Dollar / Japanese Yen', Sector: 'Forex', Industry: 'Forex Major', Price: 154.2 },
-  { Symbol: 'USDCHF=X', Name: 'US Dollar / Swiss Franc', Sector: 'Forex', Industry: 'Forex Major', Price: 0.885 },
-  { Symbol: 'AUDUSD=X', Name: 'Australian Dollar / US Dollar', Sector: 'Forex', Industry: 'Forex Major', Price: 0.652 },
-  { Symbol: 'USDCAD=X', Name: 'US Dollar / Canadian Dollar', Sector: 'Forex', Industry: 'Forex Major', Price: 1.402 },
-  { Symbol: 'NZDUSD=X', Name: 'New Zealand Dollar / US Dollar', Sector: 'Forex', Industry: 'Forex Major', Price: 0.588 },
-  { Symbol: 'EURGBP=X', Name: 'Euro / British Pound', Sector: 'Forex', Industry: 'Forex Cross', Price: 0.834 },
-  { Symbol: 'EURJPY=X', Name: 'Euro / Japanese Yen', Sector: 'Forex', Industry: 'Forex Cross', Price: 162.7 },
-  { Symbol: 'GBPJPY=X', Name: 'British Pound / Japanese Yen', Sector: 'Forex', Industry: 'Forex Cross', Price: 195.1 },
-];
-
 export const ALL_SECTORS = [
   'ALL',
   'Technology',
@@ -303,41 +266,13 @@ export const ALL_SECTORS = [
   'Utilities',
   'Real Estate',
   'Materials',
-  'Crypto',
-  'Forex',
   'ETFs',
 ] as const;
 
-export function normalizeSymbol(raw: string, market: MarketType): string {
+export function normalizeSymbol(raw: string, _market: MarketType = 'stocks'): string {
   const s = raw.trim().toUpperCase().replace(/\s+/g, '');
   if (!s) return 'AAPL';
-
-  // Preserve explicit -USD crypto format even if entered on stocks tab
-  if (s.endsWith('-USD') || s.endsWith('-USDT') || s.endsWith('-EUR')) {
-    return s;
-  }
-
-  if (market === 'stocks') {
-    return s.replace('.', '-');
-  }
-  if (market === 'forex') {
-    const clean = s.replace('/', '').replace('=X', '');
-    return clean + '=X';
-  }
-  // Crypto: convert BTC or BTC/USD -> BTC-USD (yfinance style) unless already Binance quote
-  const clean = s.replace('/', '');
-  if (clean.includes('-')) return clean;
-
-  const cryptoQuotes = ['USDT', 'USDC', 'BUSD', 'FDUSD', 'TUSD', 'BTC', 'ETH', 'BNB'];
-  for (const quote of cryptoQuotes) {
-    if (clean.endsWith(quote) && clean.length > quote.length) {
-      return clean;
-    }
-  }
-  if (clean.endsWith('USD') && clean.length > 3) {
-    return `${clean.slice(0, -3)}-USD`;
-  }
-  return `${clean}-USD`;
+  return s.replace('.', '-');
 }
 
 export function cleanUniverseItems(rawItems: StockUniverseItem[]): StockUniverseItem[] {
@@ -676,12 +611,6 @@ export function getUniverseCandidates(
       combined = combined.concat(stockPool);
     }
   }
-  if (markets.includes('crypto')) {
-    combined = combined.concat(CRYPTO_DIRECTORY);
-  }
-  if (markets.includes('forex')) {
-    combined = combined.concat(FOREX_DIRECTORY);
-  }
 
   // 1. Industry / Sector filtering
   let filtered = filterUniverseByIndustry(combined, sectorOrKeyword);
@@ -702,7 +631,6 @@ export function getUniverseCandidates(
   // 3. Conservative pre-filter on known directory daily volume when minAvgVolume > 0
   if (minAvgVolume > 0) {
     filtered = filtered.filter((item) => {
-      if (item.Sector === 'Crypto' || item.Sector === 'Forex') return true;
       if (item.Volume === undefined || item.Volume === null || isNaN(item.Volume)) {
         return true; // Verify from candles
       }
@@ -712,11 +640,10 @@ export function getUniverseCandidates(
 
   if (prioritizeHighBeta) {
     // Score priority tiers when hunting high-% setups (15%+ / 25%+):
-    // Tier 3: Crypto + liquid active momentum equities in $2-$150 range ($2M+ dollar volume)
+    // Tier 3: Liquid active momentum equities in $2-$150 range ($2M+ dollar volume)
     // Tier 2: Active equities >= $1.50 with dollar volume >= $400k or unknown volume/price
     // Tier 1: Sub-$1.50 microcaps / illiquid tickers
     const getPriorityTier = (item: StockUniverseItem): number => {
-      if (item.Sector === 'Crypto') return 3;
       const px = item.Price ?? 0;
       const vol = item.Volume ?? 0;
       const dv = px * vol;
@@ -741,7 +668,6 @@ export function getUniverseCandidates(
     // Prioritize institutional dollar liquidity and active exchange-listed stocks first
     // so sub-$1 penny share-volume dilution spikes and unquoted SEC filings don't crowd early scans.
     const getQualityTier = (item: StockUniverseItem): number => {
-      if (item.Sector === 'Crypto' || item.Sector === 'Forex') return 3;
       const px = item.Price ?? 0;
       const vol = item.Volume ?? 0;
       const dv = px * vol;
@@ -779,7 +705,7 @@ export function findUniverseItem(
   const dashSym = cleanUpper.replace('.', '-');
   const dotSym = cleanUpper.replace('-', '.');
 
-  const pools = [liveStocks || [], US_MARKET_DIRECTORY, CRYPTO_DIRECTORY, FOREX_DIRECTORY];
+  const pools = [liveStocks || [], US_MARKET_DIRECTORY];
   for (const pool of pools) {
     const hit = pool.find(
       (item) => item.Symbol === cleanUpper || item.Symbol === dashSym || item.Symbol === dotSym
@@ -789,24 +715,13 @@ export function findUniverseItem(
   return undefined;
 }
 
-export function getAssetIndustry(symbol: string, market: MarketType): string {
+export function getAssetIndustry(symbol: string, _market: MarketType = 'stocks'): string {
   const cleanUpper = symbol.trim().toUpperCase();
   const dashSym = cleanUpper.replace('.', '-');
   const found =
     universeCache?.stocks.find((item) => item.Symbol === cleanUpper || item.Symbol === dashSym) ||
     US_MARKET_DIRECTORY.find((item) => item.Symbol === cleanUpper || item.Symbol === dashSym);
   if (found) return `${found.Sector} · ${found.Industry}`;
-
-  if (market === 'crypto' || cleanUpper.endsWith('-USD')) {
-    const c = CRYPTO_DIRECTORY.find(
-      (item) => item.Symbol === cleanUpper || item.Symbol === `${cleanUpper}-USD`
-    );
-    return c ? c.Industry : 'Crypto · Digital Asset';
-  }
-
-  if (market === 'forex' || cleanUpper.endsWith('=X')) {
-    return 'Foreign Exchange';
-  }
 
   return 'US Equities';
 }

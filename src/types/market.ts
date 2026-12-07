@@ -1,4 +1,4 @@
-export type MarketType = 'stocks' | 'crypto' | 'forex';
+export type MarketType = 'stocks';
 
 export type Timeframe = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1d';
 
@@ -798,6 +798,8 @@ export interface ScreenerRow {
   VolatilityRating?: number;
   AsOfTime?: number;
   ActualReturnPct?: number | null;
+  ActualPeakPct?: number | null;
+  ActualPeakPrice?: number | null;
   ActualHit?: boolean | null;
   Confluence: boolean;
   SniperQualified: boolean;
@@ -807,7 +809,7 @@ export interface ScreenerRow {
 }
 
 export interface ScreenerFilterOptions {
-  universeScope: 'active_market' | 'whole_market' | 'sp500' | 'tech_giants' | 'crypto' | 'forex';
+  universeScope: 'active_market' | 'whole_market' | 'sp500' | 'tech_giants';
   markets: MarketType[];
   timeframe: Timeframe;
   holdDays?: number;

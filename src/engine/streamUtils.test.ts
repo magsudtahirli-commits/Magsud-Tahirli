@@ -60,22 +60,20 @@ test('safeReadJsonResponse returns null for HTML 200 OK fallback responses inste
   });
 });
 
-test('getUniverseCandidates activeExchangeOnly filters out unpriced SEC-only entries while retaining active stocks, crypto, and forex', () => {
+test('getUniverseCandidates activeExchangeOnly filters out unpriced SEC-only entries while retaining active stocks and ETFs', () => {
   const pool = [
     { Symbol: 'NVDA', Name: 'NVIDIA', Sector: 'Technology', Industry: 'Semis', Price: 140, Volume: 200_000_000 },
     { Symbol: 'SHELL1', Name: 'Inactive OTC', Sector: 'SEC Registered', Industry: 'US Public Equity' },
     { Symbol: 'ETF1', Name: 'Active ETF', Sector: 'ETFs', Industry: 'Broad ETF', Price: 95 },
   ];
 
-  const full = getUniverseCandidates(['stocks', 'crypto', 'forex'], 'ALL', 0, Infinity, pool, 0, false, false);
+  const full = getUniverseCandidates(['stocks'], 'ALL', 0, Infinity, pool, 0, false, false);
   assert.ok(full.some((s) => s.Symbol === 'SHELL1'));
 
-  const activeOnly = getUniverseCandidates(['stocks', 'crypto', 'forex'], 'ALL', 0, Infinity, pool, 0, false, true);
+  const activeOnly = getUniverseCandidates(['stocks'], 'ALL', 0, Infinity, pool, 0, false, true);
   assert.equal(activeOnly.some((s) => s.Symbol === 'SHELL1'), false);
   assert.equal(activeOnly.some((s) => s.Symbol === 'NVDA'), true);
   assert.equal(activeOnly.some((s) => s.Symbol === 'ETF1'), true);
-  assert.equal(activeOnly.some((s) => s.Symbol === 'BTC-USD'), true);
-  assert.equal(activeOnly.some((s) => s.Symbol === 'EURUSD=X'), true);
 });
 
 test('parseStreamingDeskSummary extracts incremental VERDICT, EXECUTION_PLAN, and RISK_WARNING sections', () => {

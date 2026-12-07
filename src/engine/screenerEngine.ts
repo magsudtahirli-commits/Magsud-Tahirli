@@ -71,7 +71,7 @@ export interface ScreenerProgressMeta {
 export function resolveForecastHorizonBars(
   timeframe: Timeframe,
   holdDays: number,
-  market: MarketType,
+  _market: MarketType = 'stocks',
   nowMs: number = Date.now()
 ): number {
   const safeHold = Number.isFinite(holdDays) ? Math.max(0, Math.round(holdDays)) : 14;
@@ -79,50 +79,43 @@ export function resolveForecastHorizonBars(
 
   if (timeframe === '15m') {
     if (safeHold === 0) {
-      if (market === 'stocks') {
-        const nyParts = new Intl.DateTimeFormat('en-US', {
-          timeZone: 'America/New_York',
-          weekday: 'short',
-          hour: '2-digit',
-          minute: '2-digit',
-          hour12: false,
-        }).formatToParts(new Date(nowMs));
-        const map: Record<string, string> = {};
-        for (const p of nyParts) {
-          if (p.type !== 'literal') map[p.type] = p.value;
-        }
-        const day = map.weekday || '';
-        const hour = Number(map.hour === '24' ? '0' : map.hour);
-        const minute = Number(map.minute);
-        const isWeekday = day !== 'Sat' && day !== 'Sun';
-        const mins = hour * 60 + minute;
-        if (isWeekday && mins >= 9 * 60 + 30 && mins < 16 * 60) {
-          return Math.max(1, Math.ceil((16 * 60 - mins) / 15));
-        }
-        return 26;
+      const nyParts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/New_York',
+        weekday: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(new Date(nowMs));
+      const map: Record<string, string> = {};
+      for (const p of nyParts) {
+        if (p.type !== 'literal') map[p.type] = p.value;
       }
-      return 96;
+      const day = map.weekday || '';
+      const hour = Number(map.hour === '24' ? '0' : map.hour);
+      const minute = Number(map.minute);
+      const isWeekday = day !== 'Sat' && day !== 'Sun';
+      const mins = hour * 60 + minute;
+      if (isWeekday && mins >= 9 * 60 + 30 && mins < 16 * 60) {
+        return Math.max(1, Math.ceil((16 * 60 - mins) / 15));
+      }
+      return 26;
     }
-    const tradingDays = market === 'crypto' ? safeHold : safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
-    const bpd = market === 'stocks' ? 26 : 96;
-    return tradingDays * bpd;
+    const tradingDays = safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
+    return tradingDays * 26;
   }
 
   if (timeframe === '1h') {
-    const tradingDays = market === 'crypto' ? safeHold : safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
-    const bpd = market === 'stocks' ? 7 : market === 'forex' ? 23 : 24;
-    return tradingDays * bpd;
+    const tradingDays = safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
+    return tradingDays * 7;
   }
 
   if (timeframe === '4h') {
-    const tradingDays = market === 'crypto' ? safeHold : safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
-    const bpd = market === 'stocks' ? 2 : 6;
-    return tradingDays * bpd;
+    const tradingDays = safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
+    return tradingDays * 2;
   }
 
   if (timeframe === '1d') {
-    const tradingDays = market === 'crypto' ? safeHold : safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
-    return tradingDays;
+    return safeHold <= 3 ? safeHold : Math.ceil((safeHold * 5) / 7);
   }
 
   return 0;
@@ -234,7 +227,7 @@ export function buildScreenerRow(
   return {
     Ticker: ev.symbol,
     Name: meta?.Name || ev.name || ev.symbol,
-    Sector: meta?.Sector || ev.sector || (ev.market === 'crypto' ? 'Crypto' : ev.market === 'forex' ? 'Forex' : 'Equities'),
+    Sector: meta?.Sector || ev.sector || 'Equities',
     Industry: meta?.Industry || ev.industry || 'Market Asset',
     Market: ev.market.toUpperCase(),
     Timeframe: ev.timeframe,
@@ -281,6 +274,12 @@ export function buildScreenerRow(
     VolatilityRating: ev.volatilityRating,
     AsOfTime: backtestMeta?.asOfMs ?? undefined,
     ActualReturnPct: backtestMeta?.forwardOutcome ? backtestMeta.forwardOutcome.returnPct : undefined,
+    ActualPeakPct: backtestMeta?.forwardOutcome ? backtestMeta.forwardOutcome.maxGainPct : undefined,
+    ActualPeakPrice: backtestMeta?.forwardOutcome
+      ? backtestMeta.forwardOutcome.signalDirection === 'SELL'
+        ? backtestMeta.forwardOutcome.minLow
+        : backtestMeta.forwardOutcome.maxHigh
+      : undefined,
     ActualHit: backtestMeta?.forwardOutcome ? backtestMeta.forwardOutcome.directionalHit : undefined,
     Confluence: ev.entryConfluence,
     SniperQualified: sniper.sniperQualified,
@@ -457,9 +456,7 @@ export async function runMarketScreener(
   ): Promise<{ row: ScreenerRow | null; wasSync: boolean }> => {
     try {
       const symbol = item.Symbol;
-      let market: MarketType = 'stocks';
-      if (item.Sector === 'Crypto' || symbol.endsWith('-USD')) market = 'crypto';
-      else if (item.Sector === 'Forex' || symbol.endsWith('=X')) market = 'forex';
+      const market: MarketType = 'stocks';
 
       const peeked = peekMarketCandlesCache(symbol, market, timeframe, minBars, { asOfMs });
       const wasSync = peeked !== 'miss';

@@ -750,14 +750,14 @@ export function evaluateScreenerOrderMatch(
 
   let validLimitTarget = false;
   if (isLong) {
-    const aboveStop = ev.stopLoss === null || limitTarget > ev.stopLoss * 1.005;
-    const reachableFromMarket = limitTarget <= ev.price * 1.03 && limitTarget >= ev.price * 0.78;
-    const nearStructure = limitTarget >= zoneLow * 0.92 && limitTarget <= Math.max(zoneHigh * 1.04, ev.price * 1.02);
+    const aboveStop = ev.stopLoss === null || limitTarget > ev.stopLoss * 1.002;
+    const reachableFromMarket = limitTarget <= ev.price * 1.05 && limitTarget >= ev.price * 0.7;
+    const nearStructure = limitTarget >= zoneLow * 0.88 && limitTarget <= Math.max(zoneHigh * 1.06, ev.price * 1.04);
     validLimitTarget = aboveStop && reachableFromMarket && nearStructure;
   } else {
-    const belowStop = ev.stopLoss === null || limitTarget < ev.stopLoss * 0.995;
-    const reachableFromMarket = limitTarget >= ev.price * 0.97 && limitTarget <= ev.price * 1.22;
-    const nearStructure = limitTarget <= zoneHigh * 1.08 && limitTarget >= Math.min(zoneLow * 0.96, ev.price * 0.98);
+    const belowStop = ev.stopLoss === null || limitTarget < ev.stopLoss * 0.998;
+    const reachableFromMarket = limitTarget >= ev.price * 0.95 && limitTarget <= ev.price * 1.3;
+    const nearStructure = limitTarget <= zoneHigh * 1.12 && limitTarget >= Math.min(zoneLow * 0.94, ev.price * 0.96);
     validLimitTarget = belowStop && reachableFromMarket && nearStructure;
   }
 

@@ -230,18 +230,16 @@ export interface PrecisionFilterCriteria {
 }
 
 /**
- * Shared filter gate used by Screener scans. Standard mode keeps advisory-quality setups available;
- * Sniper mode applies the stricter statistical, confluence, and risk checklist. Explicit target
- * gain checks consider structural targets plus the causal horizon forecast.
+ * Shared filter gate used by Screener scans.
+ * Filters for statistically defensible positive expectancy, calibrated probability,
+ * clean R:R >= 1.8, and zero false-signal blocks. Honors explicit minWinRate & minAbsScore overrides if provided.
  */
 export function passesPrecisionFilter(
   ev: EvaluationResult,
   criteria: PrecisionFilterCriteria = {}
 ): boolean {
   const minConfidence = criteria.minConfidence ?? 0;
-  const minWinRate = criteria.minWinRate ?? DEFAULT_MIN_WIN_RATE;
-  const minAbsScore = criteria.minAbsScore ?? 3;
-  const precisionMode = criteria.precisionMode ?? 'sniper';
+  const minWinRate = criteria.minWinRate ?? 0;
   const targetProfitPct = criteria.targetProfitPct ?? 0;
   const maxRiskPct = criteria.maxRiskPct ?? 0;
 
@@ -250,23 +248,28 @@ export function passesPrecisionFilter(
   }
 
   if (targetProfitPct > 0) {
-    // The structural TP levels can be conservative or absent on valid trend setups.
-    // Also consider the causal holding-horizon forecast used by the evaluation engine
-    // and the projected high for bullish signals, using the same 1.4x forecast factor
-    // as the screener's early candidate gate.
-    const projectedHighPct =
-      ev.signal === 'STRONG BUY' || ev.signal === 'BUY / BULLISH BIAS'
-        ? Math.max(0, ((ev.estHigh - ev.price) / Math.max(ev.price, 1e-9)) * 100)
-        : 0;
-    const horizonForecastPct = Math.max(0, ev.probabilities?.expectedMovePct ?? 0) * 1.4;
-    const bestTargetPct = Math.max(
-      ev.tpPct ?? 0,
-      ev.tp2Pct ?? 0,
-      horizonForecastPct,
-      projectedHighPct
-    );
-    if (bestTargetPct < targetProfitPct) {
-      return false;
+    const probs = ev.probabilities;
+    if (probs) {
+      const ruleDir = ev.score > 0 ? 'BUY' : ev.score < 0 ? 'SELL' : 'NEUTRAL';
+      const bestTargetPct = Math.max(
+        ev.tpPct ?? 0,
+        ev.tp2Pct ?? 0,
+        probs.potentialMaxMovePct ?? 0,
+        probs.expectedMovePct ?? 0
+      );
+      if (
+        (ruleDir !== 'NEUTRAL' &&
+          probs.predictedDirection !== 'NO TRADE' &&
+          probs.predictedDirection !== ruleDir) ||
+        bestTargetPct < targetProfitPct
+      ) {
+        return false;
+      }
+    } else {
+      const bestTargetPct = Math.max(ev.tpPct ?? 0, ev.tp2Pct ?? 0);
+      if (bestTargetPct < targetProfitPct) {
+        return false;
+      }
     }
   }
 
@@ -290,12 +293,7 @@ export function passesPrecisionFilter(
     }
   }
 
-  if (precisionMode === 'sniper') {
-    const cl = evaluateSniperChecklist(ev, { minWinRate, minAbsScore });
-    if (!cl.sniperQualified) {
-      return false;
-    }
-  } else if (
+  if (
     ev.falseSignalReport &&
     ev.signal !== 'NEUTRAL / WAIT' &&
     hasCriticalFalseSignalRejection(ev.falseSignalReport)

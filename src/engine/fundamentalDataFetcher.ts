@@ -11,10 +11,21 @@ const SEC_USER_AGENT = 'MaqsudTradingAI/1.0 (research@maqsudtrading.local)';
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const NEGATIVE_TTL_MS = 3 * 60 * 1000;
 const CRUMB_TTL_MS = 25 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 6000;
 
 const rawCache = new Map<string, { timestamp: number; payload: RawFundamentalPayload }>();
 const negativeCache = new Map<string, number>();
 const inflightMap = new Map<string, Promise<RawFundamentalPayload | null>>();
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, limit = MAX_CACHE_ENTRIES): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 
 let yahooCookie: string | null = null;
 let yahooCrumb: string | null = null;
@@ -140,6 +151,10 @@ async function getYahooCrumbAndCookie(forceRefresh = false): Promise<{ cookie: s
   })();
 
   return crumbInflight;
+}
+
+export async function warmYahooCrumb(): Promise<void> {
+  await getYahooCrumbAndCookie(false).catch(() => null);
 }
 
 const QUOTE_SUMMARY_MODULES = [
@@ -564,7 +579,7 @@ export async function fetchRawFundamentalPayload(
   options: { includeSec?: boolean; includePeers?: boolean } = {}
 ): Promise<RawFundamentalPayload | null> {
   const symbol = rawSymbol.trim().toUpperCase().replace(/[^A-Z0-9.\-]/g, '');
-  if (!symbol || symbol.endsWith('-USD') || symbol.endsWith('=X')) {
+  if (!symbol || symbol.length > 7) {
     return null;
   }
 
@@ -589,7 +604,7 @@ export async function fetchRawFundamentalPayload(
     ]);
 
     if (!qs && !sec) {
-      negativeCache.set(symbol, Date.now());
+      setBoundedMap(negativeCache, symbol, Date.now());
       return null;
     }
 
@@ -1096,7 +1111,7 @@ export async function fetchRawFundamentalPayload(
       peerSymbols,
     };
 
-    rawCache.set(cacheKey, { timestamp: Date.now(), payload });
+    setBoundedMap(rawCache, cacheKey, { timestamp: Date.now(), payload });
     return payload;
   })();
 

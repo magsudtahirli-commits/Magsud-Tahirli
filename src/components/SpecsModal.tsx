@@ -95,8 +95,8 @@ export const SpecsModal: React.FC<SpecsModalProps> = ({ isOpen, onClose }) => {
                 <strong className="text-emerald-400 shrink-0 ml-2">MTF (1m..1d)</strong>
               </div>
               <div className="flex justify-between py-0.5 border-b border-[#1b202c]">
-                <span>Spot Forex Honesty: TWAP fallback &amp; disabled bogus OBV accumulation</span>
-                <strong className="text-cyan-400 shrink-0 ml-2">Asset-Aware</strong>
+                <span>Volume &amp; Data Integrity: Strict OHLCV validation &amp; honest TWAP fallback on thin feeds</span>
+                <strong className="text-cyan-400 shrink-0 ml-2">Equities-Grade</strong>
               </div>
             </div>
           </div>

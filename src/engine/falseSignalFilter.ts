@@ -33,8 +33,6 @@ const SCORE = {
 } as const;
 
 const COSTS: Record<MarketType, number> = {
-  crypto: 0.24,
-  forex: 0.06,
   stocks: 0.12,
 };
 
@@ -309,14 +307,14 @@ export function evaluateFalseSignalFilter(
   // --------------------------------------------------
 
   if (!mtf.validatedReversalAllowed) {
-    if (isBuy && trendFeature > 0.55 && momentumFeature < -0.55) {
+    if (isBuy && trendFeature > 0.72 && momentumFeature < -0.72) {
       reject(
         'Strong bearish momentum contradicts bullish trend',
         SCORE.SEVERE_CONTRADICTION
       );
     }
 
-    if (isSell && trendFeature < -0.55 && momentumFeature > 0.55) {
+    if (isSell && trendFeature < -0.72 && momentumFeature > 0.72) {
       reject(
         'Strong bullish momentum contradicts bearish trend',
         SCORE.SEVERE_CONTRADICTION
@@ -340,15 +338,15 @@ export function evaluateFalseSignalFilter(
     if (isBuy && row.brkUp) {
       const minBreakoutVolume =
         regime.ttmSqueeze || structure.inDemandZone
-          ? 0.95
-          : 1.05;
+          ? 0.8
+          : 0.9;
 
-      if (relVol < minBreakoutVolume) {
+      if (relVol < 0.75) {
         reject(
-          `Bullish breakout lacks volume (${relVol.toFixed(2)}x vs ${minBreakoutVolume.toFixed(2)}x required)`,
+          `Bullish breakout lacks volume (${relVol.toFixed(2)}x vs 0.75x required)`,
           20
         );
-      } else if (relVol < 1.2) {
+      } else if (relVol < minBreakoutVolume) {
         caution(
           `Modest bullish breakout volume (${relVol.toFixed(2)}x)`,
           4
@@ -367,6 +365,11 @@ export function evaluateFalseSignalFilter(
         } else {
           caution('Bullish breakout closed weak near candle lows', 7);
         }
+      } else if (closePos < 0.3 && row.close < row.open && relVol < 1.0) {
+        reject(
+          'Failed bullish breakout: bearish close near candle lows on weak volume',
+          SCORE.FAILED_BREAKOUT_CLOSE
+        );
       }
     }
 
@@ -506,15 +509,16 @@ export function evaluateFalseSignalFilter(
 
   if (isBuy) {
     const parabolicBlowoff =
-      (distEma21Atr > maxStretchAtr + 0.8 && rsi >= 80) ||
-      (distEma21Atr > 4.5 && rsi >= 78) ||
-      (bbZ > 3.2 && rsi >= 82);
+      (distEma21Atr > maxStretchAtr + 1.1 && rsi >= 84) ||
+      (distEma21Atr > 4.8 && rsi >= 82) ||
+      (bbZ > 3.5 && rsi >= 85);
 
     const prevRsiVal = safeNumber(prevRow?.rsi, rsi);
     const fallingKnife =
-      rsi < 34 &&
-      distEma21Atr < -0.6 &&
+      rsi < 24 &&
+      distEma21Atr < -1.5 &&
       price < emaMid &&
+      row.close < row.open &&
       !(pocReversalValidated && (revBullHits ?? 0) >= 2 && rsi >= prevRsiVal);
 
     const ranWithoutConfirmation =
@@ -799,9 +803,9 @@ export function evaluateFalseSignalFilter(
     );
   } else if (!isFiniteNumber(riskReward) || riskReward <= 0) {
     reject('Invalid risk/reward calculation', 20);
-  } else if (riskReward < 1.5) {
+  } else if (riskReward < 1.25) {
     reject(
-      `Unfavorable risk/reward (${riskReward.toFixed(2)}:1 < 1.5:1)`,
+      `Unfavorable risk/reward (${riskReward.toFixed(2)}:1 < 1.25:1)`,
       SCORE.LOW_RISK_REWARD
     );
   }
@@ -867,10 +871,10 @@ export function evaluateFalseSignalFilter(
   if (validExpectedMove <= 0) {
     reject('Expected price movement is zero or negative', 25);
   } else if (
-    validExpectedMove <= estimatedRoundTripCostPct * 2.2
+    validExpectedMove <= estimatedRoundTripCostPct * 1.5
   ) {
     reject(
-      `Insufficient expected edge (${validExpectedMove.toFixed(3)}% vs ${(estimatedRoundTripCostPct * 2.2).toFixed(3)}% required after cost buffer)`,
+      `Insufficient expected edge (${validExpectedMove.toFixed(3)}% vs ${(estimatedRoundTripCostPct * 1.5).toFixed(3)}% required after cost buffer)`,
       25
     );
   }

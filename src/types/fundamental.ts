@@ -276,8 +276,11 @@ export interface FundamentalScreenerFilters {
   minRoicPct: number | null;
   maxDebtToEbitda: number | null;
   sortBy: FundamentalSortBy;
+  universeScope?: 'whole_market' | 'benchmark';
   customTickers?: string[];
   maxAnalyze?: number;
+  startOffset?: number;
+  chunkMs?: number;
 }
 
 export interface FundamentalScreenerRow {

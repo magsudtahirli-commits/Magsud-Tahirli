@@ -72,7 +72,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   onUpdateTabTitle,
   defaultTitle = 'Screener',
 }) => {
-  const [selectedMarkets, setSelectedMarkets] = useState<MarketType[]>(['stocks']);
   const [holdDaysInput, setHoldDaysInput] = useState<string>('14');
   const [priceFilterEnabled, setPriceFilterEnabled] = useState(false);
   const [minPrice, setMinPrice] = useState('');
@@ -126,16 +125,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
     };
   }, []);
 
-  const toggleMarket = (m: MarketType) => {
-    setSelectedMarkets((prev) => {
-      if (prev.includes(m)) {
-        if (prev.length === 1) return prev;
-        return prev.filter((item) => item !== m);
-      }
-      return [...prev, m];
-    });
-  };
-
   const handleStopScan = () => {
     if (abortRef.current) {
       abortRef.current.abort();
@@ -178,7 +167,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
 
     const filterOptions: ScreenerFilterOptions = {
       universeScope: 'whole_market',
-      markets: selectedMarkets,
+      markets: ['stocks'],
       timeframe: holdHorizon.timeframe,
       holdDays: holdHorizon.holdDays,
       tradeStyle: holdHorizon.tradeStyle,
@@ -492,6 +481,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
       'WinRate',
       'TradesCount',
       'EstHigh',
+      'ActualPeakPct',
+      'ActualPeakPrice',
       'ActualReturnPct',
       'ActualHit',
       'Confluence',
@@ -536,6 +527,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         r.WinRate,
         r.BacktestTrades ?? 0,
         r.EstHigh,
+        r.ActualPeakPct ?? '',
+        r.ActualPeakPrice ?? '',
         r.ActualReturnPct ?? '',
         r.ActualHit === true ? 'HIT' : r.ActualHit === false ? 'MISS' : '',
         r.Confluence ? 'Y' : '',
@@ -951,29 +944,11 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             )}
           </div>
 
-          {/* 4. Asset Classes, Holding Duration (Days) & Liquidity */}
+          {/* 4. Holding Duration (Days) & Liquidity */}
           <div className="p-2.5 sm:p-3 bg-[#0e111a] border border-[#1d2332] rounded-lg flex flex-col gap-2 min-w-0">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-400 text-[9.5px] uppercase tracking-wider">Markets · Hold Position · Liquidity</span>
+              <span className="text-slate-400 text-[9.5px] uppercase tracking-wider">US Stocks · Hold Position · Liquidity</span>
               <span className="text-[10px] text-emerald-400 font-mono truncate">{holdHorizon.label}</span>
-            </div>
-
-            <div className="flex items-center gap-1 p-0.5 bg-[#0a0c12] border border-[#1e2536] rounded-lg">
-              {(['stocks', 'crypto', 'forex'] as MarketType[]).map((m) => {
-                const active = selectedMarkets.includes(m);
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => toggleMarket(m)}
-                    className={`flex-1 py-1 text-center rounded text-[10px] font-medium transition-colors cursor-pointer ${
-                      active ? 'bg-[#232938] text-white shadow-sm' : 'text-slate-500 hover:text-slate-300'
-                    }`}
-                  >
-                    {m.toUpperCase()}
-                  </button>
-                );
-              })}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_112px] gap-1.5 text-[11px]">
@@ -1205,7 +1180,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     <th className="py-2 px-2.5 text-right">Proj. Move %</th>
                     {(activeAsOfMs != null || results.some((row) => row.AsOfTime != null)) && (
                       <th className="py-2 px-2.5 text-right">
-                        {parsedHoldDays === 0 ? 'Actual (Open→Close)' : 'Actual'}
+                        {parsedHoldDays === 0 ? 'Actual (Peak / Close)' : 'Actual (Peak / End)'}
                       </th>
                     )}
                     <th className="py-2 px-2.5 text-right">Action</th>
@@ -1353,35 +1328,53 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                           <td
                             className="py-1.5 px-2 text-right tabular-nums whitespace-nowrap"
                             title={
-                              parsedHoldDays === 0 && r.Market === 'STOCKS'
-                                ? 'Same-day RTH Market Open to Market Close % (pre-market excluded)'
+                              typeof r.ActualPeakPct === 'number'
+                                ? `Peak after open: ${r.ActualPeakPct > 0 ? '+' : ''}${r.ActualPeakPct}%${
+                                    typeof r.ActualPeakPrice === 'number' ? ` (${formatPrice(r.ActualPeakPrice)})` : ''
+                                  } · Close: ${
+                                    typeof r.ActualReturnPct === 'number'
+                                      ? `${r.ActualReturnPct > 0 ? '+' : ''}${r.ActualReturnPct}%`
+                                      : 'N/A'
+                                  }`
                                 : undefined
                             }
                           >
-                            {typeof r.ActualReturnPct === 'number' ? (
-                              <div className="inline-flex flex-col items-end">
-                                <span
-                                  className={`font-bold ${
-                                    r.ActualReturnPct > 0
-                                      ? 'text-emerald-400'
-                                      : r.ActualReturnPct < 0
-                                      ? 'text-rose-400'
-                                      : 'text-slate-300'
-                                  }`}
-                                >
-                                  {r.ActualReturnPct > 0 ? '+' : ''}
-                                  {r.ActualReturnPct}%
-                                </span>
-                                {r.ActualHit !== null && r.ActualHit !== undefined && (
-                                  <span
-                                    className={`text-[8.5px] font-bold ${
-                                      r.ActualHit ? 'text-emerald-300' : 'text-rose-300'
-                                    }`}
-                                  >
-                                    {r.ActualHit ? 'HIT' : 'MISS'}
-                                  </span>
-                                )}
-                              </div>
+                            {typeof r.ActualPeakPct === 'number' || typeof r.ActualReturnPct === 'number' ? (
+                              (() => {
+                                const primaryPct =
+                                  typeof r.ActualPeakPct === 'number' ? r.ActualPeakPct : r.ActualReturnPct!;
+                                return (
+                                  <div className="inline-flex flex-col items-end">
+                                    <span
+                                      className={`font-bold ${
+                                        primaryPct > 0
+                                          ? 'text-emerald-400'
+                                          : primaryPct < 0
+                                          ? 'text-rose-400'
+                                          : 'text-slate-300'
+                                      }`}
+                                    >
+                                      {primaryPct > 0 ? '+' : ''}
+                                      {primaryPct}%
+                                    </span>
+                                    {typeof r.ActualReturnPct === 'number' && typeof r.ActualPeakPct === 'number' && (
+                                      <span className="text-[8.5px] text-slate-400">
+                                        Close: {r.ActualReturnPct > 0 ? '+' : ''}
+                                        {r.ActualReturnPct}%
+                                      </span>
+                                    )}
+                                    {r.ActualHit !== null && r.ActualHit !== undefined && (
+                                      <span
+                                        className={`text-[8.5px] font-bold ${
+                                          r.ActualHit ? 'text-emerald-300' : 'text-rose-300'
+                                        }`}
+                                      >
+                                        {r.ActualHit ? 'HIT' : 'MISS'}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()
                             ) : (
                               <span className="text-slate-600">—</span>
                             )}

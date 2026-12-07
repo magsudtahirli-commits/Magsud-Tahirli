@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   FundamentalQualityFilter,
   FundamentalScreenerRow,
@@ -6,11 +6,13 @@ import {
   MarketCapFilter,
 } from '../types/fundamental';
 import { formatCompactCurrency } from '../engine/fundamentalEngine';
+import { sortFundamentalRows } from '../engine/fundamentalScreener';
 import {
   ArrowRight,
   Award,
   Building2,
   Filter,
+  Globe,
   Play,
   RefreshCw,
   Search,
@@ -84,15 +86,39 @@ export const FundamentalScreenerView: React.FC<FundamentalScreenerViewProps> = (
   const [maxPeg, setMaxPeg] = useState('');
   const [minRoic, setMinRoic] = useState('');
   const [maxDebtToEbitda, setMaxDebtToEbitda] = useState('');
+  const [universeScope, setUniverseScope] = useState<'whole_market' | 'benchmark'>('whole_market');
+  const [universeCountLabel, setUniverseCountLabel] = useState<string>('Whole US Stock Market (NYSE / NASDAQ / AMEX)');
   const [customTickers, setCustomTickers] = useState('');
   const [sortBy, setSortBy] = useState<FundamentalSortBy>('highest_score');
 
   const [scanning, setScanning] = useState(false);
+  const [scanStatus, setScanStatus] = useState('');
   const [progress, setProgress] = useState({ analyzed: 0, total: 0, matches: 0 });
   const [rows, setRows] = useState<FundamentalScreenerRow[]>([]);
+  const [visibleLimit, setVisibleLimit] = useState(200);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/universe')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { activeStocks?: number; totalStocks?: number } | null) => {
+        if (!cancelled && data && typeof data.totalStocks === 'number') {
+          const activeCount = typeof data.activeStocks === 'number' && data.activeStocks > 0 ? data.activeStocks : data.totalStocks;
+          setUniverseCountLabel(
+            `${activeCount.toLocaleString()} Active US Exchange Stocks (${data.totalStocks.toLocaleString()} Total Directory)`
+          );
+        }
+      })
+      .catch(() => {
+        // Keep default label
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleQualitySwitch = (q: FundamentalQualityFilter) => {
     setQualityFilter(q);
@@ -100,10 +126,16 @@ export const FundamentalScreenerView: React.FC<FundamentalScreenerViewProps> = (
     else if (q === 'good' && sortBy === 'lowest_score') setSortBy('highest_score');
   };
 
+  const handleSortChange = (nextSort: FundamentalSortBy) => {
+    setSortBy(nextSort);
+    setRows((prev) => (prev.length > 1 ? sortFundamentalRows(prev, nextSort) : prev));
+  };
+
   const handleStop = () => {
     abortRef.current?.abort();
     abortRef.current = null;
     setScanning(false);
+    setScanStatus('Scan stopped');
   };
 
   const handleScan = async () => {
@@ -114,12 +146,18 @@ export const FundamentalScreenerView: React.FC<FundamentalScreenerViewProps> = (
     setScanning(true);
     setError(null);
     setRows([]);
+    setVisibleLimit(200);
     setProgress({ analyzed: 0, total: 0, matches: 0 });
+    setScanStatus(
+      universeScope === 'whole_market' && !customTickers.trim()
+        ? 'Loading whole US stock market universe...'
+        : 'Scanning company fundamentals...'
+    );
     onUpdateTabTitle?.(
       `Fund. Screener · ${qualityFilter === 'good' ? 'Good' : qualityFilter === 'bad' ? 'Bad' : 'All'}`
     );
 
-    const payload = {
+    const basePayload = {
       qualityFilter,
       marketCap,
       industry,
@@ -134,84 +172,245 @@ export const FundamentalScreenerView: React.FC<FundamentalScreenerViewProps> = (
       minRoicPct: minRoic.trim() === '' ? null : Number(minRoic),
       maxDebtToEbitda: maxDebtToEbitda.trim() === '' ? null : Number(maxDebtToEbitda),
       tickers: customTickers.trim(),
+      universeScope,
       sortBy,
-      maxAnalyze: 36,
     };
 
     try {
-      const res = await fetch('/api/fundamental/screener/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
+      const seenMap = new Map<string, FundamentalScreenerRow>();
+      let latestProgress = { analyzed: 0, total: 0, matches: 0 };
+      let lastUiCommit = 0;
+      let pendingSort = false;
+      let startOffset = 0;
+      let receivedDone = false;
+      let consecutiveErrors = 0;
+      let chunkIndex = 0;
+      const MAX_CONSECUTIVE_ERRORS = 5;
+      const MAX_CHUNKS = 250;
 
-      if (!res.ok || !res.body) {
-        const fallback = await fetch('/api/fundamental/screener', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: controller.signal,
+      const sleepAbortable = (ms: number) =>
+        new Promise<void>((resolve) => {
+          if (controller.signal.aborted) return resolve();
+          const t = setTimeout(resolve, ms);
+          controller.signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(t);
+              resolve();
+            },
+            { once: true }
+          );
         });
-        if (!fallback.ok) {
-          throw new Error(`Screener HTTP ${fallback.status}`);
-        }
-        const json = await fallback.json();
-        setRows(Array.isArray(json?.rows) ? json.rows : []);
+
+      const commitStreamingState = (force = false) => {
+        const now = Date.now();
+        const throttleMs = seenMap.size > 1500 ? 350 : seenMap.size > 500 ? 220 : 140;
+        if (!force && now - lastUiCommit < throttleMs) return;
+        lastUiCommit = now;
         setProgress({
-          analyzed: json?.analyzed ?? 0,
-          total: json?.total ?? 0,
-          matches: Array.isArray(json?.rows) ? json.rows.length : 0,
+          analyzed: latestProgress.analyzed,
+          total: latestProgress.total,
+          matches: seenMap.size,
         });
-        return;
-      }
+        if (pendingSort) {
+          pendingSort = false;
+          setRows(sortFundamentalRows(Array.from(seenMap.values()), sortBy));
+        }
+      };
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      const streamedRows: FundamentalScreenerRow[] = [];
+      while (!controller.signal.aborted && !receivedDone && chunkIndex < MAX_CHUNKS) {
+        chunkIndex++;
+        let chunkHasMore = false;
+        try {
+          const res = await fetch('/api/fundamental/screener/stream', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ...basePayload,
+              startOffset,
+              chunkMs: 20000,
+              omitDoneRows: true,
+            }),
+            signal: controller.signal,
+          });
 
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          try {
-            const ev = JSON.parse(trimmed);
-            if (ev.type === 'progress') {
-              setProgress({
-                analyzed: ev.analyzed ?? 0,
-                total: ev.total ?? 0,
-                matches: ev.matches ?? streamedRows.length,
-              });
-              if (ev.newRow) {
-                streamedRows.push(ev.newRow as FundamentalScreenerRow);
-                setRows([...streamedRows]);
-              }
-            } else if (ev.type === 'done') {
-              setRows(Array.isArray(ev.rows) ? ev.rows : streamedRows);
-              setProgress({
-                analyzed: ev.analyzed ?? 0,
-                total: ev.total ?? 0,
-                matches: Array.isArray(ev.rows) ? ev.rows.length : streamedRows.length,
-              });
-            } else if (ev.type === 'error') {
-              setError(ev.error || 'Fundamental screener error');
-            }
-          } catch {
-            // ignore partial JSON frames
+          if (!res.ok || !res.body) {
+            throw new Error(`Screener HTTP ${res.status}`);
           }
+
+          const handleDoneEvent = (ev: any) => {
+            consecutiveErrors = 0;
+            if (Array.isArray(ev.rows) && ev.rows.length > 0) {
+              for (const row of ev.rows as FundamentalScreenerRow[]) {
+                seenMap.set(row.ticker, row);
+              }
+              pendingSort = true;
+            }
+            if (typeof ev.analyzed === 'number') {
+              latestProgress.analyzed = Math.max(latestProgress.analyzed, ev.analyzed);
+            }
+            if (typeof ev.total === 'number' && ev.total > 0) {
+              latestProgress.total = ev.total;
+            }
+
+            if (ev.hasMore && !ev.aborted && !controller.signal.aborted) {
+              chunkHasMore = true;
+              const nextOff = Math.max(
+                startOffset,
+                typeof ev.nextOffset === 'number' ? ev.nextOffset : latestProgress.analyzed
+              );
+              startOffset = nextOff;
+              commitStreamingState(true);
+              setScanStatus(
+                `Scanning fundamentals ${nextOff.toLocaleString()} / ${latestProgress.total.toLocaleString()} US stocks...`
+              );
+            } else {
+              receivedDone = true;
+              const finalRows = sortFundamentalRows(Array.from(seenMap.values()), sortBy);
+              const finalAnalyzed =
+                latestProgress.total > 0 && !ev.aborted ? latestProgress.total : latestProgress.analyzed;
+              latestProgress = { analyzed: finalAnalyzed, total: latestProgress.total, matches: finalRows.length };
+              setProgress(latestProgress);
+              setRows(finalRows);
+              setScanStatus(
+                ev.aborted
+                  ? `Stopped early · ${finalRows.length.toLocaleString()} match(es)`
+                  : `Completed ${finalAnalyzed.toLocaleString()} / ${latestProgress.total.toLocaleString()} companies · ${finalRows.length.toLocaleString()} match(es)`
+              );
+            }
+          };
+
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed) continue;
+              let ev: any;
+              try {
+                ev = JSON.parse(trimmed);
+              } catch {
+                continue;
+              }
+              if (ev.type === 'init') {
+                consecutiveErrors = 0;
+                const initAnalyzed = typeof ev.analyzed === 'number' ? ev.analyzed : startOffset;
+                latestProgress = {
+                  analyzed: Math.max(latestProgress.analyzed, initAnalyzed),
+                  total: ev.total ?? latestProgress.total,
+                  matches: seenMap.size,
+                };
+                setProgress({ ...latestProgress });
+                setScanStatus(
+                  startOffset > 0
+                    ? `Scanning fundamentals ${initAnalyzed.toLocaleString()} / ${(ev.total ?? 0).toLocaleString()} US stocks...`
+                    : `Scanning ${(ev.total ?? 0).toLocaleString()} US stocks' financial statements...`
+                );
+              } else if (ev.type === 'progress') {
+                consecutiveErrors = 0;
+                const incoming: FundamentalScreenerRow[] = Array.isArray(ev.newRows)
+                  ? ev.newRows
+                  : ev.newRow
+                  ? [ev.newRow]
+                  : [];
+                if (incoming.length > 0) {
+                  for (const row of incoming) {
+                    seenMap.set(row.ticker, row);
+                  }
+                  pendingSort = true;
+                }
+                latestProgress = {
+                  analyzed: Math.max(latestProgress.analyzed, ev.analyzed ?? 0),
+                  total: ev.total ?? latestProgress.total,
+                  matches: seenMap.size,
+                };
+                commitStreamingState(false);
+              } else if (ev.type === 'heartbeat') {
+                consecutiveErrors = 0;
+                if (typeof ev.analyzed === 'number' && ev.analyzed > latestProgress.analyzed) {
+                  latestProgress.analyzed = ev.analyzed;
+                  commitStreamingState(false);
+                }
+              } else if (ev.type === 'done') {
+                handleDoneEvent(ev);
+              } else if (ev.type === 'error') {
+                throw new Error(ev.error || 'Fundamental screener error');
+              }
+            }
+          }
+
+          const remainingLine = buffer.trim();
+          if (remainingLine) {
+            try {
+              const ev = JSON.parse(remainingLine);
+              if (ev.type === 'done') handleDoneEvent(ev);
+            } catch {
+              // ignore trailing partial frame
+            }
+          }
+
+          commitStreamingState(true);
+
+          if (chunkHasMore && !controller.signal.aborted) {
+            continue;
+          }
+
+          if (!receivedDone && !controller.signal.aborted) {
+            const morePending = latestProgress.total === 0 || latestProgress.analyzed < latestProgress.total;
+            if (morePending) {
+              consecutiveErrors = latestProgress.analyzed > startOffset ? 0 : consecutiveErrors + 1;
+              if (consecutiveErrors <= MAX_CONSECUTIVE_ERRORS) {
+                startOffset = Math.max(startOffset, latestProgress.analyzed);
+                setScanStatus(
+                  latestProgress.total > 0
+                    ? `Continuing scan (${startOffset.toLocaleString()} / ${latestProgress.total.toLocaleString()})...`
+                    : 'Reconnecting fundamental screener...'
+                );
+                await sleepAbortable(consecutiveErrors > 0 ? 350 * consecutiveErrors : 50);
+                continue;
+              }
+            }
+            const finalRows = sortFundamentalRows(Array.from(seenMap.values()), sortBy);
+            setRows(finalRows);
+            setScanStatus(`Completed · ${finalRows.length.toLocaleString()} match(es)`);
+            break;
+          }
+        } catch (streamErr: any) {
+          if (streamErr?.name === 'AbortError' || controller.signal.aborted) {
+            throw streamErr;
+          }
+          const madeProgress = latestProgress.analyzed > startOffset;
+          consecutiveErrors = madeProgress ? 0 : consecutiveErrors + 1;
+          if (!receivedDone && consecutiveErrors <= MAX_CONSECUTIVE_ERRORS) {
+            startOffset = Math.max(startOffset, latestProgress.analyzed);
+            setScanStatus(
+              latestProgress.total > 0
+                ? `Reconnecting scan (${startOffset.toLocaleString()} / ${latestProgress.total.toLocaleString()})...`
+                : `Reconnecting fundamental screener (${consecutiveErrors}/${MAX_CONSECUTIVE_ERRORS})...`
+            );
+            await sleepAbortable(Math.min(2500, 400 * Math.pow(2, Math.max(0, consecutiveErrors - 1))));
+            continue;
+          }
+          throw streamErr;
         }
       }
     } catch (err: any) {
-      if (err?.name !== 'AbortError') {
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        setScanStatus('Scan stopped');
+      } else {
         setError(err?.message || 'Failed to execute fundamental screener');
       }
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setScanning(false);
     }
   };
@@ -237,10 +436,11 @@ export const FundamentalScreenerView: React.FC<FundamentalScreenerViewProps> = (
           <div>
             <h2 className="text-xs sm:text-sm font-bold text-white font-mono flex items-center gap-1.5">
               <Building2 className="w-4 h-4 text-emerald-400" />
-              <span>MODE A · FUNDAMENTAL SCREENER</span>
+              <span>MODE A · WHOLE-MARKET FUNDAMENTAL SCREENER</span>
             </h2>
-            <p className="text-[10.5px] text-slate-400 font-mono mt-0.5">
-              Screen real corporate statements &amp; financial ratios across Profitability, Growth, Health, Valuation &amp; Ownership.
+            <p className="text-[10.5px] text-slate-400 font-mono mt-0.5 flex items-center gap-1.5">
+              <Globe className="w-3 h-3 text-emerald-400 shrink-0" />
+              <span>{universeCountLabel} · Financials, Valuation, Growth, ROIC &amp; Ownership</span>
             </p>
           </div>
 
@@ -376,7 +576,7 @@ export const FundamentalScreenerView: React.FC<FundamentalScreenerViewProps> = (
             <span className="text-[9.5px] text-slate-400 uppercase block">Sort Results By</span>
             <select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as FundamentalSortBy)}
+              onChange={(e) => handleSortChange(e.target.value as FundamentalSortBy)}
               className="w-full bg-[#090c12] border border-[#252d3f] rounded px-2 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
             >
               <option value="highest_score">Highest Score</option>
@@ -473,15 +673,39 @@ export const FundamentalScreenerView: React.FC<FundamentalScreenerViewProps> = (
           </label>
         </div>
 
-        {/* Custom Tickers + Run Actions */}
+        {/* Custom Tickers, Scope + Run Actions */}
         <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center justify-between pt-1">
+          <div className="inline-flex rounded-lg bg-[#080a0f] border border-[#22293a] p-0.5 font-mono text-[10.5px] shrink-0">
+            <button
+              type="button"
+              onClick={() => setUniverseScope('whole_market')}
+              className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                universeScope === 'whole_market'
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Whole US Market
+            </button>
+            <button
+              type="button"
+              onClick={() => setUniverseScope('benchmark')}
+              className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                universeScope === 'benchmark'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Core 75 Quick Scan
+            </button>
+          </div>
           <div className="flex-1 flex items-center gap-2 bg-[#090c12] border border-[#252d3f] rounded px-2.5 py-1.5">
             <Filter className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <input
               type="text"
               value={customTickers}
               onChange={(e) => setCustomTickers(e.target.value)}
-              placeholder="Optional custom tickers (e.g. AAPL, MSFT, JPM, BA, PFE) — blank scans default US universe"
+              placeholder="Optional custom tickers (e.g. AAPL, MSFT, JPM) — blank scans entire US stock market"
               className="w-full bg-transparent text-[11px] font-mono text-slate-100 focus:outline-none"
             />
           </div>
@@ -502,7 +726,7 @@ export const FundamentalScreenerView: React.FC<FundamentalScreenerViewProps> = (
                 className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-mono font-bold inline-flex items-center gap-1.5 shadow-md shadow-emerald-500/10 cursor-pointer"
               >
                 <Play className="w-3 h-3" />
-                <span>Run Fundamental Screener</span>
+                <span>{universeScope === 'whole_market' && !customTickers.trim() ? 'Scan Whole Stock Market' : 'Run Fundamental Screener'}</span>
               </button>
             )}
           </div>
@@ -516,11 +740,11 @@ export const FundamentalScreenerView: React.FC<FundamentalScreenerViewProps> = (
                 {scanning ? (
                   <span className="inline-flex items-center gap-1.5 text-cyan-300">
                     <RefreshCw className="w-3 h-3 animate-spin" />
-                    Scanning live financial statements... {progress.analyzed}/{progress.total || '?'}
+                    {scanStatus || `Scanning live financial statements... ${progress.analyzed.toLocaleString()}/${progress.total ? progress.total.toLocaleString() : '?'}`}
                   </span>
                 ) : (
                   <span>
-                    Completed {progress.analyzed}/{progress.total} companies · {rows.length} matches
+                    {scanStatus || `Completed ${progress.analyzed.toLocaleString()}/${progress.total.toLocaleString()} companies · ${rows.length.toLocaleString()} matches`}
                   </span>
                 )}
               </span>
@@ -590,7 +814,7 @@ export const FundamentalScreenerView: React.FC<FundamentalScreenerViewProps> = (
                   </td>
                 </tr>
               ) : (
-                visibleRows.map((row) => (
+                visibleRows.slice(0, visibleLimit).map((row) => (
                   <tr
                     key={row.ticker}
                     onClick={() => onOpenFundamentalAnalyzer(row.ticker)}
@@ -678,6 +902,24 @@ export const FundamentalScreenerView: React.FC<FundamentalScreenerViewProps> = (
             </tbody>
           </table>
         </div>
+        {visibleRows.length > visibleLimit && (
+          <div className="px-3.5 py-2.5 border-t border-[#1f2533] flex flex-wrap items-center justify-center gap-2 bg-[#111520]">
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((n) => n + 200)}
+              className="px-3 py-1 bg-[#1b212f] hover:bg-[#252d40] border border-[#2a3449] text-slate-200 text-[10px] font-mono rounded transition-colors cursor-pointer"
+            >
+              Show 200 More ({visibleRows.length - visibleLimit} remaining)
+            </button>
+            <button
+              type="button"
+              onClick={() => setVisibleLimit(visibleRows.length)}
+              className="px-3 py-1 bg-[#131722] hover:bg-[#1c2232] border border-[#22293b] text-cyan-300 text-[10px] font-mono rounded transition-colors cursor-pointer"
+            >
+              Show All {visibleRows.length}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

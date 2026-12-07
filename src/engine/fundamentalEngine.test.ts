@@ -6,8 +6,10 @@ import {
 } from './fundamentalEngine';
 import {
   isBadStockCandidate,
+  isCorporateEquityCandidate,
   isGoodStockCandidate,
   matchesFundamentalFilters,
+  selectFundamentalUniverseCandidates,
   sortFundamentalRows,
   toScreenerRow,
 } from './fundamentalScreener';
@@ -288,4 +290,59 @@ test('screener filters and all 6 sort orders work deterministically', () => {
   assert.equal(sortFundamentalRows(rows, 'lowest_score')[0].ticker, 'BAD');
   assert.equal(sortFundamentalRows(rows, 'highest_growth')[0].ticker, 'ALPHA');
   assert.equal(sortFundamentalRows(rows, 'best_valuation')[0].ticker, 'VALUE');
+});
+
+test('selectFundamentalUniverseCandidates scans whole market beyond 36 stocks, excludes ETFs, and pre-filters by industry/cap', () => {
+  const syntheticLive = [
+    { Symbol: 'AAPL', Name: 'Apple Inc.', Sector: 'Technology', Industry: 'Consumer Electronics', Price: 230, Volume: 50_000_000, MarketCap: 3.4e12 },
+    { Symbol: 'SPY', Name: 'SPDR S&P 500 ETF Trust', Sector: 'ETFs', Industry: 'Broad Market ETF', Price: 590, Volume: 60_000_000 },
+    { Symbol: 'QQQ', Name: 'Invesco QQQ Trust ETF', Sector: 'US Listed', Industry: 'NASDAQ ETF', Price: 505, Volume: 40_000_000 },
+    { Symbol: 'SHELL', Name: 'Inactive OTC Shell', Sector: 'SEC Registered', Industry: 'US Public Equity' },
+    ...Array.from({ length: 120 }, (_, idx) => ({
+      Symbol: `EQ${idx}`,
+      Name: `Equity Corp ${idx}`,
+      Sector: idx % 2 === 0 ? 'Technology' : 'Health Care',
+      Industry: idx % 2 === 0 ? 'Software - Application' : 'Biotechnology',
+      Price: 40 + idx,
+      Volume: 1_500_000,
+      MarketCap: idx % 2 === 0 ? 15e9 : 4e9,
+    })),
+  ];
+
+  assert.equal(isCorporateEquityCandidate(syntheticLive[1]), false); // SPY ETF excluded
+  assert.equal(isCorporateEquityCandidate(syntheticLive[2]), false); // QQQ ETF excluded
+  assert.equal(isCorporateEquityCandidate(syntheticLive[0]), true);
+
+  const baseFilters: FundamentalScreenerFilters = {
+    qualityFilter: 'all',
+    marketCap: 'all',
+    industry: 'ALL',
+    country: 'ALL',
+    minScore: 0,
+    maxScore: 100,
+    minRevenueGrowthPct: null,
+    minEpsGrowthPct: null,
+    maxPe: null,
+    maxForwardPe: null,
+    maxPeg: null,
+    minRoicPct: null,
+    maxDebtToEbitda: null,
+    sortBy: 'highest_score',
+    universeScope: 'whole_market',
+  };
+
+  const wholeCandidates = selectFundamentalUniverseCandidates(baseFilters, syntheticLive);
+  assert.ok(wholeCandidates.length > 100, `Expected >100 candidates without 36-stock cap, got ${wholeCandidates.length}`);
+  assert.equal(wholeCandidates.includes('SPY'), false);
+  assert.equal(wholeCandidates.includes('QQQ'), false);
+  assert.equal(wholeCandidates.includes('SHELL'), false);
+  assert.ok(wholeCandidates.includes('EQ0') && wholeCandidates.includes('EQ119'));
+
+  const healthcareOnly = selectFundamentalUniverseCandidates(
+    { ...baseFilters, industry: 'Healthcare', marketCap: 'mid' },
+    syntheticLive
+  );
+  assert.ok(healthcareOnly.includes('EQ1'));
+  assert.equal(healthcareOnly.includes('EQ0'), false); // Technology excluded
+  assert.equal(healthcareOnly.includes('AAPL'), false); // Mega-cap excluded when mid-cap selected
 });

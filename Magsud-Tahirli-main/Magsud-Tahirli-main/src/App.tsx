@@ -3,6 +3,9 @@ import { Header } from './components/Header';
 import { ScreenerView } from './components/ScreenerView';
 import { AnalyzerView } from './components/AnalyzerView';
 import { WatchlistView } from './components/WatchlistView';
+import { FundamentalScreenerView } from './components/FundamentalScreenerView';
+import { FundamentalAnalyzerView } from './components/FundamentalAnalyzerView';
+import { PreMarketNewsView } from './components/PreMarketNewsView';
 import { SpecsModal } from './components/SpecsModal';
 import { TimeTravelBanner } from './components/TimeTravelPanel';
 import {
@@ -11,6 +14,7 @@ import {
   WatchlistNotification,
   WatchlistTriggerMode,
   WorkspaceTab,
+  WorkspaceTabKind,
 } from './types/market';
 import { resolveHoldingDuration } from './engine/precisionFilter';
 import { buildTestWatchlistNotification, createWatchlistItem } from './engine/watchlistLogic';
@@ -175,10 +179,17 @@ export default function App() {
     setActiveTabId(newTab.id);
   };
 
-  const handleAddTab = (kind: 'screener' | 'analyzer' | 'watchlist') => {
+  const handleAddTab = (kind: WorkspaceTabKind) => {
     if (kind === 'watchlist') {
       openOrFocusWatchlistTab();
       return;
+    }
+    if (kind === 'premarket_news') {
+      const existing = tabs.find((t) => t.kind === 'premarket_news');
+      if (existing) {
+        setActiveTabId(existing.id);
+        return;
+      }
     }
     const num = nextIdRef.current++;
     if (kind === 'screener') {
@@ -187,6 +198,32 @@ export default function App() {
         id: `screener-${num}`,
         kind: 'screener',
         title: `Screener ${screenerNum}`,
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(newTab.id);
+    } else if (kind === 'fundamental_screener') {
+      const fNum = tabs.filter((t) => t.kind === 'fundamental_screener').length + 1;
+      const newTab: WorkspaceTab = {
+        id: `fund-screener-${num}`,
+        kind: 'fundamental_screener',
+        title: fNum > 1 ? `Fund. Screener ${fNum}` : 'Fund. Screener',
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(newTab.id);
+    } else if (kind === 'fundamental_analyzer') {
+      const newTab: WorkspaceTab = {
+        id: `fund-analyzer-${num}`,
+        kind: 'fundamental_analyzer',
+        title: 'AAPL · Fund',
+        symbol: 'AAPL',
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(newTab.id);
+    } else if (kind === 'premarket_news') {
+      const newTab: WorkspaceTab = {
+        id: `premarket-news-${num}`,
+        kind: 'premarket_news',
+        title: 'Pre-Market News',
       };
       setTabs((prev) => [...prev, newTab]);
       setActiveTabId(newTab.id);
@@ -244,6 +281,26 @@ export default function App() {
       symbol: cleanSym,
       market,
       holdDays: horizon.holdDays,
+    };
+    setTabs((prev) => [...prev, newTab]);
+    setActiveTabId(newTab.id);
+  };
+
+  const handleOpenFundamentalAnalyzerInNewTab = (symbol: string) => {
+    const cleanSym = symbol.trim().toUpperCase();
+    const existing = tabs.find(
+      (t) => t.kind === 'fundamental_analyzer' && t.symbol === cleanSym
+    );
+    if (existing) {
+      setActiveTabId(existing.id);
+      return;
+    }
+    const num = nextIdRef.current++;
+    const newTab: WorkspaceTab = {
+      id: `fund-analyzer-${num}`,
+      kind: 'fundamental_analyzer',
+      title: `${cleanSym} · Fund`,
+      symbol: cleanSym,
     };
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(newTab.id);
@@ -419,6 +476,27 @@ export default function App() {
                 onClearNotifications={handleClearNotifications}
                 onAnalyzeTicker={handleAnalyzeTickerInNewTab}
               />
+            ) : tab.kind === 'fundamental_screener' ? (
+              <FundamentalScreenerView
+                onOpenFundamentalAnalyzer={handleOpenFundamentalAnalyzerInNewTab}
+                onOpenTechnicalAnalyzer={(sym) => handleAnalyzeTickerInNewTab(sym, 'stocks', 14)}
+                onUpdateTabTitle={(title) => updateTabTitle(tab.id, title)}
+              />
+            ) : tab.kind === 'fundamental_analyzer' ? (
+              <FundamentalAnalyzerView
+                initialSymbol={tab.symbol || 'AAPL'}
+                onOpenTechnicalAnalyzer={(sym) => handleAnalyzeTickerInNewTab(sym, 'stocks', 14)}
+                onUpdateTabMeta={(title, sym) =>
+                  setTabs((prev) =>
+                    prev.map((t) => (t.id === tab.id ? { ...t, title, symbol: sym } : t))
+                  )
+                }
+              />
+            ) : tab.kind === 'premarket_news' ? (
+              <PreMarketNewsView
+                onOpenTechnicalAnalyzer={(sym) => handleAnalyzeTickerInNewTab(sym, 'stocks', 0)}
+                onOpenFundamentalAnalyzer={handleOpenFundamentalAnalyzerInNewTab}
+              />
             ) : (
               <AnalyzerView
                 initialSymbol={tab.symbol || 'AAPL'}
@@ -443,7 +521,7 @@ export default function App() {
           <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[9.5px] text-slate-600">
             <span>Stocks / Crypto / Forex</span>
             <span className="hidden sm:inline">·</span>
-            <span>Holding Days · Watchlist Signal Alerts · Statistical Precision Gate</span>
+            <span>Technical Signals · Fundamental Analysis · Pre-Market News Catalysts</span>
           </div>
         </div>
       </footer>

@@ -174,23 +174,23 @@ test('evaluateForScreener cold and warm cache parity across all signal presets, 
       }),
     },
     {
-      symbol: 'BTC-USD',
-      market: 'crypto',
-      tf: '1d',
-      style: 'swing',
-      candles: buildCandles(250, 86400000, (i, prev) => {
-        const c = 42000 + i * 160 + Math.sin(i / 5) * 1100;
-        return { o: prev, h: Math.max(prev, c) + 450, l: Math.min(prev, c) - 400, c, v: 25_000 };
-      }),
-    },
-    {
-      symbol: 'EURUSD=X',
-      market: 'forex',
+      symbol: 'PARITY_1H',
+      market: 'stocks',
       tf: '1h',
       style: 'daytrade',
       candles: buildCandles(320, 3600000, (i, prev) => {
-        const c = 1.05 + i * 0.00025 + Math.sin(i / 5) * 0.0014;
-        return { o: prev, h: Math.max(prev, c) + 0.0005, l: Math.min(prev, c) - 0.0005, c, v: 0 };
+        const c = 85 + i * 0.14 + Math.sin(i / 5) * 0.9;
+        return { o: prev, h: Math.max(prev, c) + 0.45, l: Math.min(prev, c) - 0.4, c, v: 950_000 };
+      }),
+    },
+    {
+      symbol: 'PARITY_MIDCAP',
+      market: 'stocks',
+      tf: '1d',
+      style: 'swing',
+      candles: buildCandles(250, 86400000, (i, prev) => {
+        const c = 28 + i * 0.12 + Math.sin(i / 5) * 1.1;
+        return { o: prev, h: Math.max(prev, c) + 0.55, l: Math.min(prev, c) - 0.5, c, v: 1_800_000 };
       }),
     },
   ];

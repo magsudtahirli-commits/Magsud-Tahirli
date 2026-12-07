@@ -8,8 +8,12 @@ import { getMarketCandlesWithMeta, fetchMultiTimeframeBundle } from './src/engin
 import { evaluateMarketData } from './src/engine/indicators.ts';
 import { fetchMarketBenchmarkData } from './src/engine/marketContext.ts';
 import { runMarketScreener } from './src/engine/screenerEngine.ts';
-import { DEFAULT_MIN_WIN_RATE, resolveHoldingDuration } from './src/engine/precisionFilter.ts';
+import { resolveHoldingDuration } from './src/engine/precisionFilter.ts';
 import { MarketType, Timeframe, TradeStyle, ScreenerFilterOptions, DeskSummary, WatchlistItem, WatchlistNotification, EvaluationResult } from './src/types/market.ts';
+import { FundamentalScreenerFilters, FundamentalThesis, FundamentalVerdict } from './src/types/fundamental.ts';
+import { analyzeCompanyFundamentals, runFundamentalScreener } from './src/engine/fundamentalScreener.ts';
+import { PreMarketNewsFilters } from './src/types/premarketNews.ts';
+import { runPreMarketNewsScreener } from './src/engine/preMarketNews.ts';
 import { evaluateWatchlistTransition, normalizeWatchlistTriggerMode } from './src/engine/watchlistLogic.ts';
 import {
   assertNoFuture,
@@ -101,20 +105,6 @@ function parseScreenerBody(body: any): ScreenerFilterOptions {
     ? 'daytrade'
     : 'swing';
 
-  const rawOrderType = String(body?.orderTypeFilter || 'all').toLowerCase();
-  const orderTypeFilter =
-    rawOrderType === 'market' || rawOrderType === 'limit' ? rawOrderType : 'all';
-
-  const rawLimitPrice = body?.limitPrice;
-  const parsedLimitPrice =
-    rawLimitPrice !== null &&
-    rawLimitPrice !== undefined &&
-    rawLimitPrice !== '' &&
-    isFinite(Number(rawLimitPrice)) &&
-    Number(rawLimitPrice) > 0
-      ? Number(rawLimitPrice)
-      : null;
-
   const rawVolRatings = Array.isArray(body?.volatilityRatings) ? body.volatilityRatings : null;
   const parsedVolRatings: number[] | undefined = rawVolRatings
     ? Array.from(
@@ -147,8 +137,6 @@ function parseScreenerBody(body: any): ScreenerFilterOptions {
     throw new Error(parsedAsOf.error);
   }
 
-  const precisionMode = body?.precisionMode === 'sniper' ? 'sniper' : 'standard';
-
   const rawChunkMs = body?.chunkMs;
   const chunkMs =
     rawChunkMs !== undefined && rawChunkMs !== null && isFinite(Number(rawChunkMs)) && Number(rawChunkMs) > 0
@@ -168,17 +156,13 @@ function parseScreenerBody(body: any): ScreenerFilterOptions {
     maxPrice,
     sector: body?.sector || 'ALL',
     signalChoice: body?.signalChoice || '2',
-    orderTypeFilter,
-    limitPrice: orderTypeFilter === 'limit' ? parsedLimitPrice : null,
     minAvgVolume: Number(body?.minAvgVolume ?? 0) || 0,
     minConfidence: Number(body?.minConfidence ?? 0) || 0,
     minWinRate:
       body?.minWinRate !== undefined && body?.minWinRate !== null && isFinite(Number(body.minWinRate))
         ? Math.max(0, Number(body.minWinRate))
-        : precisionMode === 'sniper'
-        ? DEFAULT_MIN_WIN_RATE
         : 0,
-    precisionMode,
+    precisionMode: 'standard',
     targetProfitPct: Math.max(0, Number(body?.targetProfitPct ?? 0) || 0),
     maxRiskPct:
       body?.maxRiskPct !== undefined &&
@@ -727,6 +711,296 @@ async function startServer() {
       return res.json({ symbol, market, timeframe, dataSource, asOf: parsedAsOf.asOfMs, candles });
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Error fetching candles' });
+    }
+  });
+
+  function parseFundamentalScreenerBody(body: any): FundamentalScreenerFilters {
+    const numOrNullField = (v: unknown): number | null => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const qualityRaw = String(body?.qualityFilter || 'good').toLowerCase();
+    const qualityFilter =
+      qualityRaw === 'bad' || qualityRaw === 'all' ? qualityRaw : 'good';
+
+    const mcRaw = String(body?.marketCap || 'all').toLowerCase();
+    const marketCap =
+      mcRaw === 'mega' || mcRaw === 'large' || mcRaw === 'mid' || mcRaw === 'small' || mcRaw === 'micro'
+        ? mcRaw
+        : 'all';
+
+    const sortRaw = String(body?.sortBy || '').toLowerCase();
+    const sortBy =
+      sortRaw === 'lowest_score' ||
+      sortRaw === 'highest_growth' ||
+      sortRaw === 'best_valuation' ||
+      sortRaw === 'best_profitability' ||
+      sortRaw === 'lowest_risk' ||
+      sortRaw === 'highest_score'
+        ? sortRaw
+        : qualityFilter === 'bad'
+        ? 'lowest_score'
+        : 'highest_score';
+
+    const minScoreRaw = numOrNullField(body?.minScore);
+    const maxScoreRaw = numOrNullField(body?.maxScore);
+    const minScore = minScoreRaw !== null ? Math.max(0, Math.min(100, minScoreRaw)) : 0;
+    const maxScore = maxScoreRaw !== null ? Math.max(minScore, Math.min(100, maxScoreRaw)) : 100;
+
+    const customTickers = Array.isArray(body?.customTickers)
+      ? body.customTickers.map((t: unknown) => String(t || '').trim().toUpperCase()).filter(Boolean)
+      : typeof body?.tickers === 'string' && body.tickers.trim()
+      ? body.tickers.split(/[\s,;]+/).map((t: string) => t.trim().toUpperCase()).filter(Boolean)
+      : undefined;
+
+    return {
+      qualityFilter,
+      marketCap,
+      industry: String(body?.industry || 'ALL'),
+      country: String(body?.country || 'ALL'),
+      minScore,
+      maxScore,
+      minRevenueGrowthPct: numOrNullField(body?.minRevenueGrowthPct),
+      minEpsGrowthPct: numOrNullField(body?.minEpsGrowthPct),
+      maxPe: numOrNullField(body?.maxPe),
+      maxForwardPe: numOrNullField(body?.maxForwardPe),
+      maxPeg: numOrNullField(body?.maxPeg),
+      minRoicPct: numOrNullField(body?.minRoicPct),
+      maxDebtToEbitda: numOrNullField(body?.maxDebtToEbitda),
+      sortBy,
+      customTickers,
+      maxAnalyze: numOrNullField(body?.maxAnalyze) ?? 36,
+    };
+  }
+
+  // API Route: Fundamental Analyzer (Mode B)
+  app.get('/api/fundamental/analyze', async (req, res) => {
+    try {
+      const symbol = String(req.query.symbol || 'AAPL').trim().toUpperCase();
+      const analysis = await analyzeCompanyFundamentals(symbol, { includePeers: true, includeSec: true });
+      if (!analysis) {
+        return res.status(404).json({ error: `Fundamental financial data is not available for ${symbol}` });
+      }
+      return res.json({ analysis, aiConfigured: isGeminiConfigured() });
+    } catch (err: any) {
+      console.error('Error in GET /api/fundamental/analyze:', err);
+      return res.status(500).json({ error: err.message || 'Failed to analyze company fundamentals' });
+    }
+  });
+
+  app.post('/api/fundamental/analyze', async (req, res) => {
+    try {
+      const symbol = String(req.body?.symbol || 'AAPL').trim().toUpperCase();
+      const analysis = await analyzeCompanyFundamentals(symbol, { includePeers: true, includeSec: true });
+      if (!analysis) {
+        return res.status(404).json({ error: `Fundamental financial data is not available for ${symbol}` });
+      }
+      return res.json({ analysis, aiConfigured: isGeminiConfigured() });
+    } catch (err: any) {
+      console.error('Error in POST /api/fundamental/analyze:', err);
+      return res.status(500).json({ error: err.message || 'Failed to analyze company fundamentals' });
+    }
+  });
+
+  // API Route: Optional Gemini Fundamental Equity Research Thesis
+  app.post('/api/fundamental/ai-thesis', async (req, res) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.json({ thesis: null });
+    }
+    try {
+      const a = req.body?.analysis;
+      if (!a || !a.symbol) {
+        return res.status(400).json({ error: 'Missing fundamental analysis payload' });
+      }
+      const snapshot = {
+        symbol: a.symbol,
+        companyName: a.companyName,
+        sector: a.sector,
+        industry: a.industry,
+        overallScore: a.overallScore,
+        classification: a.classification,
+        categories: a.categories,
+        raw: {
+          price: a.raw?.price,
+          marketCap: a.raw?.marketCap,
+          roePct: a.raw?.roePct,
+          roicPct: a.raw?.roicPct,
+          grossMarginPct: a.raw?.grossMarginPct,
+          operatingMarginPct: a.raw?.operatingMarginPct,
+          netMarginPct: a.raw?.netMarginPct,
+          revenueGrowthYoYPct: a.raw?.revenueGrowthYoYPct,
+          revenueCagr5YPct: a.raw?.revenueCagr5YPct,
+          epsGrowthYoYPct: a.raw?.epsGrowthYoYPct,
+          forwardEpsGrowthPct: a.raw?.forwardEpsGrowthPct,
+          debtToEquity: a.raw?.debtToEquity,
+          debtToEbitda: a.raw?.debtToEbitda,
+          currentRatio: a.raw?.currentRatio,
+          freeCashFlowTTM: a.raw?.freeCashFlowTTM,
+          peRatio: a.raw?.peRatio,
+          forwardPe: a.raw?.forwardPe,
+          pegRatio: a.raw?.pegRatio,
+          evToEbitda: a.raw?.evToEbitda,
+          shareDilutionYoYPct: a.raw?.shareDilutionYoYPct,
+        },
+      };
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Write an institutional fundamental equity research thesis strictly grounded in the audited metrics below. Do not invent any numbers.\n${JSON.stringify(snapshot)}`,
+        config: {
+          systemInstruction:
+            'You are a senior institutional fundamental equity analyst. Be crisp, objective, and grounded strictly in provided financial metrics.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              verdict: { type: Type.STRING, description: 'One of: STRONG BUY CANDIDATE, BUY CANDIDATE, NEUTRAL, WEAK, AVOID' },
+              headline: { type: Type.STRING },
+              biggestStrengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+              biggestWeaknesses: { type: Type.ARRAY, items: { type: Type.STRING } },
+              financialHealthAssessment: { type: Type.STRING },
+              earningsSustainability: { type: Type.STRING },
+              valuationVerdict: { type: Type.STRING },
+              competitiveAdvantage: { type: Type.STRING },
+              keyRisks: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: [
+              'verdict',
+              'headline',
+              'biggestStrengths',
+              'biggestWeaknesses',
+              'financialHealthAssessment',
+              'earningsSustainability',
+              'valuationVerdict',
+              'competitiveAdvantage',
+              'keyRisks',
+            ],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim());
+      const allowedVerdicts = new Set<FundamentalVerdict>([
+        'STRONG BUY CANDIDATE',
+        'BUY CANDIDATE',
+        'NEUTRAL',
+        'WEAK',
+        'AVOID',
+      ]);
+      const verdict: FundamentalVerdict = allowedVerdicts.has(parsed.verdict) ? parsed.verdict : a.verdict;
+      const thesis: FundamentalThesis = {
+        verdict,
+        headline: String(parsed.headline || a.thesis?.headline || ''),
+        biggestStrengths: Array.isArray(parsed.biggestStrengths) ? parsed.biggestStrengths.map(String).slice(0, 4) : [],
+        biggestWeaknesses: Array.isArray(parsed.biggestWeaknesses) ? parsed.biggestWeaknesses.map(String).slice(0, 4) : [],
+        financialHealthAssessment: String(parsed.financialHealthAssessment || ''),
+        earningsSustainability: String(parsed.earningsSustainability || ''),
+        valuationVerdict: String(parsed.valuationVerdict || ''),
+        competitiveAdvantage: String(parsed.competitiveAdvantage || ''),
+        keyRisks: Array.isArray(parsed.keyRisks) ? parsed.keyRisks.map(String).slice(0, 4) : [],
+        source: 'gemini-ai',
+      };
+      return res.json({ thesis });
+    } catch {
+      return res.json({ thesis: null });
+    }
+  });
+
+  // API Route: Fundamental Screener (Mode A JSON & Streaming NDJSON)
+  app.post('/api/fundamental/screener', async (req, res) => {
+    try {
+      const filters = parseFundamentalScreenerBody(req.body);
+      const result = await runFundamentalScreener(filters);
+      return res.json(result);
+    } catch (err: any) {
+      console.error('Error in /api/fundamental/screener:', err);
+      return res.status(500).json({ error: err.message || 'Fundamental screener failed' });
+    }
+  });
+
+  app.post('/api/fundamental/screener/stream', async (req, res) => {
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const abortController = new AbortController();
+    let closed = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        closed = true;
+        abortController.abort();
+      }
+    });
+
+    const writeLine = (payload: unknown) => {
+      if (closed || res.writableEnded) return;
+      res.write(`${JSON.stringify(payload)}\n`);
+    };
+
+    try {
+      const filters = parseFundamentalScreenerBody(req.body);
+      writeLine({ type: 'heartbeat', analyzed: 0, total: 0, matches: 0 });
+      const { rows, analyzed, total } = await runFundamentalScreener(
+        filters,
+        (a, t, m, newRow) => {
+          writeLine({ type: 'progress', analyzed: a, total: t, matches: m, newRow: newRow || null });
+        },
+        abortController.signal
+      );
+      writeLine({ type: 'done', rows, analyzed, total });
+    } catch (err: any) {
+      writeLine({ type: 'error', error: err.message || 'Fundamental screener failed' });
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+  });
+
+  // API Route: Pre-Market News & Catalyst Screener
+  app.post('/api/premarket-news/screener', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const sessionRaw = String(body.sessionFilter || 'before_open');
+      const sessionFilter: PreMarketNewsFilters['sessionFilter'] =
+        sessionRaw === 'strict_premarket' || sessionRaw === 'all_recent' ? sessionRaw : 'before_open';
+
+      const sortRaw = String(body.sortBy || 'latest_time');
+      const sortBy: PreMarketNewsFilters['sortBy'] =
+        sortRaw === 'highest_impact' || sortRaw === 'biggest_move' ? sortRaw : 'latest_time';
+
+      const customTickers = Array.isArray(body.customTickers)
+        ? body.customTickers.map((t: unknown) => String(t || '').trim().toUpperCase()).filter(Boolean)
+        : typeof body.tickers === 'string' && body.tickers.trim()
+        ? body.tickers.split(/[\s,;]+/).map((t: string) => t.trim().toUpperCase()).filter(Boolean)
+        : undefined;
+
+      const minMoveRaw = body.minAbsMovePct;
+      const minAbsMovePct =
+        minMoveRaw !== null && minMoveRaw !== undefined && minMoveRaw !== '' && isFinite(Number(minMoveRaw))
+          ? Number(minMoveRaw)
+          : null;
+
+      const result = await runPreMarketNewsScreener({
+        sessionFilter,
+        catalystType: body.catalystType || 'ALL',
+        sentiment: body.sentiment || 'ALL',
+        sector: body.sector || 'ALL',
+        keyword: String(body.keyword || ''),
+        customTickers,
+        minAbsMovePct,
+        sortBy,
+        lookbackHours: body.lookbackHours ? Number(body.lookbackHours) : 72,
+      });
+      return res.json(result);
+    } catch (err: any) {
+      console.error('Error in /api/premarket-news/screener:', err);
+      return res.status(500).json({ error: err.message || 'Failed to screen pre-market news' });
     }
   });
 

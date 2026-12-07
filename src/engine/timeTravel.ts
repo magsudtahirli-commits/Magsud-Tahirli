@@ -464,8 +464,9 @@ export function computeForwardOutcome(
 
   if (isSameDayStocks) {
     // Always ignore pre-market (< 09:30 ET) and after-hours (>= 16:00 ET) for same-day trading;
-    // measure strictly the regular session % change from market open to market close.
+    // collect regular-session bars after market open (and strictly after asOfMs if mid-session).
     let targetDateKey: string | null = null;
+    let targetRthOpen = 0;
     for (const bar of fullCandles) {
       const ny = getNyParts(bar.time);
       const rthOpen = nyWallClockToUtcMs(ny.year, ny.month, ny.day, 9, 30);
@@ -476,6 +477,10 @@ export function computeForwardOutcome(
         timeframe === '1d' &&
         new Date(bar.time).getUTCHours() === 0 &&
         new Date(bar.time).getUTCMinutes() === 0;
+      if (!isDailyUtcBar && timeframe !== '1d') {
+        const barCloseMs = getCandleCloseMs(bar.time, timeframe, 'stocks');
+        if (barCloseMs <= asOfMs) continue;
+      }
       const inRth =
         isDailyUtcBar ||
         (bar.time >= rthOpen &&
@@ -486,16 +491,22 @@ export function computeForwardOutcome(
       const dateKey = `${ny.year}-${String(ny.month).padStart(2, '0')}-${String(ny.day).padStart(2, '0')}`;
       if (targetDateKey === null) {
         targetDateKey = dateKey;
+        targetRthOpen = rthOpen;
       } else if (dateKey !== targetDateKey) {
         break;
       }
       afterBars.push(bar);
     }
 
-    if (afterBars.length === 0 || !(afterBars[0].open > 0)) {
+    if (afterBars.length === 0) {
       return null;
     }
-    effectiveEntryPrice = afterBars[0].open;
+    if (asOfMs <= targetRthOpen) {
+      if (!(afterBars[0].open > 0)) return null;
+      effectiveEntryPrice = afterBars[0].open;
+    } else {
+      effectiveEntryPrice = entryPrice;
+    }
   } else {
     const effectiveDays = Math.max(1, normalizedHoldDays);
     const windowEndMs = asOfMs + effectiveDays * 24 * 60 * 60 * 1000;
@@ -533,7 +544,9 @@ export function computeForwardOutcome(
 
   const maxGainPct = isSell ? Number((-rawDownPct).toFixed(2)) : rawUpPct;
   const maxDrawdownPct = isSell ? Number((-rawUpPct).toFixed(2)) : rawDownPct;
-  const directionalHit = isBuy ? returnPct > 0 : isSell ? returnPct < 0 : null;
+  // Hit/miss is determined by the highest point after market open (maxHigh > entry) for BUY
+  // and lowest point (minLow < entry) for SELL, rather than the closing price.
+  const directionalHit = isBuy ? rawUpPct > 0 : isSell ? rawDownPct < 0 : null;
 
   return {
     asOfTime: asOfMs,

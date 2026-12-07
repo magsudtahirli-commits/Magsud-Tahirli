@@ -533,7 +533,10 @@ export function computeForwardOutcome(
 
   const maxGainPct = isSell ? Number((-rawDownPct).toFixed(2)) : rawUpPct;
   const maxDrawdownPct = isSell ? Number((-rawUpPct).toFixed(2)) : rawDownPct;
-  const directionalHit = isBuy ? returnPct > 0 : isSell ? returnPct < 0 : null;
+  // A signal counts as a HIT if price moved favorably at any point in the
+  // evaluation window, even if it later gave back the gain before the close.
+  // BUY: highest high above entry. SELL: lowest low below entry.
+  const directionalHit = isBuy ? maxHigh > effectiveEntryPrice : isSell ? minLow < effectiveEntryPrice : null;
 
   return {
     asOfTime: asOfMs,

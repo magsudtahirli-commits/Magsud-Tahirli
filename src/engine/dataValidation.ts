@@ -32,7 +32,7 @@ interface CachedCleanValidation {
 const cleanValidationCache = new WeakMap<OHLCV[], CachedCleanValidation>();
 
 /**
- * Validates, sorts, deduplicates, and checks OHLCV integrity across stocks, crypto, and forex.
+ * Validates, sorts, deduplicates, and checks OHLCV integrity for stocks.
  * Separates live forming candle awareness from completed closed bars without introducing look-ahead.
  */
 export function validateAndCleanCandles(
@@ -178,9 +178,8 @@ export function validateAndCleanCandles(
     }
     if (i > 0) {
       const dt = bar.time - ordered[i - 1].time;
-      // Allow weekends/market holidays on stocks/forex; flag abnormal multi-period gaps
-      const maxExpectedGap =
-        market === 'crypto' ? tfMs * 3.5 : timeframe === '1d' ? tfMs * 5.5 : tfMs * 24;
+      // Allow weekends/market holidays on stocks; flag abnormal multi-period gaps
+      const maxExpectedGap = timeframe === '1d' ? tfMs * 5.5 : tfMs * 24;
       if (dt > maxExpectedGap) {
         gapCount++;
       }
@@ -212,7 +211,7 @@ export function validateAndCleanCandles(
   if (flatBars > Math.floor(ordered.length * 0.25)) {
     issues.push(`Stale/frozen price feed (${flatBars}/${ordered.length} zero-range bars)`);
   }
-  if (!hasRealVolume && market !== 'forex') {
+  if (!hasRealVolume) {
     issues.push('Exchange volume feed unavailable across lookback');
   }
   if (gapCount >= 5) {

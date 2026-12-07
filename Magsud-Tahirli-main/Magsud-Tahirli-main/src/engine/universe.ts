@@ -712,15 +712,16 @@ export function getUniverseCandidates(
 
   if (prioritizeHighBeta) {
     // Score priority tiers when hunting high-% setups (15%+ / 25%+):
-    // Tier 3: Crypto + liquid active equities in $0.75-$40 momentum range (Volume >= 50k)
-    // Tier 2: Liquid $40-$100 equities (Volume >= 100k) or smaller-cap $0.50-$40 stocks
-    // Tier 1: Remaining stocks / slow mega-caps
+    // Tier 3: Crypto + liquid active momentum equities in $2-$150 range ($2M+ dollar volume)
+    // Tier 2: Active equities >= $1.50 with dollar volume >= $400k or unknown volume/price
+    // Tier 1: Sub-$1.50 microcaps / illiquid tickers
     const getPriorityTier = (item: StockUniverseItem): number => {
       if (item.Sector === 'Crypto') return 3;
       const px = item.Price ?? 0;
       const vol = item.Volume ?? 0;
-      if (px >= 0.75 && px <= 40 && vol >= 50_000) return 3;
-      if ((px > 40 && px <= 100 && vol >= 100_000) || (px >= 0.5 && px <= 40)) return 2;
+      const dv = px * vol;
+      if (px >= 2 && px <= 150 && (dv >= 2_000_000 || vol >= 150_000)) return 3;
+      if (px >= 1.5 && (dv >= 400_000 || vol === 0)) return 2;
       return 1;
     };
 
@@ -728,6 +729,9 @@ export function getUniverseCandidates(
       const ta = getPriorityTier(a);
       const tb = getPriorityTier(b);
       if (tb !== ta) return tb - ta;
+      const dva = (a.Price ?? 0) * (a.Volume ?? 0);
+      const dvb = (b.Price ?? 0) * (b.Volume ?? 0);
+      if (dvb !== dva) return dvb - dva;
       const va = a.Volume ?? 0;
       const vb = b.Volume ?? 0;
       if (vb !== va) return vb - va;

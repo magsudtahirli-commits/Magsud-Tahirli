@@ -48,8 +48,7 @@ export function createWatchlistItem(input: {
   id?: string;
 }): WatchlistItem {
   const nowIso = input.nowIso || new Date().toISOString();
-  const market: MarketType =
-    input.market === 'crypto' || input.market === 'forex' ? input.market : 'stocks';
+  const market: MarketType = 'stocks';
   const cleanSymbol = normalizeSymbol(input.symbol, market);
   const horizon = resolveHoldingDuration(input.holdDays);
   const triggerMode = normalizeWatchlistTriggerMode(input.triggerMode);

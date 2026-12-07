@@ -36,7 +36,16 @@ export default function App() {
   const [watchlistItems, setWatchlistItems] = useState<WatchlistItem[]>(() => {
     try {
       const saved = localStorage.getItem(WATCHLIST_ITEMS_KEY);
-      return saved ? (JSON.parse(saved) as WatchlistItem[]) : [];
+      if (!saved) return [];
+      const parsed = JSON.parse(saved) as WatchlistItem[];
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((it) => {
+          const mkt = String((it as any)?.market || 'stocks').toLowerCase();
+          const sym = String(it?.symbol || '').toUpperCase();
+          return mkt === 'stocks' && !sym.endsWith('-USD') && !sym.endsWith('-USDT') && !sym.endsWith('=X');
+        })
+        .map((it) => ({ ...it, market: 'stocks' as MarketType }));
     } catch {
       return [];
     }
@@ -519,7 +528,7 @@ export default function App() {
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-1">
           <span>Maqsud Trading AI · Whole-Market Screener &amp; Precision Signal Engine</span>
           <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[9.5px] text-slate-600">
-            <span>Stocks / Crypto / Forex</span>
+            <span>US Stocks &amp; Equities</span>
             <span className="hidden sm:inline">·</span>
             <span>Technical Signals · Fundamental Analysis · Pre-Market News Catalysts</span>
           </div>

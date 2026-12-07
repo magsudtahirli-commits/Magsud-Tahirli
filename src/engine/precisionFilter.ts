@@ -249,27 +249,30 @@ export function passesPrecisionFilter(
 
   if (targetProfitPct > 0) {
     const probs = ev.probabilities;
-    if (probs) {
-      const ruleDir = ev.score > 0 ? 'BUY' : ev.score < 0 ? 'SELL' : 'NEUTRAL';
-      const bestTargetPct = Math.max(
-        ev.tpPct ?? 0,
-        ev.tp2Pct ?? 0,
-        probs.potentialMaxMovePct ?? 0,
-        probs.expectedMovePct ?? 0
-      );
-      if (
-        (ruleDir !== 'NEUTRAL' &&
-          probs.predictedDirection !== 'NO TRADE' &&
-          probs.predictedDirection !== ruleDir) ||
-        bestTargetPct < targetProfitPct
-      ) {
-        return false;
-      }
-    } else {
-      const bestTargetPct = Math.max(ev.tpPct ?? 0, ev.tp2Pct ?? 0);
-      if (bestTargetPct < targetProfitPct) {
-        return false;
-      }
+    const ruleDir =
+      ev.signal === 'STRONG BUY' || ev.signal === 'BUY / BULLISH BIAS'
+        ? 'BUY'
+        : ev.signal === 'STRONG SELL' || ev.signal === 'SELL / BEARISH BIAS'
+        ? 'SELL'
+        : 'NO TRADE';
+    if (
+      probs &&
+      ruleDir !== 'NO TRADE' &&
+      probs.predictedDirection !== 'NO TRADE' &&
+      probs.predictedDirection !== ruleDir
+    ) {
+      return false;
+    }
+    const bestTargetPct = probs
+      ? Math.max(
+          ev.tpPct ?? 0,
+          ev.tp2Pct ?? 0,
+          probs.potentialMaxMovePct ?? 0,
+          probs.expectedMovePct ?? 0
+        )
+      : Math.max(ev.tpPct ?? 0, ev.tp2Pct ?? 0);
+    if (bestTargetPct < targetProfitPct) {
+      return false;
     }
   }
 

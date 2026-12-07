@@ -491,11 +491,6 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                             >
                               {item.lastSignal}
                             </span>
-                            {item.lastOrderInstruction && (
-                              <span className="text-[9px] text-slate-400">
-                                {item.lastOrderInstruction}
-                              </span>
-                            )}
                           </div>
                         ) : (
                           <span className="text-slate-500">Checking baseline...</span>

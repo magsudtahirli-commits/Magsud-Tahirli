@@ -1,8 +1,33 @@
-import React, { useState } from 'react';
-import { Activity, Search, LineChart, Bell, Info, Plus, X, History } from 'lucide-react';
-import { WorkspaceTab } from '../types/market';
+import React, { useEffect, useState } from 'react';
+import { Activity, Search, LineChart, Bell, Info, Plus, X, History, Clock, Building2, Newspaper } from 'lucide-react';
+import { WorkspaceTab, WorkspaceTabKind } from '../types/market';
 import { getAsOfMs } from '../engine/timeTravel';
 import TimeTravelPanel, { useTimeTravel } from './TimeTravelPanel';
+
+function formatLiveEtClock(date: Date): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).formatToParts(date);
+    const map: Record<string, string> = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    const hh = map.hour === '24' ? '00' : map.hour || '00';
+    return `${hh}:${map.minute || '00'}:${map.second || '00'} ET`;
+  } catch {
+    return date.toTimeString().slice(0, 8);
+  }
+}
+
+function normalizeTimeSec(t: string): string {
+  const s = (t || '09:30:00').trim();
+  return /^\d{1,2}:\d{2}$/.test(s) ? `${s}:00` : s;
+}
 
 interface HeaderProps {
   tabs: WorkspaceTab[];
@@ -11,7 +36,7 @@ interface HeaderProps {
   unreadNotificationsCount?: number;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
-  onAddTab: (kind: 'screener' | 'analyzer' | 'watchlist') => void;
+  onAddTab: (kind: WorkspaceTabKind) => void;
   onOpenSpecs: () => void;
 }
 
@@ -26,9 +51,17 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSpecs,
 }) => {
   const [timePanelOpen, setTimePanelOpen] = useState(false);
+  const [liveClock, setLiveClock] = useState<string>(() => formatLiveEtClock(new Date()));
   const timeTravel = useTimeTravel();
   const asOfMs = getAsOfMs(timeTravel);
   const isBacktestActive = asOfMs !== null;
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setLiveClock(formatLiveEtClock(new Date()));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   return (
     <header className="w-full bg-[#0b0d13] border-b border-[#1f2533] relative sm:sticky sm:top-0 z-40 backdrop-blur-md">
@@ -62,12 +95,20 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <span
+            data-testid="live-clock-seconds"
+            className="px-2 py-1 bg-[#0e121b] border border-[#1f2636] rounded text-[10px] font-mono text-cyan-300 inline-flex items-center gap-1 tabular-nums whitespace-nowrap shrink-0"
+            title="Live US Eastern Time down to the second"
+          >
+            <Clock className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
+            <span>{liveClock}</span>
+          </span>
           <button
             type="button"
             data-testid="backtest-time-button"
             aria-expanded={timePanelOpen}
             onClick={() => setTimePanelOpen((prev) => !prev)}
-            className={`justify-center px-2 py-1 border rounded text-[10px] font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`justify-center px-2 py-1 border rounded text-[10px] font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
               isBacktestActive
                 ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-500/50 text-amber-200 font-bold'
                 : timePanelOpen
@@ -77,13 +118,13 @@ export const Header: React.FC<HeaderProps> = ({
             title="Pin AI & market data to any historical date and time for backtesting"
           >
             <History className={`w-2.5 h-2.5 shrink-0 ${isBacktestActive ? 'text-amber-300' : 'text-amber-400'}`} />
-            <span>{isBacktestActive ? `As Of: ${timeTravel.date} ${timeTravel.time}` : 'Backtest Time: Live'}</span>
+            <span>{isBacktestActive ? `As Of: ${timeTravel.date} ${normalizeTimeSec(timeTravel.time)}` : 'Backtest: Live'}</span>
           </button>
           <button
             type="button"
             onClick={() => onAddTab('screener')}
             className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-cyan-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            title="Open a new Screener tab"
+            title="Open a new Technical Screener tab"
           >
             <Plus className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
             <span>Screener</span>
@@ -92,10 +133,37 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             onClick={() => onAddTab('analyzer')}
             className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-cyan-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            title="Open a new Analyzer tab"
+            title="Open a new Technical Analyzer tab"
           >
             <Plus className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
             <span>Analyzer</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddTab('fundamental_screener')}
+            className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-emerald-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Open Mode A: Fundamental Stock Screener"
+          >
+            <Building2 className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
+            <span>Fund. Screener</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddTab('fundamental_analyzer')}
+            className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-emerald-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Open Mode B: Deep Fundamental Analyzer"
+          >
+            <Building2 className="w-2.5 h-2.5 text-teal-400 shrink-0" />
+            <span>Fund. Analyzer</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddTab('premarket_news')}
+            className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-amber-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Open Pre-Market News & Catalyst Screener"
+          >
+            <Newspaper className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+            <span>Pre-Market News</span>
           </button>
           <button
             type="button"
@@ -142,7 +210,15 @@ export const Header: React.FC<HeaderProps> = ({
           {tabs.map((tab) => {
             const isActive = tab.id === activeTabId;
             const Icon =
-              tab.kind === 'screener' ? Search : tab.kind === 'watchlist' ? Bell : LineChart;
+              tab.kind === 'screener'
+                ? Search
+                : tab.kind === 'watchlist'
+                ? Bell
+                : tab.kind === 'fundamental_screener' || tab.kind === 'fundamental_analyzer'
+                ? Building2
+                : tab.kind === 'premarket_news'
+                ? Newspaper
+                : LineChart;
             return (
               <div
                 key={tab.id}
@@ -162,9 +238,9 @@ export const Header: React.FC<HeaderProps> = ({
                   <Icon
                     className={`w-2.5 h-2.5 shrink-0 ${
                       isActive
-                        ? tab.kind === 'screener'
+                        ? tab.kind === 'screener' || tab.kind === 'fundamental_screener'
                           ? 'text-emerald-400'
-                          : tab.kind === 'watchlist'
+                          : tab.kind === 'watchlist' || tab.kind === 'premarket_news'
                           ? 'text-amber-400'
                           : 'text-cyan-400'
                         : 'text-slate-500'

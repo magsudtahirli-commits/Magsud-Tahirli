@@ -310,12 +310,10 @@ test('filterUniverseByIndustry and getUniverseCandidates apply sector keyword, p
   assert.deepEqual(filtered.map(s => s.Symbol), ['NVDA', 'AMD']);
 });
 
-test('normalizeSymbol supports -USD crypto tickers, stock dots, and forex pairs', () => {
-  assert.equal(normalizeSymbol('btc-usd', 'stocks'), 'BTC-USD');
-  assert.equal(normalizeSymbol('btc', 'crypto'), 'BTC-USD');
-  assert.equal(normalizeSymbol('BTCUSDT', 'crypto'), 'BTCUSDT');
+test('normalizeSymbol uppercases US stock tickers and normalizes class dots', () => {
+  assert.equal(normalizeSymbol('aapl', 'stocks'), 'AAPL');
   assert.equal(normalizeSymbol('brk.b', 'stocks'), 'BRK-B');
-  assert.equal(normalizeSymbol('eur/usd', 'forex'), 'EURUSD=X');
+  assert.equal(normalizeSymbol(' bf.b ', 'stocks'), 'BF-B');
 });
 
 test('evaluateMarketData penalizes illiquid micro-cap stocks (<$150k/day dollar vol)', () => {
@@ -548,11 +546,9 @@ test('resolveForecastHorizonBars matches market sessions and the remaining same-
   assert.equal(resolveForecastHorizonBars('4h', 7, 'stocks'), 10);
   assert.equal(resolveForecastHorizonBars('1d', 14, 'stocks'), 10);
   assert.equal(resolveForecastHorizonBars('1d', 30, 'stocks'), 22);
-  assert.equal(resolveForecastHorizonBars('15m', 0, 'crypto', marketOpen), 96);
-  assert.equal(resolveForecastHorizonBars('1d', 14, 'crypto'), 14);
-  assert.equal(resolveForecastHorizonBars('1h', 7, 'forex'), 115);
+  assert.equal(resolveForecastHorizonBars('1d', 60, 'stocks'), 43);
   assert.equal(resolveForecastHorizonBars('1d', 365, 'stocks'), 0);
-  assert.equal(resolveForecastHorizonBars('5m', 0, 'crypto'), 0);
+  assert.equal(resolveForecastHorizonBars('5m', 0, 'stocks'), 0);
 });
 
 test('resolveHoldingDuration maps holding days to candle intervals, trade styles, and safe bounds', () => {
@@ -710,26 +706,26 @@ test('high-volatility 15m Same Day breakouts unlock >=25% targets without false 
   );
 });
 
-test('getUniverseCandidates prioritizes active $0.75-$40 high-beta stocks and crypto when prioritizeHighBeta is enabled', () => {
+test('getUniverseCandidates prioritizes active $2-$150 high-beta liquid stocks when prioritizeHighBeta is enabled', () => {
   const pool = [
     { Symbol: 'AAPL', Name: 'Apple', Sector: 'Technology', Industry: 'Hardware', Price: 225, Volume: 60_000_000 },
     { Symbol: 'ABEO', Name: 'Abeona', Sector: 'Health Care', Industry: 'Biotech', Price: 2.42, Volume: 5_000_000 },
     { Symbol: 'TINY', Name: 'Illiquid', Sector: 'Health Care', Industry: 'Biotech', Price: 0.30, Volume: 20_000 },
-    { Symbol: 'BTC-USD', Name: 'Bitcoin', Sector: 'Crypto', Industry: 'Crypto', Price: 90_000 },
+    { Symbol: 'SOUN', Name: 'SoundHound AI', Sector: 'Technology', Industry: 'Software', Price: 6.8, Volume: 25_000_000 },
   ];
 
-  const defaultOrder = getUniverseCandidates(['stocks', 'crypto'], 'ALL', 0, Infinity, pool, 0, false);
+  const defaultOrder = getUniverseCandidates(['stocks'], 'ALL', 0, Infinity, pool, 0, false);
   assert.equal(defaultOrder[0].Symbol, 'AAPL');
 
-  const highBetaOrder = getUniverseCandidates(['stocks', 'crypto'], 'ALL', 0, Infinity, pool, 0, true);
+  const highBetaOrder = getUniverseCandidates(['stocks'], 'ALL', 0, Infinity, pool, 0, true);
   assert.equal(highBetaOrder.length, defaultOrder.length); // retains all candidates
   assert.ok(
     highBetaOrder.findIndex((s) => s.Symbol === 'ABEO') < highBetaOrder.findIndex((s) => s.Symbol === 'AAPL'),
     'High-beta $2.42 liquid equity should be scanned before $225 mega-cap'
   );
   assert.ok(
-    highBetaOrder.findIndex((s) => s.Symbol === 'BTC-USD') < highBetaOrder.findIndex((s) => s.Symbol === 'AAPL'),
-    'Crypto should be prioritized before slow mega-caps'
+    highBetaOrder.findIndex((s) => s.Symbol === 'SOUN') < highBetaOrder.findIndex((s) => s.Symbol === 'AAPL'),
+    'Active momentum equity should be prioritized before slow mega-caps'
   );
 });
 
@@ -906,24 +902,24 @@ test('validateAndCleanCandles rejects NaN/corrupt bars, deduplicates timestamps,
   assert.ok(res.candles[1].high >= res.candles[1].low);
 });
 
-test('Forex zero-volume feeds gracefully use TWAP and never fabricate volume accumulation claims', () => {
-  const fxCandles: OHLCV[] = Array.from({ length: 180 }, (_, i) => {
-    const c = 1.08 + i * 0.0004 + Math.sin(i / 4) * 0.002;
+test('Zero-volume stock feeds gracefully use TWAP and never fabricate volume accumulation claims', () => {
+  const zeroVolCandles: OHLCV[] = Array.from({ length: 180 }, (_, i) => {
+    const c = 45 + i * 0.08 + Math.sin(i / 4) * 0.35;
     return {
       time: 1700000000000 + i * 3600000,
-      open: c - 0.0002,
-      high: c + 0.0005,
-      low: c - 0.0005,
+      open: c - 0.1,
+      high: c + 0.25,
+      low: c - 0.25,
       close: c,
       volume: 0,
     };
   });
-  const fxRes = evaluateMarketData(fxCandles, 'EURUSD=X', 'forex', '1h', 'live');
-  assert.ok(fxRes !== null);
-  assert.equal(fxRes.dataIntegrity?.hasRealVolume, false);
-  assert.equal(fxRes.vp?.isTickEstimated, true);
+  const res = evaluateMarketData(zeroVolCandles, 'ZEROVOL', 'stocks', '1h', 'live');
+  assert.ok(res !== null);
+  assert.equal(res.dataIntegrity?.hasRealVolume, false);
+  assert.equal(res.vp?.isTickEstimated, true);
   assert.equal(
-    fxRes.reasons.some((r) => r.includes('OBV rising') || r.includes('institutional accumulation')),
+    res.reasons.some((r) => r.includes('OBV rising') || r.includes('institutional accumulation')),
     false
   );
 });
@@ -1742,7 +1738,7 @@ function makeDailyTrendSeries(
   return out;
 }
 
-test('Relative Strength vs SPY computes excess return, ratio high, crypto/forex neutral 0, short series & causality', () => {
+test('Relative Strength vs SPY computes excess return, ratio high, short series & causality', () => {
   const spy = makeDailyTrendSeries(280, 0.0005, 400);
   const strongStock = makeDailyTrendSeries(280, 0.004, 100);
   const weakStock = makeDailyTrendSeries(280, -0.003, 100);
@@ -1759,10 +1755,6 @@ test('Relative Strength vs SPY computes excess return, ratio high, crypto/forex 
   assert.ok(rsWeak.normalized < -0.25 && rsWeak.normalized >= -1, `Expected negative RS, got ${rsWeak.normalized}`);
   assert.ok((rsWeak.excessReturnPct ?? 0) < -10);
   assert.equal(rsWeak.ratioNear50dHigh, false);
-
-  // Crypto & Forex must return neutral 0
-  assert.deepEqual(computeRelativeStrengthAt(strongStock, lastIdx, spy, 'crypto', '1d'), { normalized: 0 });
-  assert.deepEqual(computeRelativeStrengthAt(strongStock, lastIdx, spy, 'forex', '1d'), { normalized: 0 });
 
   // Short series (< 63 bars) & missing SPY degrade gracefully without throwing
   const shortStock = strongStock.slice(0, 40);

@@ -349,8 +349,7 @@ export function findAlignedBenchmarkIdx(
 }
 
 /**
- * Computes causal Relative Strength vs SPY at bar `i` for stocks only.
- * Crypto & forex return neutral { normalized: 0 }.
+ * Computes causal Relative Strength vs SPY at bar `i` for US stocks.
  * Missing/short SPY data degrades gracefully to { normalized: 0 }.
  */
 export function computeRelativeStrengthAt(

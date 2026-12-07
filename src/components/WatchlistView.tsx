@@ -66,8 +66,8 @@ const QUICK_SYMBOLS: { symbol: string; market: MarketType }[] = [
   { symbol: 'NVDA', market: 'stocks' },
   { symbol: 'TSLA', market: 'stocks' },
   { symbol: 'MSFT', market: 'stocks' },
-  { symbol: 'BTC-USD', market: 'crypto' },
-  { symbol: 'EURUSD', market: 'forex' },
+  { symbol: 'AMZN', market: 'stocks' },
+  { symbol: 'META', market: 'stocks' },
 ];
 
 function signalBadgeClass(signal: SignalType | null): string {
@@ -154,7 +154,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
     e.preventDefault();
     const cleaned = symbol.trim().toUpperCase();
     if (!cleaned) {
-      setFormFeedback({ type: 'error', text: 'Enter a ticker symbol (e.g. AAPL, NVDA, BTC-USD).' });
+      setFormFeedback({ type: 'error', text: 'Enter a US stock ticker symbol (e.g. AAPL, NVDA, TSLA).' });
       return;
     }
 
@@ -259,7 +259,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
 
         <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
           {/* Ticker Symbol */}
-          <div className="md:col-span-2 flex flex-col gap-1">
+          <div className="md:col-span-3 flex flex-col gap-1">
             <label htmlFor="watchlist-symbol" className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
               Ticker Symbol
             </label>
@@ -271,32 +271,18 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                 setSymbol(e.target.value.toUpperCase());
                 if (formFeedback) setFormFeedback(null);
               }}
-              placeholder="e.g. AAPL, BTC-USD"
+              placeholder="e.g. AAPL, NVDA, TSLA"
               className="w-full px-3 py-2 bg-[#0a0c12] border border-[#1e2536] rounded-lg text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500/60"
             />
           </div>
 
-          {/* Market */}
-          <div className="md:col-span-3 flex flex-col gap-1">
+          {/* Market (US Stocks) */}
+          <div className="md:col-span-2 flex flex-col gap-1">
             <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
               Market
             </span>
-            <div className="grid grid-cols-3 bg-[#0a0c12] border border-[#1e2536] rounded-lg p-0.5 gap-0.5">
-              {(['stocks', 'crypto', 'forex'] as MarketType[]).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => setMarket(m)}
-                  aria-pressed={market === m}
-                  className={`py-1.5 rounded text-[10px] font-mono font-semibold uppercase transition-colors cursor-pointer whitespace-nowrap ${
-                    market === m
-                      ? 'bg-[#1c2333] text-white border border-[#2f3a54]'
-                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                  }`}
-                >
-                  {m}
-                </button>
-              ))}
+            <div className="px-3 py-2 bg-[#0a0c12] border border-[#1e2536] rounded-lg text-[10px] font-mono font-semibold uppercase text-cyan-300 text-center">
+              US Stocks
             </div>
           </div>
 
@@ -446,7 +432,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
               <Bell className="w-5 h-5 text-slate-500" />
               <p className="text-slate-300 font-semibold">Your watchlist is empty</p>
               <p className="text-[11px] text-slate-500 max-w-md">
-                Add any stock, crypto, or forex ticker above and set it to watch for a specific signal (like STRONG BUY) or Any Signal Change.
+                Add any US stock ticker above and set it to watch for a specific signal (like STRONG BUY) or Any Signal Change.
               </p>
             </div>
           ) : filteredItems.length === 0 ? (

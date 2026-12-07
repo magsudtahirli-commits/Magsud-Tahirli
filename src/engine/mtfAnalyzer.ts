@@ -341,7 +341,7 @@ export function analyzeMultiTimeframe(
     const snap = evaluateSliceSnapshot(liveMacro, 0, liveMacro.length - 1, htfMacroTf, 'HTF_MACRO', true);
     if (snap) snapshots.push(snap);
   } else if (candles.length >= 150) {
-    const factorMacro = primaryTimeframe === '1d' ? (market === 'crypto' ? 14 : 12) : market === 'crypto' ? 12 : 10;
+    const factorMacro = primaryTimeframe === '1d' ? 12 : 10;
     const snap = evaluateResampledSnapshot(candles, factorMacro, htfMacroTf, 'HTF_MACRO', false);
     if (snap) snapshots.push(snap);
   }

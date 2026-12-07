@@ -145,7 +145,7 @@ function parseScreenerBody(body: any): ScreenerFilterOptions {
 
   return {
     universeScope: body?.universeScope === 'active_market' ? 'active_market' : 'whole_market',
-    markets: Array.isArray(body?.markets) && body.markets.length > 0 ? body.markets : ['stocks'],
+    markets: ['stocks'],
     timeframe,
     holdDays: resolved?.holdDays,
     tradeStyle,
@@ -251,7 +251,7 @@ async function startServer() {
     asOfMs?: number | null,
     asOfTimezone?: string
   ): Promise<EvaluationResult | null> {
-    let market = (String(rawMarket || 'stocks').toLowerCase()) as MarketType;
+    const market: MarketType = 'stocks';
     const hasDays = rawDays !== undefined && rawDays !== null && rawDays !== '' && isFinite(Number(rawDays));
     const resolved = hasDays ? resolveHoldingDuration(Number(rawDays)) : null;
 
@@ -266,11 +266,6 @@ async function startServer() {
       : 'swing';
 
     const symbol = normalizeSymbol(rawSymbol, market);
-    if (symbol.endsWith('-USD') || symbol.endsWith('-USDT')) {
-      market = 'crypto';
-    } else if (symbol.endsWith('=X')) {
-      market = 'forex';
-    }
 
     const holdDaysKey = resolved ? resolved.holdDays : timeframe;
     const cacheKey = `${symbol}:${market}:${timeframe}:${tradeStyle}:h${holdDaysKey}:${asOfMs ?? 'live'}:${asOfTimezone ?? ''}`;
@@ -450,7 +445,7 @@ async function startServer() {
       const items: WatchlistItem[] = rawItems.slice(0, 50).map((it: any) => ({
         id: String(it.id || ''),
         symbol: String(it.symbol || '').trim().toUpperCase(),
-        market: it.market === 'crypto' || it.market === 'forex' ? it.market : 'stocks',
+        market: 'stocks',
         holdDays: resolveHoldingDuration(Number(it.holdDays ?? 14)).holdDays,
         triggerMode: normalizeWatchlistTriggerMode(it.triggerMode),
         paused: Boolean(it.paused),
@@ -525,7 +520,14 @@ async function startServer() {
       }
 
       // Strip any forward-verification fields just in case
-      const { forwardOutcome: _ignoredForward, ActualReturnPct: _ignoredRet, ...safeMetrics } = m;
+      const {
+        forwardOutcome: _ignoredForward,
+        ActualReturnPct: _ignoredRet,
+        ActualPeakPct: _ignoredPeak,
+        ActualPeakPrice: _ignoredPeakPrice,
+        ActualHit: _ignoredHit,
+        ...safeMetrics
+      } = m;
       const asOfBlock = buildAsOfPromptBlock(parsedAsOf.asOfMs, parsedAsOf.asOfTimezone);
       const baseSystemInstruction =
         'You are a senior quantitative portfolio strategist. Be concise, objective, and strictly grounded in the provided telemetry numbers. Never invent prices or guaranteed returns.';
@@ -692,7 +694,7 @@ async function startServer() {
   app.get('/api/candles', async (req, res) => {
     try {
       const rawSymbol = String(req.query.symbol || 'AAPL');
-      const market = (String(req.query.market || 'stocks').toLowerCase()) as MarketType;
+      const market: MarketType = 'stocks';
       const timeframe = (String(req.query.timeframe || '1d')) as Timeframe;
       const parsedAsOf = parseAsOfInput(req.query.asOf, req.query.asOfTimezone);
       if (parsedAsOf.error) {
@@ -755,6 +757,16 @@ async function startServer() {
       ? body.tickers.split(/[\s,;]+/).map((t: string) => t.trim().toUpperCase()).filter(Boolean)
       : undefined;
 
+    const rawChunkMs = body?.chunkMs;
+    const chunkMs =
+      rawChunkMs !== undefined && rawChunkMs !== null && isFinite(Number(rawChunkMs)) && Number(rawChunkMs) > 0
+        ? Math.max(4000, Math.min(45000, Math.round(Number(rawChunkMs))))
+        : undefined;
+
+    const rawMaxAnalyze = numOrNullField(body?.maxAnalyze);
+    const maxAnalyze = rawMaxAnalyze !== null && rawMaxAnalyze > 0 ? Math.round(rawMaxAnalyze) : undefined;
+    const startOffset = body?.startOffset ? Math.max(0, Math.floor(Number(body.startOffset) || 0)) : undefined;
+
     return {
       qualityFilter,
       marketCap,
@@ -770,8 +782,11 @@ async function startServer() {
       minRoicPct: numOrNullField(body?.minRoicPct),
       maxDebtToEbitda: numOrNullField(body?.maxDebtToEbitda),
       sortBy,
+      universeScope: body?.universeScope === 'benchmark' ? 'benchmark' : 'whole_market',
       customTickers,
-      maxAnalyze: numOrNullField(body?.maxAnalyze) ?? 36,
+      maxAnalyze,
+      startOffset,
+      chunkMs,
     };
   }
 
@@ -939,25 +954,83 @@ async function startServer() {
       }
     });
 
+    let lastWriteAt = Date.now();
+    let latestAnalyzed = 0;
+    let latestTotal = 0;
+    let latestMatches = 0;
+
     const writeLine = (payload: unknown) => {
       if (closed || res.writableEnded) return;
+      lastWriteAt = Date.now();
       res.write(`${JSON.stringify(payload)}\n`);
     };
 
+    const heartbeatTimer = setInterval(() => {
+      if (closed || res.writableEnded) return;
+      if (Date.now() - lastWriteAt >= 1400) {
+        writeLine({
+          type: 'heartbeat',
+          analyzed: latestAnalyzed,
+          total: latestTotal,
+          matches: latestMatches,
+        });
+      }
+    }, 1500);
+
     try {
       const filters = parseFundamentalScreenerBody(req.body);
-      writeLine({ type: 'heartbeat', analyzed: 0, total: 0, matches: 0 });
-      const { rows, analyzed, total } = await runFundamentalScreener(
+      const omitDoneRows = Boolean(req.body?.omitDoneRows);
+      let initSent = false;
+
+      writeLine({
+        type: 'heartbeat',
+        analyzed: filters.startOffset ?? 0,
+        total: 0,
+        matches: 0,
+      });
+
+      const result = await runFundamentalScreener(
         filters,
-        (a, t, m, newRow) => {
-          writeLine({ type: 'progress', analyzed: a, total: t, matches: m, newRow: newRow || null });
+        (a, t, m, newRows, universeSource) => {
+          latestAnalyzed = a;
+          latestTotal = t;
+          latestMatches = m;
+          if (!initSent) {
+            initSent = true;
+            writeLine({
+              type: 'init',
+              analyzed: a,
+              total: t,
+              universeSource: universeSource || 'fallback',
+            });
+          }
+          if (a > 0 || (newRows && newRows.length > 0)) {
+            writeLine({
+              type: 'progress',
+              analyzed: a,
+              total: t,
+              matches: m,
+              newRows: newRows || [],
+            });
+          }
         },
         abortController.signal
       );
-      writeLine({ type: 'done', rows, analyzed, total });
+
+      writeLine({
+        type: 'done',
+        rows: omitDoneRows ? [] : result.rows,
+        analyzed: result.analyzed,
+        total: result.total,
+        nextOffset: result.nextOffset,
+        hasMore: result.hasMore,
+        aborted: abortController.signal.aborted,
+        universeSource: result.universeSource,
+      });
     } catch (err: any) {
       writeLine({ type: 'error', error: err.message || 'Fundamental screener failed' });
     } finally {
+      clearInterval(heartbeatTimer);
       if (!res.writableEnded) res.end();
     }
   });

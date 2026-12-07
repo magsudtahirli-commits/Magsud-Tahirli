@@ -5,12 +5,27 @@ import {
   FundamentalScreenerRow,
   MarketCapFilter,
 } from '../types/fundamental';
-import { fetchRawFundamentalPayload } from './fundamentalDataFetcher';
+import { fetchRawFundamentalPayload, warmYahooCrumb } from './fundamentalDataFetcher';
 import { evaluateFundamentals } from './fundamentalEngine';
-import { US_MARKET_DIRECTORY } from './universe';
+import {
+  loadWholeUSStockUniverse,
+  StockUniverseItem,
+  US_MARKET_DIRECTORY,
+} from './universe';
 
 const ANALYZED_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_ANALYZED_CACHE_ENTRIES = 6000;
 const analyzedCache = new Map<string, { timestamp: number; result: FundamentalAnalysisResult }>();
+
+function setAnalyzedCache(key: string, value: { timestamp: number; result: FundamentalAnalysisResult }): void {
+  if (analyzedCache.has(key)) {
+    analyzedCache.delete(key);
+  } else if (analyzedCache.size >= MAX_ANALYZED_CACHE_ENTRIES) {
+    const oldest = analyzedCache.keys().next().value;
+    if (oldest !== undefined) analyzedCache.delete(oldest);
+  }
+  analyzedCache.set(key, value);
+}
 
 /**
  * Curated balanced fundamental screening slate spanning mega/large/mid/small caps across every sector,
@@ -80,7 +95,7 @@ export async function analyzeCompanyFundamentals(
   }
 
   const result = evaluateFundamentals(raw, competitors);
-  analyzedCache.set(cacheKey, { timestamp: Date.now(), result });
+  setAnalyzedCache(cacheKey, { timestamp: Date.now(), result });
   return result;
 }
 
@@ -104,20 +119,22 @@ export function matchesMarketCapTier(marketCap: number | null, tier: MarketCapFi
 }
 
 export function isGoodStockCandidate(ev: FundamentalAnalysisResult): boolean {
+  if (isBadStockCandidate(ev)) return false;
   const { raw, categories } = ev;
   const healthyCash = raw.freeCashFlowTTM === null || raw.freeCashFlowTTM >= 0;
   const manageableDebt =
     ev.industryBucket === 'BANK_FINANCIAL' ||
     ev.industryBucket === 'REIT' ||
     raw.debtToEbitda === null ||
-    raw.debtToEbitda <= 4.5;
-  const lowDilution = raw.shareDilutionYoYPct === null || raw.shareDilutionYoYPct <= 5.0;
+    raw.debtToEbitda <= 4.8;
+  const lowDilution = raw.shareDilutionYoYPct === null || raw.shareDilutionYoYPct <= 6.0;
 
-  if (ev.overallScore >= 65 && healthyCash && manageableDebt && lowDilution) return true;
+  if (ev.overallScore >= 56 && healthyCash && manageableDebt && lowDilution) return true;
   if (
-    ev.overallScore >= 60 &&
-    categories.profitability.normalizedPct >= 60 &&
-    categories.financialHealth.normalizedPct >= 55
+    ev.overallScore >= 54 &&
+    healthyCash &&
+    manageableDebt &&
+    (categories.profitability.normalizedPct >= 55 || categories.financialHealth.normalizedPct >= 55)
   ) {
     return true;
   }
@@ -126,7 +143,7 @@ export function isGoodStockCandidate(ev: FundamentalAnalysisResult): boolean {
 
 export function isBadStockCandidate(ev: FundamentalAnalysisResult): boolean {
   const { raw, categories } = ev;
-  if (ev.overallScore <= 58) return true;
+  if (ev.overallScore <= 54) return true;
   const weakFlags = [
     categories.profitability.normalizedPct < 45,
     categories.growth.normalizedPct < 42,
@@ -152,9 +169,9 @@ export function matchesFundamentalFilters(
   if (!matchesMarketCapTier(ev.marketCap, filters.marketCap)) return false;
 
   if (filters.industry && filters.industry.toUpperCase() !== 'ALL') {
-    const q = filters.industry.toLowerCase();
-    const hay = `${ev.sector || ''} ${ev.industry || ''} ${ev.industryBucketLabel}`.toLowerCase();
-    if (!hay.includes(q)) return false;
+    if (!matchesIndustryKeyword(`${ev.sector || ''} ${ev.industry || ''} ${ev.industryBucketLabel}`, filters.industry)) {
+      return false;
+    }
   }
 
   if (filters.country && filters.country.toUpperCase() !== 'ALL') {
@@ -262,74 +279,301 @@ export function sortFundamentalRows(
   }
 }
 
-export function selectScreenerCandidates(filters: FundamentalScreenerFilters): string[] {
+const DEFAULT_FUNDAMENTAL_SET = new Set(DEFAULT_FUNDAMENTAL_UNIVERSE);
+const DEFAULT_FUNDAMENTAL_RANK = new Map(DEFAULT_FUNDAMENTAL_UNIVERSE.map((sym, idx) => [sym, idx]));
+const BENCHMARK_MARKET_CAPS = new Map<string, number>([
+  ['AAPL', 3.4e12], ['MSFT', 3.1e12], ['NVDA', 3.3e12], ['GOOGL', 2.1e12], ['AMZN', 2.2e12],
+  ['META', 1.45e12], ['AVGO', 820e9], ['TSLA', 1.0e12], ['BRK-B', 990e9], ['LLY', 770e9],
+  ['WMT', 700e9], ['JPM', 660e9], ['V', 600e9], ['UNH', 550e9], ['XOM', 520e9],
+  ['ORCL', 510e9], ['MA', 480e9], ['COST', 420e9], ['HD', 400e9], ['JNJ', 370e9],
+  ['ABBV', 310e9], ['CRM', 300e9], ['CVX', 280e9], ['MRK', 260e9], ['AMD', 235e9],
+  ['ADBE', 220e9], ['PLTR', 130e9], ['GE', 200e9], ['CAT', 190e9], ['GS', 180e9],
+]);
+
+export function matchesIndustryKeyword(haystack: string, industryFilter: string): boolean {
+  if (!industryFilter || industryFilter.toUpperCase() === 'ALL') return true;
+  const q = industryFilter.trim().toLowerCase();
+  if (!q || q === 'all') return true;
+  const hay = haystack.toLowerCase();
+  if (hay.includes(q)) return true;
+
+  if (q === 'healthcare') return hay.includes('health care') || hay.includes('biotech') || hay.includes('drug') || hay.includes('medical');
+  if (q === 'financial' || q === 'financials') return hay.includes('financial') || hay.includes('bank') || hay.includes('insurance') || hay.includes('capital markets');
+  if (q === 'materials') return hay.includes('basic materials') || hay.includes('chemicals') || hay.includes('mining') || hay.includes('steel');
+  if (q === 'communication') return hay.includes('communication') || hay.includes('telecom') || hay.includes('internet content') || hay.includes('entertainment');
+  if (q === 'consumer') return hay.includes('consumer');
+  if (q === 'software') return hay.includes('software');
+  if (q === 'semiconductors') return hay.includes('semiconductor');
+  return false;
+}
+
+export function isCorporateEquityCandidate(item: StockUniverseItem): boolean {
+  const sym = (item.Symbol || '').trim().toUpperCase();
+  if (!sym || !/^[A-Z0-9.\-]{1,6}$/.test(sym)) return false;
+  if (sym.endsWith('-USD') || sym.endsWith('-USDT') || sym.endsWith('=X')) return false;
+
+  const sector = (item.Sector || '').trim().toLowerCase();
+  const industry = (item.Industry || '').trim().toLowerCase();
+  const name = (item.Name || '').trim();
+
+  // Keep core benchmark equities even if directory tags look unusual, otherwise exclude ETFs/ETNs/Funds/Trusts
+  if (!DEFAULT_FUNDAMENTAL_SET.has(sym)) {
+    if (sector === 'etfs' || industry.includes('etf') || industry.includes('etn')) return false;
+    if (/\b(?:etf|etn|exchange traded fund|index fund|closed-end fund|unit trust|income trust|mutual fund)\b/i.test(name)) {
+      return false;
+    }
+    if (/\bETF\b/.test(name)) return false;
+  }
+
+  return true;
+}
+
+function matchesMarketCapPreFilter(item: StockUniverseItem, tier: MarketCapFilter): boolean {
+  if (tier === 'all') return true;
+  const mc = item.MarketCap ?? BENCHMARK_MARKET_CAPS.get(item.Symbol);
+  // If universe source did not supply marketCap (e.g. NasdaqTrader), retain for live verification
+  if (mc === undefined || mc === null || !Number.isFinite(mc) || mc <= 0) {
+    return true;
+  }
+  switch (tier) {
+    case 'mega':
+      return mc >= 140e9; // 30% tolerance around $200B threshold
+    case 'large':
+      return mc >= 6.5e9 && mc <= 270e9;
+    case 'mid':
+      return mc >= 1.3e9 && mc <= 14e9;
+    case 'small':
+      return mc >= 180e6 && mc <= 2.8e9;
+    case 'micro':
+      return mc <= 450e6;
+    default:
+      return true;
+  }
+}
+
+export function selectFundamentalUniverseCandidates(
+  filters: FundamentalScreenerFilters,
+  liveUniverse?: StockUniverseItem[]
+): string[] {
   if (Array.isArray(filters.customTickers) && filters.customTickers.length > 0) {
     return Array.from(
       new Set(
         filters.customTickers
-          .map((t) => t.trim().toUpperCase())
-          .filter(Boolean)
+          .map((t) => t.trim().toUpperCase().replace('.', '-'))
+          .filter((sym) => /^[A-Z0-9.\-]{1,6}$/.test(sym))
       )
-    ).slice(0, 60);
+    ).slice(0, 500);
   }
 
-  let pool = [...DEFAULT_FUNDAMENTAL_UNIVERSE];
-  if (filters.industry && filters.industry.toUpperCase() !== 'ALL') {
-    const q = filters.industry.toLowerCase();
-    const matchedFromDir = US_MARKET_DIRECTORY.filter((item) =>
-      `${item.Sector} ${item.Industry}`.toLowerCase().includes(q)
-    ).map((i) => i.Symbol);
-    pool = Array.from(new Set([...matchedFromDir, ...pool]));
+  const baseDirectory =
+    filters.universeScope === 'benchmark'
+      ? US_MARKET_DIRECTORY.filter((item) => DEFAULT_FUNDAMENTAL_SET.has(item.Symbol))
+      : liveUniverse && liveUniverse.length > 0
+      ? liveUniverse
+      : US_MARKET_DIRECTORY;
+
+  // Ensure every DEFAULT_FUNDAMENTAL_UNIVERSE bellwether is present if not already in pool
+  const poolMap = new Map<string, StockUniverseItem>();
+  for (const item of baseDirectory) {
+    const sym = (item.Symbol || '').trim().toUpperCase();
+    if (!sym || poolMap.has(sym)) continue;
+    poolMap.set(sym, item);
+  }
+  if (filters.universeScope === 'benchmark') {
+    for (const sym of DEFAULT_FUNDAMENTAL_UNIVERSE) {
+      if (!poolMap.has(sym)) {
+        poolMap.set(sym, {
+          Symbol: sym,
+          Name: sym,
+          Sector: 'Unknown',
+          Industry: 'Unknown',
+        });
+      }
+    }
+  } else {
+    // Also merge US_MARKET_DIRECTORY metadata if missing in live pool
+    for (const item of US_MARKET_DIRECTORY) {
+      if (!poolMap.has(item.Symbol)) {
+        poolMap.set(item.Symbol, item);
+      }
+    }
   }
 
-  const limit = Math.max(12, Math.min(75, filters.maxAnalyze ?? 36));
-  return pool.slice(0, limit);
+  const useActiveFilter = Boolean(liveUniverse && liveUniverse.length > 0 && filters.universeScope !== 'benchmark');
+  const candidates: StockUniverseItem[] = [];
+
+  for (const item of poolMap.values()) {
+    if (!isCorporateEquityCandidate(item)) continue;
+    if (
+      useActiveFilter &&
+      !DEFAULT_FUNDAMENTAL_SET.has(item.Symbol) &&
+      (item.Volume ?? 0) <= 0 &&
+      (item.Price ?? 0) <= 0 &&
+      (item.MarketCap ?? 0) <= 0
+    ) {
+      continue;
+    }
+
+    if (filters.industry && filters.industry.toUpperCase() !== 'ALL') {
+      const hay = `${item.Symbol} ${item.Name} ${item.Sector} ${item.Industry}`;
+      // Retain 'Unknown' / 'US Listed' items only if no structured sector is known AND we have no better filter?
+      // Live Nasdaq API assigns sectors to >95% of stocks; keep items with matching industry OR Unknown if benchmark
+      const hasKnownSector =
+        item.Sector &&
+        item.Sector !== 'Unknown' &&
+        item.Sector !== 'US Listed' &&
+        item.Sector !== 'SEC Registered';
+      if (hasKnownSector && !matchesIndustryKeyword(hay, filters.industry)) {
+        continue;
+      }
+      if (!hasKnownSector && !matchesIndustryKeyword(hay, filters.industry) && !DEFAULT_FUNDAMENTAL_SET.has(item.Symbol)) {
+        continue;
+      }
+    }
+
+    if (!matchesMarketCapPreFilter(item, filters.marketCap)) {
+      continue;
+    }
+
+    candidates.push(item);
+  }
+
+  // Sort: core benchmark bellwethers first (fast first results), then by MarketCap & dollar liquidity desc
+  candidates.sort((a, b) => {
+    const ra = DEFAULT_FUNDAMENTAL_RANK.get(a.Symbol);
+    const rb = DEFAULT_FUNDAMENTAL_RANK.get(b.Symbol);
+    if (ra !== undefined && rb !== undefined) return ra - rb;
+    if (ra !== undefined) return -1;
+    if (rb !== undefined) return 1;
+
+    const mca = a.MarketCap ?? 0;
+    const mcb = b.MarketCap ?? 0;
+    if (mcb !== mca) return mcb - mca;
+
+    const dva = (a.Price ?? 0) * (a.Volume ?? 0);
+    const dvb = (b.Price ?? 0) * (b.Volume ?? 0);
+    if (dvb !== dva) return dvb - dva;
+
+    const va = a.Volume ?? 0;
+    const vb = b.Volume ?? 0;
+    if (vb !== va) return vb - va;
+
+    return a.Symbol.localeCompare(b.Symbol);
+  });
+
+  const symbols = candidates.map((c) => c.Symbol);
+  if (filters.maxAnalyze && filters.maxAnalyze > 0) {
+    return symbols.slice(0, Math.round(filters.maxAnalyze));
+  }
+  return symbols;
+}
+
+export function selectScreenerCandidates(filters: FundamentalScreenerFilters): string[] {
+  return selectFundamentalUniverseCandidates(filters, US_MARKET_DIRECTORY);
 }
 
 export async function runFundamentalScreener(
   filters: FundamentalScreenerFilters,
-  onProgress?: (analyzed: number, total: number, matches: number, row?: FundamentalScreenerRow) => void,
+  onProgress?: (
+    analyzed: number,
+    total: number,
+    matches: number,
+    newRows?: FundamentalScreenerRow[],
+    universeSource?: string
+  ) => void,
   abortSignal?: AbortSignal
 ): Promise<{
   rows: FundamentalScreenerRow[];
   analyzed: number;
   total: number;
+  hasMore: boolean;
+  nextOffset: number;
+  universeSource: string;
 }> {
-  const candidates = selectScreenerCandidates(filters);
+  const isCustom = Array.isArray(filters.customTickers) && filters.customTickers.length > 0;
+  const isBenchmarkOnly = filters.universeScope === 'benchmark';
+
+  const [universeLoad] = await Promise.all([
+    isCustom || isBenchmarkOnly
+      ? Promise.resolve({
+          source: isCustom ? 'custom' : 'benchmark',
+          stocks: US_MARKET_DIRECTORY,
+          fetchedAt: Date.now(),
+        })
+      : loadWholeUSStockUniverse(),
+    warmYahooCrumb(),
+  ]);
+
+  const candidates = selectFundamentalUniverseCandidates(filters, universeLoad.stocks);
   const total = candidates.length;
+  const startOffset = Math.max(0, Math.min(total, Math.floor(filters.startOffset ?? 0)));
+  const chunkMs =
+    typeof filters.chunkMs === 'number' && Number.isFinite(filters.chunkMs) && filters.chunkMs > 0
+      ? filters.chunkMs
+      : 0;
+  const chunkStart = Date.now();
+
   const rows: FundamentalScreenerRow[] = [];
-  let analyzed = 0;
-  let cursor = 0;
-  const CONCURRENCY = 6;
+  let pendingNewRows: FundamentalScreenerRow[] = [];
+  let completedCount = 0;
+  let totalMatches = 0;
+  let cursor = startOffset;
+  let lastEmitAt = 0;
+  const CONCURRENCY = Math.min(16, Math.max(1, total - startOffset));
+
+  // Initial universe count frame
+  onProgress?.(startOffset, total, 0, [], universeLoad.source);
+
+  const flushProgress = (force = false) => {
+    const now = Date.now();
+    if (!force && pendingNewRows.length < 6 && now - lastEmitAt < 220) {
+      return;
+    }
+    lastEmitAt = now;
+    const batch = pendingNewRows;
+    pendingNewRows = [];
+    onProgress?.(startOffset + completedCount, total, totalMatches, batch, universeLoad.source);
+  };
 
   const worker = async () => {
-    while (cursor < candidates.length) {
+    while (cursor < total) {
       if (abortSignal?.aborted) return;
+      if (chunkMs > 0 && Date.now() - chunkStart >= chunkMs) return;
+
       const idx = cursor++;
       const sym = candidates[idx];
       try {
         const ev = await analyzeCompanyFundamentals(sym, { includePeers: false, includeSec: false });
-        analyzed++;
-        let matchedRow: FundamentalScreenerRow | undefined;
+        completedCount++;
         if (ev && matchesFundamentalFilters(ev, filters)) {
-          matchedRow = toScreenerRow(ev);
+          const matchedRow = toScreenerRow(ev);
           rows.push(matchedRow);
+          pendingNewRows.push(matchedRow);
+          totalMatches++;
         }
-        onProgress?.(analyzed, total, rows.length, matchedRow);
+        flushProgress(false);
       } catch {
-        analyzed++;
-        onProgress?.(analyzed, total, rows.length);
+        completedCount++;
+        flushProgress(false);
       }
     }
   };
 
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, Math.max(1, candidates.length)) }, () => worker())
-  );
+  if (startOffset < total) {
+    await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+  }
+
+  flushProgress(true);
+
+  const analyzed = startOffset + completedCount;
+  const hasMore = !abortSignal?.aborted && analyzed < total;
 
   return {
     rows: sortFundamentalRows(rows, filters.sortBy),
     analyzed,
     total,
+    hasMore,
+    nextOffset: analyzed,
+    universeSource: universeLoad.source,
   };
 }

@@ -77,7 +77,7 @@ export const Header: React.FC<HeaderProps> = ({
                 MAQSUD TRADING AI
               </h1>
               <p className="text-[9.5px] text-slate-400 font-mono hidden sm:block truncate">
-                Stocks · Crypto · Forex · Multi-Tab Screener &amp; Signal Engine
+                US Stocks · Multi-Tab Screener &amp; Signal Engine
               </p>
             </div>
           </div>

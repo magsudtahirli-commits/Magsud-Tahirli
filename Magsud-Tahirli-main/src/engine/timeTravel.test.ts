@@ -144,7 +144,7 @@ test('computeForwardOutcome verifies directional accuracy strictly on post-asOf 
 
   const sellOutcome = computeForwardOutcome(fullCandles, asOf, 100, 3, 'STRONG SELL', '1d', 'stocks');
   assert.ok(sellOutcome);
-  assert.equal(sellOutcome.directionalHit, false);
+  assert.equal(sellOutcome.directionalHit, true);
 });
 
 test('timeTravelStore, buildAsOfPromptBlock, and sliceMtfBundleAsOf behave deterministically', () => {

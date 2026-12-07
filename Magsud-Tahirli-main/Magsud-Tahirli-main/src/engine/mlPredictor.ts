@@ -1,4 +1,5 @@
 import {
+  ConfidenceCalibrationReport,
   FeatureImportanceItem,
   FibLevels,
   IndicatorRow,
@@ -13,7 +14,7 @@ import {
   VolumeProfileResult,
 } from '../types/market';
 import { getRoundTripTransactionCostPct } from './falseSignalFilter';
-
+import { buildConfidenceCalibrationReport, CalibrationObservation } from './calibrationEngine';
 import { compute52wAndMomentumAt } from './marketContext';
 
 /**
@@ -48,7 +49,6 @@ export interface OrthogonalFeatureVector {
 
 const HORIZON = 10;
 const EMBARGO = 2;
-const PURGE_GAP = HORIZON + EMBARGO;
 const THRESHOLDS = [-0.45, -0.15, 0.15, 0.45];
 
 function clamp(x: number, min: number, max: number): number {
@@ -455,9 +455,11 @@ function buildCausalSnapshotMatrix(
   hasRealVolume: boolean,
   market: MarketType,
   endIdx: number,
-  enable52wAndMomentum12_1: boolean = true
+  enable52wAndMomentum12_1: boolean = true,
+  horizonBars: number = HORIZON
 ):
   { X: Float64Array[]; y: Int8Array; labelValid: Uint8Array; validFrom: number } {
+  const hBars = Math.max(3, Math.min(20, Math.round(horizonBars)));
   const n = endIdx + 1;
   const validFrom = Math.min(35, Math.max(15, Math.floor(n * 0.15)));
   const X: Float64Array[] = new Array(n);
@@ -467,7 +469,7 @@ function buildCausalSnapshotMatrix(
 
   for (let i = 0; i < n; i++) {
     X[i] = buildModelFeaturesAt(i, rows, hasRealVolume, market, candles, enable52wAndMomentum12_1);
-    if (i + HORIZON >= n) continue; // incomplete labels must not be used for training
+    if (i + hBars >= n) continue; // incomplete labels must not be used for training
     const row = rows[i];
     const price = finiteOr(row.close, 0);
     const fallbackAtr = Math.max(finiteOr(row.high, price) - finiteOr(row.low, price), Math.abs(price) * 0.01, 1e-6);
@@ -475,16 +477,18 @@ function buildCausalSnapshotMatrix(
     const atr = atr0 > 0 ? atr0 : fallbackAtr;
     const entry = candles[i + 1].open;
     if (!Number.isFinite(entry) || entry <= 0) continue;
-    const bullTp = entry + 2 * atr;
-    const bullSl = entry - 1.6 * atr;
-    const bearTp = entry - 2 * atr;
-    const bearSl = entry + 1.6 * atr;
+    const targetMult = Math.max(1.5, Math.min(2.6, 1.45 + Math.sqrt(hBars) * 0.18));
+    const stopMult = targetMult * 0.78;
+    const bullTp = entry + targetMult * atr;
+    const bullSl = entry - stopMult * atr;
+    const bearTp = entry - targetMult * atr;
+    const bearSl = entry + stopMult * atr;
     let bullHit = 0;
     let bearHit = 0;
     let maxFavLong = 0;
     let maxAdvLong = 0;
     let valid = true;
-    for (let h = 1; h <= HORIZON; h++) {
+    for (let h = 1; h <= hBars; h++) {
       const bar = candles[i + h];
       if (!Number.isFinite(bar.high) || !Number.isFinite(bar.low) || !Number.isFinite(bar.close) || bar.high < bar.low) {
         valid = false;
@@ -504,9 +508,9 @@ function buildCausalSnapshotMatrix(
     if (!valid) continue;
     labelValid[i] = 1;
     // A target hit must cover estimated round-trip transaction costs.
-    if (bullHit === 1 && 2 * atr / entry <= costFraction) bullHit = 0;
-    if (bearHit === 1 && 2 * atr / entry <= costFraction) bearHit = 0;
-    const endPrice = candles[i + HORIZON].close;
+    if (bullHit === 1 && targetMult * atr / entry <= costFraction) bullHit = 0;
+    if (bearHit === 1 && targetMult * atr / entry <= costFraction) bearHit = 0;
+    const endPrice = candles[i + hBars].close;
     if (bullHit === 0 && (endPrice - entry) / entry - costFraction > 0.4 * atr / entry && maxFavLong > maxAdvLong) bullHit = 1;
     if (bearHit === 0 && (entry - endPrice) / entry - costFraction > 0.4 * atr / entry && maxAdvLong > maxFavLong) bearHit = 1;
     if (bullHit === 1 && bearHit !== 1) y[i] = 1;
@@ -702,24 +706,33 @@ export function runWalkForwardMLPredictor(
   hasRealVolume: boolean,
   market: MarketType,
   expectedMoveAbsPct: number,
-  enable52wAndMomentum12_1: boolean = true
-): { mlMetrics: MLPredictionMetrics; probabilities: SignalProbabilities } {
+  enable52wAndMomentum12_1: boolean = true,
+  horizonBars: number = HORIZON
+): {
+  mlMetrics: MLPredictionMetrics;
+  probabilities: SignalProbabilities;
+  calibration: ConfidenceCalibrationReport;
+} {
   if (!Number.isInteger(endIdx) || endIdx < 0 || endIdx >= rows.length || endIdx >= candles.length) {
     throw new RangeError('endIdx must reference an existing indicator row and candle');
   }
   if (!Number.isFinite(expectedMoveAbsPct) || expectedMoveAbsPct < 0) {
     throw new RangeError('expectedMoveAbsPct must be finite and non-negative');
   }
+  const hBars = Math.max(3, Math.min(20, Math.round(horizonBars)));
+  const purgeGap = hBars + EMBARGO;
+
   const { X, y, labelValid, validFrom } = buildCausalSnapshotMatrix(
     rows,
     candles,
     hasRealVolume,
     market,
     endIdx,
-    enable52wAndMomentum12_1
+    enable52wAndMomentum12_1,
+    hBars
   );
   const currentModelFeatures = X[endIdx];
-  const trainMaxIdx = endIdx - PURGE_GAP;
+  const trainMaxIdx = endIdx - purgeGap;
   const trainSpan = Math.max(0, trainMaxIdx - validFrom + 1);
   let availableTrainCount = 0;
   for (let k = validFrom; k <= trainMaxIdx; k++) availableTrainCount += labelValid[k];
@@ -745,10 +758,16 @@ export function runWalkForwardMLPredictor(
       supportingEvidence: currentOrtho.supportingEvidence, conflictingEvidence: currentOrtho.conflictingEvidence };
   };
 
-  const fallback = (): { mlMetrics: MLPredictionMetrics; probabilities: SignalProbabilities } => {
+  const fallback = (): {
+    mlMetrics: MLPredictionMetrics;
+    probabilities: SignalProbabilities;
+    calibration: ConfidenceCalibrationReport;
+  } => {
     const probabilities = makeProbabilities(featBuy, featSell, featNoTrade, 10);
     const magnitudes = new Float64Array(FEATURE_COUNT);
     for (let f = 0; f < FEATURE_COUNT; f++) magnitudes[f] = Math.abs(finiteOr(currentOrtho.features[f], 0));
+    const rawConf = Math.max(probabilities.buyProbability, probabilities.sellProbability);
+    const calibration = buildConfidenceCalibrationReport(rawConf, [], endIdx);
     return {
       mlMetrics: { enabled: false, modelType: 'Heuristic baseline (insufficient walk-forward history)',
         sampleCount: availableTrainCount, oosSamples: 0, oosAccuracy: 0, inSampleAccuracy: 0,
@@ -756,6 +775,7 @@ export function runWalkForwardMLPredictor(
         mlBuyProb: probabilities.buyProbability, mlSellProb: probabilities.sellProbability,
         mlNoTradeProb: probabilities.noTradeProbability, topFeatures: topFeaturesFor(currentOrtho.features, magnitudes) },
       probabilities,
+      calibration,
     };
   };
 
@@ -767,11 +787,12 @@ export function runWalkForwardMLPredictor(
   let oosTotal = 0, oosDirTotal = 0, oosDirCorrect = 0, oosBrierSum = 0;
   let isDirTotal = 0, isDirCorrect = 0;
   let oosHighTotal = 0, oosHighCorrect = 0, isHighTotal = 0, isHighCorrect = 0;
+  const oosObservations: CalibrationObservation[] = [];
 
   for (let fold = 0; fold < foldCount; fold++) {
     const testStart = oosWindowStart + fold * foldLen;
     const testEnd = fold === foldCount - 1 ? trainMaxIdx : Math.min(trainMaxIdx, testStart + foldLen - 1);
-    const purgedTrainEnd = testStart - PURGE_GAP;
+    const purgedTrainEnd = testStart - purgeGap;
     if (purgedTrainEnd - validFrom < 24 || testEnd < testStart) continue;
     const models = fitModels(X, y, labelValid, validFrom, purgedTrainEnd);
     if (fold === foldCount - 1) {
@@ -799,6 +820,10 @@ export function runWalkForwardMLPredictor(
         const correct = (pred.pBullCond >= 0.5) === (actual === 1);
         oosDirTotal++;
         if (correct) oosDirCorrect++;
+        oosObservations.push({
+          predictedProbPct: clamp(Math.max(pred.pBullCond, 1 - pred.pBullCond) * 100, 50, 98),
+          actualWin: correct,
+        });
         if (Math.abs(pred.pBullCond - 0.5) >= 0.08 && pred.pEdge >= 0.48) {
           oosHighTotal++;
           if (correct) oosHighCorrect++;
@@ -817,10 +842,26 @@ export function runWalkForwardMLPredictor(
   const overfitRisk: MLPredictionMetrics['overfitRisk'] = overfittingGap > 14 ? 'HIGH' : overfittingGap > 7 ? 'MODERATE' : 'LOW';
   const brierScore = Number((oosBrierSum / oosTotal).toFixed(3));
 
-  // Do not apply an ad hoc calibration factor: fit and validate a proper
-  // calibrator only once enough chronological OOS predictions are available.
   const rawPred = predictModels(fullModels, currentModelFeatures);
-  const [mlBuyProb, mlSellProb, mlNoTradeProb] = roundDistribution(rawPred.pBuy, rawPred.pSell, rawPred.pNoTrade);
+  const rawCondPct = clamp(Math.max(rawPred.pBullCond, 1 - rawPred.pBullCond) * 100, 50, 98);
+  const calibration = buildConfidenceCalibrationReport(rawCondPct, oosObservations, endIdx);
+
+  // Calibrate directional probability via Beta shrinkage toward empirical OOS bucket hit rate when >=12 OOS obs exist
+  let pBuyCal = rawPred.pBuy;
+  let pSellCal = rawPred.pSell;
+  if (calibration.enabled && oosObservations.length >= 12) {
+    const calCondShare = clamp(calibration.calibratedConfidence / 100, 0.35, 0.94);
+    const activeEdge = rawPred.pBuy + rawPred.pSell;
+    if (rawPred.pBullCond >= 0.5) {
+      pBuyCal = activeEdge * calCondShare;
+      pSellCal = activeEdge * (1 - calCondShare);
+    } else {
+      pSellCal = activeEdge * calCondShare;
+      pBuyCal = activeEdge * (1 - calCondShare);
+    }
+  }
+
+  const [mlBuyProb, mlSellProb, mlNoTradeProb] = roundDistribution(pBuyCal, pSellCal, rawPred.pNoTrade);
   const riskAuthorityCap = overfitRisk === 'HIGH' ? 0.30 : overfitRisk === 'MODERATE' ? 0.50 : 0.65;
   const sampleAuthority = clamp(oosTotal / 80, 0.15, 0.65);
   const authority = Math.min(riskAuthorityCap, sampleAuthority);
@@ -828,10 +869,10 @@ export function runWalkForwardMLPredictor(
   const heuristicBuy = featTotal > 0 ? featBuy / featTotal : 0;
   const heuristicSell = featTotal > 0 ? featSell / featTotal : 0;
   const heuristicNoTrade = featTotal > 0 ? featNoTrade / featTotal : 1;
-  // Blend unrounded values; round only once when building the output.
+  // Blend unrounded calibrated values; round only once when building the output.
   const probabilities = makeProbabilities(
-    authority * rawPred.pBuy + (1 - authority) * heuristicBuy,
-    authority * rawPred.pSell + (1 - authority) * heuristicSell,
+    authority * pBuyCal + (1 - authority) * heuristicBuy,
+    authority * pSellCal + (1 - authority) * heuristicSell,
     authority * rawPred.pNoTrade + (1 - authority) * heuristicNoTrade,
     8
   );
@@ -850,6 +891,7 @@ export function runWalkForwardMLPredictor(
       overfitRisk, brierScore, mlBuyProb, mlSellProb, mlNoTradeProb,
       topFeatures: topFeaturesFor(currentModelFeatures, importance) },
     probabilities,
+    calibration,
   };
 }
 
