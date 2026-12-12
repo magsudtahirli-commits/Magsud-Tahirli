@@ -49,7 +49,7 @@ export interface OrthogonalFeatureVector {
 
 const HORIZON = 10;
 const EMBARGO = 2;
-const THRESHOLDS = [-0.45, -0.15, 0.15, 0.45];
+const THRESHOLDS = [-0.55, -0.25, 0, 0.25, 0.55];
 
 function clamp(x: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, x));
@@ -90,7 +90,9 @@ function volumePressureAt(row: IndicatorRow, prev: IndicatorRow, hasRealVolume: 
   const prevObv = finiteOr(prev.obv, NaN);
   const obvSlope = Number.isFinite(obv) && Number.isFinite(obvEma) ? Math.sign(obv - obvEma) * 0.35 : 0;
   const obvDirection = Number.isFinite(obv) && Number.isFinite(prevObv) ? Math.sign(obv - prevObv) * 0.15 : 0;
-  return tanhClamp(obvSlope + obvDirection + candlePressure * 0.7);
+  const buyPct = finiteOr(row.buyVolPct, 50);
+  const orderflow = clamp((buyPct - 50) / 50, -1, 1) * 0.45;
+  return tanhClamp(obvSlope + obvDirection + orderflow + candlePressure * 0.7);
 }
 
 function vwapTrendContribution(row: IndicatorRow, price: number, atr: number): number {
@@ -213,8 +215,12 @@ export function extractOrthogonalFeaturesAt(
   let locRaw = 0;
   if (structure.inDemandZone) locRaw += 0.5;
   if (structure.inSupplyZone) locRaw -= 0.5;
-  if (inFib && inVa) locRaw += row.close >= row.open ? 0.35 : -0.25;
-  else if (inFib) locRaw += trend >= 0 ? 0.2 : -0.2;
+  if (inFib && inVa) {
+    if (trend >= -0.1 || structure.inDemandZone) locRaw += row.close >= row.open ? 0.35 : -0.15;
+    else if (trend <= 0.1 || structure.inSupplyZone) locRaw -= row.close <= row.open ? 0.35 : -0.15;
+  } else if (inFib) {
+    locRaw += trend >= 0 ? 0.2 : -0.2;
+  }
   if (vp && !vp.isTickEstimated) {
     if (Math.abs(price - vp.VAL) <= 0.8 * safeAtr && row.close >= row.open) locRaw += 0.35;
     if (Math.abs(price - vp.VAH) <= 0.8 * safeAtr && row.close <= row.open) locRaw -= 0.35;
@@ -228,7 +234,9 @@ export function extractOrthogonalFeaturesAt(
   }
   const dist200 = (price - e200) / safeAtr;
   if (dist200 >= -0.4 && dist200 <= 2.6 && rsi >= 44 && rsi <= 68) locRaw += 0.3;
+  else if (dist200 > 3.6) locRaw -= clamp((dist200 - 3.4) * 0.22, 0.2, 0.65);
   else if (dist200 <= 0.4 && dist200 >= -2.6 && rsi >= 30 && rsi <= 54) locRaw -= 0.3;
+  else if (dist200 < -3.2) locRaw += clamp((-3.0 - dist200) * 0.22, 0.2, 0.65);
   if (structure.distToResistanceAtr != null && structure.distToResistanceAtr < 0.8 && !row.brkUp) locRaw -= 0.35;
   if (structure.distToSupportAtr != null && structure.distToSupportAtr < 0.8 && !row.brkDn) locRaw += 0.35;
   const location = tanhClamp(locRaw);
@@ -250,7 +258,7 @@ export function extractOrthogonalFeaturesAt(
   if (regime.detailedRegime === 'UNUSUAL / DISLOCATED') volatilityRaw *= 0.3;
   const volatility = tanhClamp(volatilityRaw);
 
-  const timing = entryTiming(trend, (price - e21) / safeAtr, dist200, rsi);
+  const timing = entryTiming(trend, (price - e21) / safeAtr, dist200, rsi, finiteOr(row.roc10, 0));
   const costPct = Math.max(0, finiteOr(getRoundTripTransactionCostPct(market), 0));
   const atrPct = (safeAtr / Math.max(Math.abs(price), 1e-8)) * 100;
   const edgeRatio = costPct > 0 ? clamp((atrPct * 1.4 - costPct) / (costPct * 5), 0, 1) : 1;
@@ -332,15 +340,17 @@ export function extractOrthogonalFeaturesAt(
   return { features, buyScore, sellScore, noTradeScore, supportingEvidence, conflictingEvidence };
 }
 
-function entryTiming(trend: number, dist21: number, dist200: number, rsi: number): number {
+function entryTiming(trend: number, dist21: number, dist200: number, rsi: number, roc10: number = 0): number {
   let timing = 0;
   if (trend > 0.1) {
-    if (dist21 >= 0 && dist21 <= 3) timing = dist200 >= -0.5 && dist200 <= 3 ? 0.65 : dist200 > 3.8 ? -0.35 : 0.35;
-    else if (dist21 > 3.6 && rsi >= 76) timing = -0.75;
+    if (roc10 >= 9.0 && dist21 >= 1.8 && rsi >= 68) timing = -0.45;
+    else if (dist21 >= 0 && dist21 <= 3) timing = dist200 >= -0.5 && dist200 <= 3 ? 0.65 : dist200 > 3.8 ? -0.45 : 0.35;
+    else if (dist21 > 3.5 && rsi >= 74) timing = -0.75;
     else if (dist21 < -0.3 && rsi < 42) timing = -0.55;
   } else if (trend < -0.1) {
-    if (dist21 <= 0 && dist21 >= -3) timing = dist200 <= 0.5 && dist200 >= -2.7 ? -0.65 : dist200 < -3.6 ? 0.35 : -0.35;
-    else if (dist21 < -3.6 && rsi <= 24) timing = 0.75;
+    if ((roc10 <= -8.0 && dist21 <= -1.6) || (rsi < 36 && dist200 < -2.0)) timing = 0.55;
+    else if (dist21 <= 0 && dist21 >= -3) timing = dist200 <= 0.5 && dist200 >= -2.6 ? -0.65 : dist200 < -3.3 ? 0.45 : -0.35;
+    else if (dist21 < -3.3 && rsi <= 28) timing = 0.75;
     else if (dist21 > 0.3 && rsi > 58) timing = 0.45;
   }
   return tanhClamp(timing);
@@ -418,7 +428,7 @@ function buildModelFeaturesAt(
   if (hist > finiteOr(prev.macdHist, 0) && volOK && r.close > r.open) volRaw += 0.3;
   else if (hist < finiteOr(prev.macdHist, 0) && volOK && r.close < r.open) volRaw -= 0.3;
   const f7 = tanhClamp(volRaw);
-  const f8 = entryTiming(f0, (price - e21) / atr, dist200, rsi);
+  const f8 = entryTiming(f0, (price - e21) / atr, dist200, rsi, finiteOr(r.roc10, 0));
   const costPct = Math.max(0, finiteOr(getRoundTripTransactionCostPct(market), 0));
   const atrPct = atr / Math.max(Math.abs(price), 1e-8) * 100;
   const edgeRatio = costPct > 0 ? clamp((atrPct * 1.4 - costPct) / (costPct * 5), 0, 1) : 1;
@@ -559,7 +569,7 @@ function fitBinaryHead(X: Float64Array[], indices: number[], targets: number[], 
   const momentum = new Float64Array(FEATURE_COUNT);
   let biasMomentum = 0;
   const l2 = absMode ? 1.25 : 1.15;
-  for (let epoch = 0; epoch < 22; epoch++) {
+  for (let epoch = 0; epoch < 24; epoch++) {
     const grad = new Float64Array(FEATURE_COUNT);
     let gradB = 0;
     for (let k = 0; k < n; k++) {
@@ -598,7 +608,7 @@ function fitBinaryHead(X: Float64Array[], indices: number[], targets: number[], 
         totalH += hessians[k];
       }
       const rootGain = totalG * totalG / (totalH + lambda);
-      let bestGain = 0.65;
+      let bestGain = 0.62;
       let best: Stump | null = null;
       for (let f = 0; f < FEATURE_COUNT; f++) {
         for (const threshold of THRESHOLDS) {
@@ -620,8 +630,8 @@ function fitBinaryHead(X: Float64Array[], indices: number[], targets: number[], 
           if (gain > bestGain) {
             bestGain = gain;
             best = { feat: f, thresh: threshold,
-              aboveWeight: clamp(aboveG / (aboveH + lambda), -0.55, 0.55) * 0.18,
-              belowWeight: clamp(belowG / (belowH + lambda), -0.55, 0.55) * 0.18 };
+              aboveWeight: clamp(aboveG / (aboveH + lambda), -0.55, 0.55) * 0.2,
+              belowWeight: clamp(belowG / (belowH + lambda), -0.55, 0.55) * 0.2 };
           }
         }
       }
@@ -667,7 +677,7 @@ function predictHead(head: BinaryHead, x: Float64Array, absMode: boolean): numbe
     const value = absMode ? Math.abs(x[stump.feat]) : x[stump.feat];
     stumpLogit += value >= stump.thresh ? stump.aboveWeight : stump.belowWeight;
   }
-  return 0.67 * logistic + 0.33 * sigmoid(stumpLogit);
+  return 0.70 * logistic + 0.30 * sigmoid(stumpLogit);
 }
 
 function predictModels(models: Models, x: Float64Array):
@@ -687,6 +697,103 @@ function topFeaturesFor(features: Float64Array, importance: Float64Array): Featu
     const direction: FeatureImportanceItem['direction'] = value > 0.15 ? 'bullish' : value < -0.15 ? 'bearish' : 'neutral';
     return { name: FEATURE_NAMES[f], importance: max > 0 ? Math.round(clamp(importance[f] / max * 100, 0, 100)) : 0, direction };
   }).sort((a, b) => b.importance - a.importance).slice(0, 5);
+}
+
+/**
+ * Ensures NO TRADE strictly exceeds both BUY and SELL probabilities when a trade
+ * is blocked by a critical false-signal gate or irreconcilable tie, keeping sum = 100.
+ */
+export function enforceNoTradeDominance(probabilities: SignalProbabilities): void {
+  const b = Math.max(0, finiteOr(probabilities.buyProbability, 0));
+  const s = Math.max(0, finiteOr(probabilities.sellProbability, 0));
+  const n = Math.max(0, finiteOr(probabilities.noTradeProbability, 0));
+
+  if (n > b && n > s && b + s + n === 100) {
+    probabilities.predictedDirection = 'NO TRADE';
+    probabilities.expectedMovePct = 0;
+    probabilities.potentialMaxMovePct = null;
+    return;
+  }
+
+  let targetNoTrade = Math.max(52, Math.min(98, n));
+  if ((100 - targetNoTrade) % 2 !== 0 && Math.abs(b - s) <= 1e-6) {
+    targetNoTrade = Math.min(98, targetNoTrade + 1);
+  }
+  const rem = 100 - targetNoTrade;
+  const dirSum = b + s;
+  let newBuy = 0;
+  let newSell = 0;
+  if (dirSum > 0) {
+    newBuy = Math.round((rem * b) / dirSum);
+    newSell = rem - newBuy;
+  }
+  probabilities.buyProbability = newBuy;
+  probabilities.sellProbability = newSell;
+  probabilities.noTradeProbability = targetNoTrade;
+  probabilities.predictedDirection = 'NO TRADE';
+  probabilities.expectedMovePct = 0;
+  probabilities.potentialMaxMovePct = null;
+}
+
+/**
+ * Aligns BUY / SELL / NO TRADE probabilities cleanly with the bullish vs bearish
+ * signal count comparison so the winning side strictly exceeds both the opposite
+ * side and no-trade (or no-trade leads when counts are tied).
+ */
+export function alignProbabilitiesToSignalTally(
+  probabilities: SignalProbabilities,
+  bullishCount: number,
+  bearishCount: number,
+  neutralCount: number
+): void {
+  const b0 = Math.max(0, finiteOr(probabilities.buyProbability, 0));
+  const s0 = Math.max(0, finiteOr(probabilities.sellProbability, 0));
+  const n0 = Math.max(0, finiteOr(probabilities.noTradeProbability, 0));
+  const total = Math.max(1, bullishCount + bearishCount + neutralCount);
+  const tB = (bullishCount / total) * 100;
+  const tS = (bearishCount / total) * 100;
+  const tN = (neutralCount / total) * 100;
+
+  // Blend ML/ortho probabilities with signal comparison tally
+  let bWeight = 0.55 * b0 + 0.45 * tB;
+  let sWeight = 0.55 * s0 + 0.45 * tS;
+  let nWeight = 0.55 * n0 + 0.45 * tN;
+
+  if (bullishCount > bearishCount) {
+    const floor = Math.max(sWeight, nWeight) + Math.max(6, (bullishCount - bearishCount) * 3);
+    if (bWeight < floor) bWeight = floor;
+    let [bR, sR, nR] = roundDistribution(bWeight, sWeight, nWeight);
+    while (bR <= Math.max(sR, nR)) {
+      if (nR >= sR && nR > 0) nR--;
+      else if (sR > 0) sR--;
+      else break;
+      bR++;
+    }
+    probabilities.buyProbability = bR;
+    probabilities.sellProbability = sR;
+    probabilities.noTradeProbability = nR;
+    probabilities.predictedDirection = 'BUY';
+  } else if (bearishCount > bullishCount) {
+    const floor = Math.max(bWeight, nWeight) + Math.max(6, (bearishCount - bullishCount) * 3);
+    if (sWeight < floor) sWeight = floor;
+    let [bR, sR, nR] = roundDistribution(bWeight, sWeight, nWeight);
+    while (sR <= Math.max(bR, nR)) {
+      if (nR >= bR && nR > 0) nR--;
+      else if (bR > 0) bR--;
+      else break;
+      sR++;
+    }
+    probabilities.buyProbability = bR;
+    probabilities.sellProbability = sR;
+    probabilities.noTradeProbability = nR;
+    probabilities.predictedDirection = 'SELL';
+  } else {
+    const [bR, sR, nR] = roundDistribution(bWeight, sWeight, nWeight);
+    probabilities.buyProbability = bR;
+    probabilities.sellProbability = sR;
+    probabilities.noTradeProbability = nR;
+    enforceNoTradeDominance(probabilities);
+  }
 }
 
 /**
@@ -740,11 +847,32 @@ export function runWalkForwardMLPredictor(
   const featSell = Math.max(0, finiteOr(currentOrtho.sellScore, 0));
   const featNoTrade = Math.max(0, finiteOr(currentOrtho.noTradeScore, 0));
 
-  const makeProbabilities = (buy: number, sell: number, noTrade: number, minDifference: number): SignalProbabilities => {
-    const [buyProbability, sellProbability, noTradeProbability] = roundDistribution(buy, sell, noTrade);
-    const predictedDirection: SignalProbabilities['predictedDirection'] =
-      noTradeProbability >= Math.max(buyProbability, sellProbability) || Math.abs(buyProbability - sellProbability) < minDifference
-        ? 'NO TRADE' : buyProbability > sellProbability ? 'BUY' : 'SELL';
+  const makeProbabilities = (buy: number, sell: number, noTrade: number): SignalProbabilities => {
+    let [buyProbability, sellProbability, noTradeProbability] = roundDistribution(buy, sell, noTrade);
+    let predictedDirection: SignalProbabilities['predictedDirection'];
+    if (noTradeProbability >= Math.max(buyProbability, sellProbability)) {
+      predictedDirection = 'NO TRADE';
+    } else if (buyProbability > sellProbability) {
+      predictedDirection = 'BUY';
+    } else if (sellProbability > buyProbability) {
+      predictedDirection = 'SELL';
+    } else if (buy > sell + 1e-6 && sellProbability > 0) {
+      buyProbability += 1;
+      sellProbability -= 1;
+      predictedDirection = 'BUY';
+    } else if (sell > buy + 1e-6 && buyProbability > 0) {
+      sellProbability += 1;
+      buyProbability -= 1;
+      predictedDirection = 'SELL';
+    } else {
+      predictedDirection = 'NO TRADE';
+      let targetNoTrade = Math.max(34, noTradeProbability);
+      if ((100 - targetNoTrade) % 2 !== 0) targetNoTrade = Math.min(98, targetNoTrade + 1);
+      const rem = 100 - targetNoTrade;
+      buyProbability = Math.floor(rem / 2);
+      sellProbability = rem - buyProbability;
+      noTradeProbability = targetNoTrade;
+    }
     const directionProbability = predictedDirection === 'BUY' ? buyProbability : predictedDirection === 'SELL' ? sellProbability : 0;
     const totalDirProb = Math.max(1, buyProbability + sellProbability);
     const dirShare = directionProbability / totalDirProb; // conditional P(dir | trade), in [0.5, 1.0]
@@ -763,7 +891,7 @@ export function runWalkForwardMLPredictor(
     probabilities: SignalProbabilities;
     calibration: ConfidenceCalibrationReport;
   } => {
-    const probabilities = makeProbabilities(featBuy, featSell, featNoTrade, 10);
+    const probabilities = makeProbabilities(featBuy, featSell, featNoTrade);
     const magnitudes = new Float64Array(FEATURE_COUNT);
     for (let f = 0; f < FEATURE_COUNT; f++) magnitudes[f] = Math.abs(finiteOr(currentOrtho.features[f], 0));
     const rawConf = Math.max(probabilities.buyProbability, probabilities.sellProbability);
@@ -862,8 +990,13 @@ export function runWalkForwardMLPredictor(
   }
 
   const [mlBuyProb, mlSellProb, mlNoTradeProb] = roundDistribution(pBuyCal, pSellCal, rawPred.pNoTrade);
-  const riskAuthorityCap = overfitRisk === 'HIGH' ? 0.30 : overfitRisk === 'MODERATE' ? 0.50 : 0.65;
-  const sampleAuthority = clamp(oosTotal / 80, 0.15, 0.65);
+  const oosCap = oosAccuracy >= 55 ? 0.66 : oosAccuracy >= 52 ? 0.48 : 0.25;
+  const moderateCap = oosAccuracy >= 72 ? 0.62 : 0.44;
+  const riskAuthorityCap = Math.min(
+    oosCap,
+    overfitRisk === 'HIGH' ? 0.25 : overfitRisk === 'MODERATE' ? moderateCap : 0.66
+  );
+  const sampleAuthority = clamp(oosTotal / 70, 0.16, 0.66);
   const authority = Math.min(riskAuthorityCap, sampleAuthority);
   const featTotal = featBuy + featSell + featNoTrade;
   const heuristicBuy = featTotal > 0 ? featBuy / featTotal : 0;
@@ -873,8 +1006,7 @@ export function runWalkForwardMLPredictor(
   const probabilities = makeProbabilities(
     authority * pBuyCal + (1 - authority) * heuristicBuy,
     authority * pSellCal + (1 - authority) * heuristicSell,
-    authority * rawPred.pNoTrade + (1 - authority) * heuristicNoTrade,
-    8
+    authority * rawPred.pNoTrade + (1 - authority) * heuristicNoTrade
   );
 
   // Relative model-weight/split indicator, not causal feature importance.

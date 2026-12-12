@@ -34,24 +34,24 @@ export const SpecsModal: React.FC<SpecsModalProps> = ({ isOpen, onClose }) => {
           {/* Signal Score Classification */}
           <div className="p-3 bg-[#0c0e14] border border-[#202534] rounded-lg space-y-2">
             <h4 className="text-cyan-400 font-bold uppercase tracking-wider text-[10px]">
-              SIGNAL CALLS, PROBABILITY CALIBRATION &amp; FALSE-SIGNAL GATE
+              SIGNAL CALLS, BULLISH VS BEARISH COMPARISON &amp; PROBABILITY CALIBRATION
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[10px]">
               <div className="p-2 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
-                <strong className="block text-emerald-400">Score &gt;= 3 + Aligned: STRONG BUY</strong>
-                Validated by False-Signal Filter, 9-state Regime Engine, and non-chasing timing check
+                <strong className="block text-emerald-400">More Bullish Signals: BUY / STRONG BUY</strong>
+                Triggered whenever Bullish indicators outnumber Bearish indicators across trend, momentum, volume, and ML votes
               </div>
               <div className="p-2 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-300/90">
                 <strong className="block text-emerald-400">BUY / SELL / NO TRADE Probs</strong>
-                Empirically calibrated from chronological Purged + Embargoed Walk-Forward ML
+                Empirically calibrated from chronological Purged + Embargoed Walk-Forward ML and aligned to signal majority
               </div>
               <div className="p-2 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300">
-                <strong className="block text-rose-400">Score &lt;= -3 + Aligned: STRONG SELL</strong>
-                Requires clean MTF agreement (or validated ChoCH reversal) &amp; favorable cost-adjusted edge
+                <strong className="block text-rose-400">More Bearish Signals: SELL / STRONG SELL</strong>
+                Triggered whenever Bearish indicators outnumber Bullish indicators, with sell probability leading the 3-way distribution
               </div>
               <div className="p-2 rounded bg-amber-500/10 border border-amber-500/20 text-amber-300">
-                <strong className="block text-amber-400">NO TRADE / NEUTRAL WAIT</strong>
-                Automatically enforced on overextended entries, low-volume breakouts, failed fakeouts, or chop
+                <strong className="block text-amber-400">TIED: NEUTRAL / WAIT</strong>
+                Returned when Bullish and Bearish signal counts are evenly matched with no directional majority
               </div>
             </div>
           </div>

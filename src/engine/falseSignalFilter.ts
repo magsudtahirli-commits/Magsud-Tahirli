@@ -18,7 +18,7 @@ const SCORE = {
   MAX: 100,
   CONFIRMED_PATTERN: 8,
   CONFIRMED_PATTERN_UNVERIFIED_VOLUME: 4,
-  UNCONFIRMED_PATTERN: 18,
+  UNCONFIRMED_PATTERN: 10,
   OPTIMAL_PULLBACK: 12,
   BREAKOUT: 8,
   SEVERE_CONTRADICTION: 25,
@@ -65,6 +65,7 @@ export function getRoundTripTransactionCostPct(
   avgDailyDollarVolume?: number
 ): number {
   const base = COSTS[market] ?? COSTS.stocks;
+
   if (
     market !== 'stocks' ||
     typeof avgDailyDollarVolume !== 'number' ||
@@ -73,9 +74,11 @@ export function getRoundTripTransactionCostPct(
   ) {
     return base;
   }
+
   if (avgDailyDollarVolume >= 10_000_000) return base;
   if (avgDailyDollarVolume >= 2_000_000) return Math.max(base, 0.2);
   if (avgDailyDollarVolume >= 500_000) return Math.max(base, 0.4);
+
   return Math.max(base, 0.8);
 }
 
@@ -91,7 +94,7 @@ export interface FalseSignalContext {
   tradeStyle: TradeStyle;
   riskReward: number | null;
   tpPct: number | null;
-  expectedMovePct: number; // expected net return after round-trip costs
+  expectedMovePct: number;
   trendFeature: number;
   momentumFeature: number;
   volumeFeature: number;
@@ -107,29 +110,34 @@ export interface FalseSignalContext {
 }
 
 /**
- * Standard Screener and single-ticker Analysis preserve directional rule setups
- * with explicit warning flags for non-critical edge/R:R/volume warnings, while
- * hard-blocking corrupt data, failed breakouts, falling knives, extreme parabolic
- * overextension, and severe contradictions.
+ * Non-critical rejection reasons no longer automatically block a setup.
+ * Critical data and price-action failures remain blocked.
  */
 export function hasCriticalFalseSignalRejection(
   report: Pick<FalseSignalReport, 'rejectionReasons'> | null | undefined
 ): boolean {
   if (!report) return false;
+
   const criticalReasons = [
     /^Unreliable market data\b/i,
     /^Invalid OHLC candle data$/i,
     /^Invalid trend, momentum, or volume feature$/i,
     /^Invalid ATR calculation$/i,
     /^Invalid risk\/reward calculation$/i,
+    /^No directional edge \(NEUTRAL \/ WAIT\)$/i,
     /^Strong (?:bearish|bullish) momentum contradicts/i,
     /^Failed bullish breakout:/i,
     /^Failed bearish breakdown:/i,
     /^Falling knife:/i,
     /^Overextended (?:BUY|SELL)\b/i,
     /^Extreme volatility dislocation\b/i,
+    /^Counter-macro RISK_ON swing short/i,
+    /^Expected price movement is zero or negative$/i,
   ];
-  return report.rejectionReasons.some((reason) => criticalReasons.some((pattern) => pattern.test(reason)));
+
+  return report.rejectionReasons.some((reason) =>
+    criticalReasons.some((pattern) => pattern.test(reason))
+  );
 }
 
 export function evaluateFalseSignalFilter(
@@ -174,9 +182,6 @@ export function evaluateFalseSignalFilter(
 
   let entryQualityScore = SCORE.INITIAL;
 
-  // Default reflects "no timing evidence matched yet".
-  // NOTE: requires 'TIMING UNVERIFIED' to be part of the
-  // entryTimingLabel union in types/market.ts.
   let entryTimingLabel: FalseSignalReport['entryTimingLabel'] =
     'TIMING UNVERIFIED';
 
@@ -187,29 +192,33 @@ export function evaluateFalseSignalFilter(
     ? expectedMovePct
     : 0;
 
-  // expectedMovePct is a net forecast from the ML layer: round-trip costs have
-  // already been deducted there. Subtracting costs again here understated edge
-  // and could reject otherwise viable setups for the wrong reason.
+  // expectedMovePct is already a net forecast from the ML layer.
+  // Do not deduct transaction costs a second time.
   const netEdgePct = round(validExpectedMove);
 
   const reject = (reason: string, penalty = 0) => {
     if (!rejectionReasons.includes(reason)) {
       rejectionReasons.push(reason);
+      entryQualityScore -= penalty;
     }
-    entryQualityScore -= penalty;
   };
 
   const caution = (reason: string, penalty = 0) => {
     if (!cautionFlags.includes(reason)) {
       cautionFlags.push(reason);
+      entryQualityScore -= penalty;
     }
-    entryQualityScore -= penalty;
   };
 
   const finish = (): FalseSignalReport => {
+    const hasCriticalRejection =
+      hasCriticalFalseSignalRejection({ rejectionReasons });
+
+    // Warnings and non-critical rejections reduce the score.
+    // They do not automatically eliminate a directional setup.
     const passed =
-      rejectionReasons.length === 0 &&
-      entryQualityScore >= 50;
+      !hasCriticalRejection &&
+      entryQualityScore >= 36;
 
     if (!passed) {
       entryTimingLabel = 'BLOCKED';
@@ -278,6 +287,7 @@ export function evaluateFalseSignalFilter(
   }
 
   const rawAtr = row.atr;
+
   const atr = isFiniteNumber(rawAtr) && rawAtr > 0
     ? rawAtr
     : Math.max(row.high - row.low, price * 0.01);
@@ -291,11 +301,10 @@ export function evaluateFalseSignalFilter(
   const rsi = clamp(safeNumber(row.rsi, 50), 0, 100);
   const relVol = Math.max(0, safeNumber(row.relVol, 1));
 
-  // Guard against invalid regime fields so downstream
-  // comparisons never silently pass or fail on NaN.
   const efficiencyRatio = isFiniteNumber(regime.efficiencyRatio)
     ? regime.efficiencyRatio
     : 1;
+
   const volatilityRatio = isFiniteNumber(regime.volatilityRatio)
     ? regime.volatilityRatio
     : 0;
@@ -341,10 +350,11 @@ export function evaluateFalseSignalFilter(
           ? 0.8
           : 0.9;
 
-      if (relVol < 0.75) {
-        reject(
-          `Bullish breakout lacks volume (${relVol.toFixed(2)}x vs 0.75x required)`,
-          20
+      // Weak volume is now a caution, not an automatic block.
+      if (relVol < 0.55) {
+        caution(
+          `Very weak bullish breakout volume (${relVol.toFixed(2)}x)`,
+          10
         );
       } else if (relVol < minBreakoutVolume) {
         caution(
@@ -353,9 +363,8 @@ export function evaluateFalseSignalFilter(
         );
       }
 
-      // A high-volume breakout candle that closes at/near its
-      // low is a classic failed breakout (bull trap), not a
-      // valid breakout. Reject it instead of merely cautioning.
+      // A high-volume breakout candle closing near its low
+      // can still indicate a failed breakout.
       if (closePos < 0.35 && relVol >= 1.2) {
         if (closePos < 0.25 && relVol >= 1.5) {
           reject(
@@ -363,9 +372,16 @@ export function evaluateFalseSignalFilter(
             SCORE.FAILED_BREAKOUT_CLOSE
           );
         } else {
-          caution('Bullish breakout closed weak near candle lows', 7);
+          caution(
+            'Bullish breakout closed weak near candle lows',
+            7
+          );
         }
-      } else if (closePos < 0.3 && row.close < row.open && relVol < 1.0) {
+      } else if (
+        closePos < 0.3 &&
+        row.close < row.open &&
+        relVol < 1.0
+      ) {
         reject(
           'Failed bullish breakout: bearish close near candle lows on weak volume',
           SCORE.FAILED_BREAKOUT_CLOSE
@@ -374,34 +390,50 @@ export function evaluateFalseSignalFilter(
     }
 
     if (isSell && row.brkDn) {
-      if (relVol < 0.85) {
-        reject(
-          `Bearish breakdown lacks volume (${relVol.toFixed(2)}x < 0.85x)`,
-          20
+      // Weak breakdown volume is a caution, not an automatic block.
+      if (relVol < 0.55) {
+        caution(
+          `Very weak bearish breakdown volume (${relVol.toFixed(2)}x)`,
+          10
+        );
+      } else if (relVol < 0.85) {
+        caution(
+          `Moderate bearish breakdown volume (${relVol.toFixed(2)}x)`,
+          4
         );
       }
 
-      // Mirror of the bull-trap check: a high-volume breakdown
-      // candle that closes at/near its highs is a failed breakdown.
       if (closePos > 0.85 && relVol >= 1.5) {
         reject(
           'Failed bearish breakdown: high-volume bar closed at candle highs',
           SCORE.FAILED_BREAKOUT_CLOSE
         );
       } else if (closePos > 0.78) {
-        caution('Bearish breakdown reclaimed strongly from lows', 7);
+        caution(
+          'Bearish breakdown reclaimed strongly from lows',
+          7
+        );
       }
     }
 
     if (isBuy && volumeFeature < -0.55 && row.close < row.open) {
-      caution('Negative volume flow contradicts BUY signal', 7);
+      caution(
+        'Negative volume flow contradicts BUY signal',
+        7
+      );
     }
 
     if (isSell && volumeFeature > 0.55 && row.close > row.open) {
-      caution('Positive volume flow contradicts SELL signal', 7);
+      caution(
+        'Positive volume flow contradicts SELL signal',
+        7
+      );
     }
   } else {
-    caution('Real volume unavailable; volume confirmation skipped', 5);
+    caution(
+      'Real volume unavailable; volume confirmation skipped',
+      5
+    );
   }
 
   // --------------------------------------------------
@@ -413,15 +445,19 @@ export function evaluateFalseSignalFilter(
   const matchingConfirmedPattern = patterns.find(
     cp =>
       cp.status === 'BREAKOUT_CONFIRMED' &&
-      ((isBuy && cp.bias === 'BULLISH') ||
-       (isSell && cp.bias === 'BEARISH'))
+      (
+        (isBuy && cp.bias === 'BULLISH') ||
+        (isSell && cp.bias === 'BEARISH')
+      )
   );
 
   const matchingUnconfirmedPattern = patterns.find(
     cp =>
       cp.status === 'UNCONFIRMED_LOW_VOL' &&
-      ((isBuy && cp.bias === 'BULLISH') ||
-       (isSell && cp.bias === 'BEARISH'))
+      (
+        (isBuy && cp.bias === 'BULLISH') ||
+        (isSell && cp.bias === 'BEARISH')
+      )
   );
 
   const directionalBreakout = isBuy
@@ -429,10 +465,10 @@ export function evaluateFalseSignalFilter(
     : Boolean(row.brkDn);
 
   if (matchingUnconfirmedPattern && !matchingConfirmedPattern) {
-    if (dataIntegrity.hasRealVolume && relVol < 0.9) {
-      reject(
-        `${matchingUnconfirmedPattern.name}: insufficient breakout volume`,
-        20
+    if (dataIntegrity.hasRealVolume && relVol < 0.55) {
+      caution(
+        `${matchingUnconfirmedPattern.name}: very weak breakout volume`,
+        10
       );
     } else {
       caution(
@@ -463,9 +499,9 @@ export function evaluateFalseSignalFilter(
     structure.liquiditySweep === 'NONE' &&
     !matchingConfirmedPattern
   ) {
-    reject(
+    caution(
       `Weak sideways market (ADX ${adx.toFixed(1)}, ER ${efficiencyRatio.toFixed(2)})`,
-      22
+      12
     );
   }
 
@@ -503,8 +539,31 @@ export function evaluateFalseSignalFilter(
     ? adx >= 25 ? 3.2 : 2.6
     : adx >= 25 ? 3.6 : 3.0;
 
-  if (isBuy && market === 'stocks' && marketContext?.regime === 'RISK_OFF') {
-    caution('Broad market in RISK_OFF regime — headwind for long breakouts', 8);
+  if (
+    isBuy &&
+    market === 'stocks' &&
+    marketContext?.regime === 'RISK_OFF'
+  ) {
+    caution(
+      'Broad market in RISK_OFF regime — headwind for long breakouts',
+      8
+    );
+  }
+
+  if (
+    isSell &&
+    !isDaytrade &&
+    market === 'stocks' &&
+    marketContext?.regime === 'RISK_ON' &&
+    row.emaSlow !== undefined &&
+    price > row.emaSlow &&
+    (revBearHits ?? 0) < 2
+  ) {
+    reject(
+      'Counter-macro RISK_ON swing short above EMA200 — awaiting reversal confirmation',
+      30
+    );
+    entryTimingLabel = 'BLOCKED';
   }
 
   if (isBuy) {
@@ -514,12 +573,17 @@ export function evaluateFalseSignalFilter(
       (bbZ > 3.5 && rsi >= 85);
 
     const prevRsiVal = safeNumber(prevRow?.rsi, rsi);
+
     const fallingKnife =
       rsi < 24 &&
       distEma21Atr < -1.5 &&
       price < emaMid &&
       row.close < row.open &&
-      !(pocReversalValidated && (revBullHits ?? 0) >= 2 && rsi >= prevRsiVal);
+      !(
+        pocReversalValidated &&
+        (revBullHits ?? 0) >= 2 &&
+        rsi >= prevRsiVal
+      );
 
     const ranWithoutConfirmation =
       (row.brkUp && !matchingConfirmedPattern) ||
@@ -529,15 +593,25 @@ export function evaluateFalseSignalFilter(
       !isDaytrade &&
       market === 'stocks' &&
       dataIntegrity.hasRealVolume &&
-      ((volRating >= 8 &&
-        !structure.inDemandZone &&
-        !mtf.validatedReversalAllowed &&
-        !(pocReversalValidated && (revBullHits ?? 0) >= 2) &&
-        (ranWithoutConfirmation || distEma21Atr > 2.2 || distEma200Atr > 3.5)) ||
-        (volRating >= 7 &&
+      (
+        (
+          volRating >= 8 &&
+          !structure.inDemandZone &&
+          !mtf.validatedReversalAllowed &&
+          !(pocReversalValidated && (revBullHits ?? 0) >= 2) &&
+          (
+            ranWithoutConfirmation ||
+            distEma21Atr > 2.2 ||
+            distEma200Atr > 3.5
+          )
+        ) ||
+        (
+          volRating >= 7 &&
           adx < 16 &&
           !structure.inDemandZone &&
-          (revBullHits ?? 0) < 2));
+          (revBullHits ?? 0) < 2
+        )
+      );
 
     const unconfirmedCounterReversal =
       setupType === 'REVERSAL' &&
@@ -555,7 +629,10 @@ export function evaluateFalseSignalFilter(
       );
       entryTimingLabel = 'EXTENDED / LATE';
     } else if (fallingKnife) {
-      reject('Falling knife: bearish momentum remains active', 30);
+      reject(
+        'Falling knife: bearish momentum remains active',
+        30
+      );
     } else if (unconfirmedCounterReversal) {
       caution(
         `Counter-trend BUY reversal (${revBullHits}/4 confirmations)`,
@@ -573,8 +650,16 @@ export function evaluateFalseSignalFilter(
     ) {
       caution('Late BUY entry above EMA21', 14);
       entryTimingLabel = 'EXTENDED / LATE';
-    } else if (distEma200Atr > 4.0 && distEma21Atr > 2.3 && rsi >= 75 && !matchingConfirmedPattern) {
-      caution('Extended above EMA200 with high RSI — pullback risk', 12);
+    } else if (
+      distEma200Atr > 4.0 &&
+      distEma21Atr > 2.3 &&
+      rsi >= 75 &&
+      !matchingConfirmedPattern
+    ) {
+      caution(
+        'Extended above EMA200 with high RSI — pullback risk',
+        12
+      );
       entryTimingLabel = 'EXTENDED / LATE';
     } else if (
       directionalBreakout ||
@@ -591,9 +676,6 @@ export function evaluateFalseSignalFilter(
       entryTimingLabel = 'OPTIMAL PULLBACK';
       entryQualityScore += SCORE.OPTIMAL_PULLBACK;
     } else if (distEma21Atr > maxStretchAtr) {
-      // Stretched entry with no breakout evidence: not a valid
-      // pullback, and not late-stage enough to have been caught
-      // above. Report it accurately instead of mislabeling.
       caution(
         `Late BUY entry above EMA21 (${distEma21Atr.toFixed(1)} ATR, no breakout)`,
         SCORE.EXTENDED_ENTRY_PENALTY
@@ -601,8 +683,15 @@ export function evaluateFalseSignalFilter(
       entryTimingLabel = 'EXTENDED / LATE';
     }
 
-    if (distEma200Atr > 4.4 && distEma21Atr > 2.5 && !matchingConfirmedPattern) {
-      caution('Late-stage macro extension above EMA200', 8);
+    if (
+      distEma200Atr > 4.4 &&
+      distEma21Atr > 2.5 &&
+      !matchingConfirmedPattern
+    ) {
+      caution(
+        'Late-stage macro extension above EMA200',
+        8
+      );
     }
   }
 
@@ -611,14 +700,19 @@ export function evaluateFalseSignalFilter(
       (distEma21Atr < -(maxStretchAtr + 0.4) && rsi <= 22) ||
       (bbZ < -2.9 && rsi <= 20);
 
-    // Mirror of the buy-side parabolic check: selling after a
-    // stretched rally is chasing, not a fresh edge.
     const prevRsiVal = safeNumber(prevRow?.rsi, rsi);
+
     const overboughtChase =
-      ((distEma21Atr > maxStretchAtr + 0.3 && rsi >= 78) ||
+      (
+        (distEma21Atr > maxStretchAtr + 0.3 && rsi >= 78) ||
         (distEma21Atr > 3.9 && rsi >= 74) ||
-        (bbZ > 2.9 && rsi >= 80)) &&
-      !(pocReversalValidated && (revBearHits ?? 0) >= 2 && rsi <= prevRsiVal);
+        (bbZ > 2.9 && rsi >= 80)
+      ) &&
+      !(
+        pocReversalValidated &&
+        (revBearHits ?? 0) >= 2 &&
+        rsi <= prevRsiVal
+      );
 
     const unconfirmedBearReversal =
       setupType === 'REVERSAL' &&
@@ -642,9 +736,9 @@ export function evaluateFalseSignalFilter(
       );
       entryTimingLabel = 'EXTENDED / LATE';
     } else if (unconfirmedBearReversal) {
-      reject(
+      caution(
         `Unconfirmed counter-trend SELL reversal (${revBearHits}/4 confirmations)`,
-        22
+        12
       );
     } else if (
       row.emaSlow !== undefined &&
@@ -653,14 +747,22 @@ export function evaluateFalseSignalFilter(
       rsi > prevRsiVal &&
       !matchingConfirmedPattern
     ) {
-      caution('Bullish bounce reclaiming above RSI 52 below EMA200 — short squeeze risk', 18);
+      caution(
+        'Bullish bounce reclaiming above RSI 52 below EMA200 — short squeeze risk',
+        18
+      );
       entryTimingLabel = 'EXTENDED / LATE';
     } else if (distEma200Atr < -3.2 && rsi < 35) {
-      caution('Extended macro selloff below EMA200 — snapback risk', 16);
+      caution(
+        'Extended macro selloff below EMA200 — snapback risk',
+        16
+      );
       entryTimingLabel = 'EXTENDED / LATE';
     } else if (distEma200Atr > 4.0 && rsi > 70) {
-      // Selling far above EMA200 in a strong uptrend.
-      caution('SELL against macro uptrend extended above EMA200', 16);
+      caution(
+        'SELL against macro uptrend extended above EMA200',
+        16
+      );
       entryTimingLabel = 'EXTENDED / LATE';
     } else if (
       directionalBreakout ||
@@ -732,9 +834,6 @@ export function evaluateFalseSignalFilter(
   // 8. MACRO TREND, MARKET STRUCTURE AND EMA CONFIRMATION
   // --------------------------------------------------
 
-  // Buying into bearish structure (or selling into bullish
-  // structure) with no breakout/confirmed pattern is a
-  // counter-trend entry worth flagging.
   if (
     isBuy &&
     structure.bos === 'BEARISH' &&
@@ -766,28 +865,35 @@ export function evaluateFalseSignalFilter(
   ) {
     const macroDowntrend =
       price < row.emaSlow && row.emaMid < row.emaSlow;
+
     const macroUptrend =
       price > row.emaSlow && row.emaMid > row.emaSlow;
 
     if (macroDowntrend) {
       if (signal === 'STRONG BUY') {
-        reject(
+        caution(
           'STRONG BUY contradicts EMA200 macro downtrend',
-          18
+          12
         );
       } else if (isBuy) {
-        caution('BUY against EMA200 macro downtrend', SCORE.MACRO_CONFLICT_BIAS_PENALTY);
+        caution(
+          'BUY against EMA200 macro downtrend',
+          SCORE.MACRO_CONFLICT_BIAS_PENALTY
+        );
       }
     }
 
     if (macroUptrend) {
       if (signal === 'STRONG SELL') {
-        reject(
+        caution(
           'STRONG SELL contradicts EMA200 macro uptrend',
-          18
+          12
         );
       } else if (isSell) {
-        caution('SELL against EMA200 macro uptrend', SCORE.MACRO_CONFLICT_BIAS_PENALTY);
+        caution(
+          'SELL against EMA200 macro uptrend',
+          SCORE.MACRO_CONFLICT_BIAS_PENALTY
+        );
       }
     }
   }
@@ -803,10 +909,10 @@ export function evaluateFalseSignalFilter(
     );
   } else if (!isFiniteNumber(riskReward) || riskReward <= 0) {
     reject('Invalid risk/reward calculation', 20);
-  } else if (riskReward < 1.25) {
-    reject(
-      `Unfavorable risk/reward (${riskReward.toFixed(2)}:1 < 1.25:1)`,
-      SCORE.LOW_RISK_REWARD
+  } else if (riskReward < 1.15) {
+    caution(
+      `Lower risk/reward (${riskReward.toFixed(2)}:1) — manage position size`,
+      8
     );
   }
 
@@ -869,13 +975,18 @@ export function evaluateFalseSignalFilter(
   // --------------------------------------------------
 
   if (validExpectedMove <= 0) {
-    reject('Expected price movement is zero or negative', 25);
+    reject(
+      'Expected price movement is zero or negative',
+      25
+    );
   } else if (
     validExpectedMove <= estimatedRoundTripCostPct * 1.5
   ) {
-    reject(
-      `Insufficient expected edge (${validExpectedMove.toFixed(3)}% vs ${(estimatedRoundTripCostPct * 1.5).toFixed(3)}% required after cost buffer)`,
-      25
+    // The forecast is already net of estimated costs.
+    // Keep a small edge as a warning rather than double-counting costs.
+    caution(
+      `Small expected net edge (${validExpectedMove.toFixed(3)}%)`,
+      10
     );
   }
 
@@ -885,4 +996,3 @@ export function evaluateFalseSignalFilter(
 
   return finish();
 }
-

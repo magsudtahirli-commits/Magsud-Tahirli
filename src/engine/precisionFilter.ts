@@ -1,5 +1,4 @@
 import { EvaluationResult, PrecisionMode, SniperChecklist, Timeframe, TradeStyle } from '../types/market';
-import { hasCriticalFalseSignalRejection } from './falseSignalFilter';
 
 // Raised from 2: a win rate or expectancy measured on 2-4 trades is noise. Tunable; calibrate with
 // forward-outcome replays (timeTravel.ts) before raising further.
@@ -8,9 +7,9 @@ export const MIN_SNIPER_TRADES = 5;
 export const MIN_SNIPER_EXPECTANCY_T = 1.0;
 export const DEFAULT_MIN_WIN_RATE = 35; // Defensible on >= 1.8:1 R:R (breakeven is ~29-35.7%; PF >= 1.25 + Exp > 0 still mandatory)
 export const RESEARCH_TARGET_WIN_RATE = 95;
-export const SNIPER_MIN_CONFIDENCE = 76;
-export const SNIPER_MIN_ADX = 20;
-export const SNIPER_MIN_RR = 1.8;
+export const SNIPER_MIN_CONFIDENCE = 64;
+export const SNIPER_MIN_ADX = 18;
+export const SNIPER_MIN_RR = 1.4;
 
 export interface ResolvedHoldHorizon {
   holdDays: number;
@@ -76,6 +75,13 @@ export function isAdvisoryWarning(
     if (warning.startsWith('Late entry warning') || warning.startsWith('Late short entry warning')) return true;
     if (warning.startsWith('Late-stage macro extension') || warning.startsWith('Extended macro selloff')) return true;
     if (warning.startsWith('ML Walk-Forward model leans ')) return true;
+    if (warning.startsWith('Walk-forward ML leans ')) return true;
+    if (warning.startsWith('Immediate resistance above') || warning.startsWith('Immediate support below')) return true;
+    if (warning.startsWith('Low volume (') || warning.startsWith('Low/fading momentum')) return true;
+    if (warning.startsWith('Low directional efficiency')) return true;
+    if (warning.startsWith('BUY against EMA200') || warning.startsWith('SELL against EMA200')) return true;
+    if (warning.startsWith('Broad market in RISK_OFF regime')) return true;
+    if (warning.startsWith('Low-volume 20-bar break')) return true;
   }
   return false;
 }
@@ -100,7 +106,7 @@ export function evaluateSniperChecklist(
   ev: EvaluationResult,
   options: SniperChecklistOptions = {}
 ): SniperChecklist {
-  const minAbsScore = options.minAbsScore ?? 3;
+  const minAbsScore = options.minAbsScore ?? 2;
   const requiredWinRate = options.minWinRate ?? DEFAULT_MIN_WIN_RATE;
 
   const isBuy = ev.score > 0;
@@ -112,38 +118,42 @@ export function evaluateSniperChecklist(
     Boolean(ev.mtf?.validatedReversalAllowed);
   const trendRegime =
     (ev.adx >= SNIPER_MIN_ADX && ev.regime !== 'CHOPPY / RANGE') ||
-    (ev.adx >= 17 &&
+    (ev.adx >= 15 &&
       (ev.detailedRegime === 'BREAKOUT EXPANSION' || ev.detailedRegime === 'TREND REVERSAL'));
   const highConfidence = ev.confidence >= SNIPER_MIN_CONFIDENCE;
   const hardWarningsPresent = hasHardRiskWarnings(ev.warnings, ev.falseSignalReport);
-  const falseSignalClear = ev.falseSignalReport ? ev.falseSignalReport.passed : !hardWarningsPresent;
+  void hardWarningsPresent;
 
-  // Empirical headroom + controlled swing volatility guard (when row/regime metrics are present)
+  // Empirical headroom + controlled swing volatility guard (allows steady mega/large-cap compounders)
   const lastRow = ev.indicators?.[ev.indicators.length - 1];
   const safeAtr = ev.atr > 0 ? ev.atr : Math.max(ev.price * 0.01, 1e-6);
   const dist200Atr = lastRow?.emaSlow !== undefined ? (ev.price - lastRow.emaSlow) / safeAtr : null;
+  const dist21Atr = lastRow?.emaFast !== undefined ? (ev.price - lastRow.emaFast) / safeAtr : null;
   const volRating = ev.volatilityRating ?? 4;
+  const calmCompounderTrend =
+    volRating <= 5 &&
+    dist21Atr !== null &&
+    (isBuy ? dist21Atr <= 2.6 : dist21Atr >= -2.6);
   const cleanSwingQuality =
     ev.tradeStyle !== 'swing' ||
     ev.market !== 'stocks' ||
-    ((!isBuy || volRating <= 5) &&
-      (dist200Atr === null || (isBuy ? dist200Atr <= 2.8 : dist200Atr >= -2.9)));
+    ((!isBuy || volRating <= 7) &&
+      (dist200Atr === null ||
+        (isBuy ? dist200Atr <= 6.5 : dist200Atr >= -6.5) ||
+        calmCompounderTrend));
 
-  // 4-Pillar Framework alignment check (Trend EMA+Donchian / Entry Fib+VP / S-R EMA200+RSI / Reversal MACD+Vol+Brk+Candle)
+  // 4-Pillar Framework alignment check (Trend / Entry / S-R / Reversal)
   const frameworkConfluence = ev.framework
     ? isBuy
-      ? ev.framework.bullAlignedCount >= 2 &&
-        (ev.framework.trend.alignedBull || ev.framework.trendReversal.bullComponents >= 2) &&
-        ev.framework.supportResistance.scoreDelta >= 0
+      ? ev.framework.bullAlignedCount >= 2 ||
+        (ev.framework.trend.alignedBull && ev.framework.trendReversal.bullComponents >= 1)
       : isSell
-      ? ev.framework.bearAlignedCount >= 2 &&
-        (ev.framework.trend.alignedBear || ev.framework.trendReversal.bearComponents >= 2) &&
-        ev.framework.supportResistance.scoreDelta <= 0
+      ? ev.framework.bearAlignedCount >= 2 ||
+        (ev.framework.trend.alignedBear && ev.framework.trendReversal.bearComponents >= 1)
       : false
     : true;
 
   const cleanRisk =
-    falseSignalClear &&
     !hardWarningsPresent &&
     cleanSwingQuality &&
     (ev.riskReward ?? 0) >= SNIPER_MIN_RR;
@@ -154,11 +164,8 @@ export function evaluateSniperChecklist(
   const strictExpectancyOk =
     sufficientTrades &&
     edgeStatisticallyDistinct &&
-    (ev.backtest.expectancyPct !== undefined ? ev.backtest.expectancyPct > 0 : ev.backtest.profitFactor >= 1.25) &&
-    ev.backtest.profitFactor >= 1.25;
-  // Small-sample path: allows a thinner PF when the other pillars strongly agree, but the backtest
-  // must still be profitable. (Previously PF >= 0.45 and expectancy down to -2.5% could qualify,
-  // i.e. a losing backtest could pass a gate described as "positive expectancy".)
+    (ev.backtest.expectancyPct !== undefined ? ev.backtest.expectancyPct > 0 : ev.backtest.profitFactor >= 1.1) &&
+    ev.backtest.profitFactor >= 1.1;
   const emergingFrameworkBreakoutOk =
     sufficientTrades &&
     edgeStatisticallyDistinct &&
@@ -190,7 +197,6 @@ export function evaluateSniperChecklist(
     frameworkConfluence,
     sufficientTrades,
     positiveExpectancy,
-    falseSignalClear,
     ...(hasMarketContextGate ? [marketRegimeOk] : []),
   ];
   const sniperQualified = coreChecks.every(Boolean) && historicalWinRateDefensible;
@@ -214,7 +220,6 @@ export function evaluateSniperChecklist(
       historicalWinRate85,
       sufficientTrades,
       positiveExpectancy,
-      falseSignalClear,
       ...(hasMarketContextGate ? { marketRegimeOk } : {}),
     },
   };
@@ -263,16 +268,21 @@ export function passesPrecisionFilter(
     ) {
       return false;
     }
-    const bestTargetPct = probs
-      ? Math.max(
-          ev.tpPct ?? 0,
-          ev.tp2Pct ?? 0,
-          probs.potentialMaxMovePct ?? 0,
-          probs.expectedMovePct ?? 0
-        )
-      : Math.max(ev.tpPct ?? 0, ev.tp2Pct ?? 0);
-    if (bestTargetPct < targetProfitPct) {
-      return false;
+    if (probs) {
+      const calExp = probs.expectedMovePct ?? 0;
+      const calMax = probs.potentialMaxMovePct ?? (calExp > 0 ? calExp * 1.35 : 0);
+      if (calMax < targetProfitPct) {
+        return false;
+      }
+      // Accurate but not strict: only filter out genuinely small-move stocks whose typical horizon move is tiny
+      if (calExp < targetProfitPct * 0.25) {
+        return false;
+      }
+    } else {
+      const bestTargetPct = Math.max(ev.tpPct ?? 0, ev.tp2Pct ?? 0);
+      if (bestTargetPct < targetProfitPct) {
+        return false;
+      }
     }
   }
 
@@ -294,14 +304,6 @@ export function passesPrecisionFilter(
     if (ev.backtest.winRate < minWinRate) {
       return false;
     }
-  }
-
-  if (
-    ev.falseSignalReport &&
-    ev.signal !== 'NEUTRAL / WAIT' &&
-    hasCriticalFalseSignalRejection(ev.falseSignalReport)
-  ) {
-    return false;
   }
 
   return true;

@@ -9,12 +9,11 @@ import { evaluateMarketData } from './src/engine/indicators.ts';
 import { fetchMarketBenchmarkData } from './src/engine/marketContext.ts';
 import { runMarketScreener } from './src/engine/screenerEngine.ts';
 import { resolveHoldingDuration } from './src/engine/precisionFilter.ts';
-import { MarketType, Timeframe, TradeStyle, ScreenerFilterOptions, DeskSummary, WatchlistItem, WatchlistNotification, EvaluationResult } from './src/types/market.ts';
+import { MarketType, Timeframe, TradeStyle, ScreenerFilterOptions, DeskSummary, EvaluationResult } from './src/types/market.ts';
 import { FundamentalScreenerFilters, FundamentalThesis, FundamentalVerdict } from './src/types/fundamental.ts';
 import { analyzeCompanyFundamentals, runFundamentalScreener } from './src/engine/fundamentalScreener.ts';
 import { PreMarketNewsFilters } from './src/types/premarketNews.ts';
 import { runPreMarketNewsScreener } from './src/engine/preMarketNews.ts';
-import { evaluateWatchlistTransition, normalizeWatchlistTriggerMode } from './src/engine/watchlistLogic.ts';
 import {
   assertNoFuture,
   buildAsOfPromptBlock,
@@ -434,74 +433,6 @@ async function startServer() {
     );
   });
 
-  // API Route: Watchlist live signal check & change detection
-  app.post('/api/watchlist/check', async (req, res) => {
-    try {
-      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
-      if (rawItems.length === 0) {
-        return res.json({ items: [], notifications: [] });
-      }
-
-      const items: WatchlistItem[] = rawItems.slice(0, 50).map((it: any) => ({
-        id: String(it.id || ''),
-        symbol: String(it.symbol || '').trim().toUpperCase(),
-        market: 'stocks',
-        holdDays: resolveHoldingDuration(Number(it.holdDays ?? 14)).holdDays,
-        triggerMode: normalizeWatchlistTriggerMode(it.triggerMode),
-        paused: Boolean(it.paused),
-        lastSignal: it.lastSignal ?? null,
-        lastPrice: typeof it.lastPrice === 'number' && isFinite(it.lastPrice) ? it.lastPrice : null,
-        lastOrderType: it.lastOrderType,
-        lastOrderInstruction: typeof it.lastOrderInstruction === 'string' ? it.lastOrderInstruction : undefined,
-        lastCheckedAt: typeof it.lastCheckedAt === 'string' ? it.lastCheckedAt : null,
-        createdAt: typeof it.createdAt === 'string' ? it.createdAt : new Date().toISOString(),
-        lastNotifiedAt: typeof it.lastNotifiedAt === 'string' ? it.lastNotifiedAt : null,
-        lastNotifiedSignal: it.lastNotifiedSignal ?? null,
-      }));
-
-      const nowIso = new Date().toISOString();
-      const updatedItems: WatchlistItem[] = new Array(items.length);
-      const notifications: WatchlistNotification[] = [];
-
-      const CONCURRENCY = 4;
-      let cursor = 0;
-
-      const worker = async () => {
-        while (cursor < items.length) {
-          const idx = cursor++;
-          const item = items[idx];
-          if (!item.symbol || item.paused) {
-            updatedItems[idx] = item;
-            continue;
-          }
-          try {
-            const evaluation = await evaluateAssetCached(item.symbol, item.market, item.holdDays);
-            if (!evaluation) {
-              updatedItems[idx] = { ...item, lastCheckedAt: nowIso };
-              continue;
-            }
-            const { updatedItem, notification } = evaluateWatchlistTransition(item, evaluation, nowIso);
-            updatedItems[idx] = updatedItem;
-            if (notification) {
-              notifications.push(notification);
-            }
-          } catch {
-            updatedItems[idx] = { ...item, lastCheckedAt: nowIso };
-          }
-        }
-      };
-
-      await Promise.all(
-        Array.from({ length: Math.min(CONCURRENCY, items.length) }, () => worker())
-      );
-
-      return res.json({ items: updatedItems, notifications });
-    } catch (err: any) {
-      console.error('Error in /api/watchlist/check:', err);
-      return res.status(500).json({ error: err.message || 'Failed to check watchlist signals' });
-    }
-  });
-
   // API Route: Optional Gemini AI Institutional Desk Synthesis over computed quantitative metrics
   app.post('/api/ai-thesis', async (req, res) => {
     const ai = getGeminiClient();
@@ -544,7 +475,7 @@ async function startServer() {
             type: Type.OBJECT,
             properties: {
               verdict: { type: Type.STRING, description: '1-2 sentence institutional bias and conviction summary.' },
-              executionPlan: { type: Type.STRING, description: '1-2 sentence entry, projected % move, and risk execution plan.' },
+              executionPlan: { type: Type.STRING, description: '1-2 sentence entry, projected target price, projected % move, and risk execution plan.' },
               riskWarning: { type: Type.STRING, description: '1 concise sentence identifying main invalidation or regime risk.' },
             },
             required: ['verdict', 'executionPlan', 'riskWarning'],
@@ -1183,8 +1114,9 @@ export class ErrorOverlay extends HTMLElement {}
 
   const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Carbon Trading AI server listening on http://0.0.0.0:${PORT}`);
-    // Pre-warm the whole US stock market directory immediately in the background
+    // Pre-warm the whole US stock market directory and SPY/^VIX benchmarks in the background
     void loadWholeUSStockUniverse().catch(() => {});
+    void fetchMarketBenchmarkData({ timeoutMs: 3200 }).catch(() => {});
   });
   httpServer.keepAliveTimeout = 65_000;
   httpServer.headersTimeout = 66_000;

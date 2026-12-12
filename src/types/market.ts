@@ -176,6 +176,7 @@ export interface SignalProbabilities {
   noTradeProbability: number; // 0-100 calibrated %
   predictedDirection: 'BUY' | 'SELL' | 'NO TRADE';
   expectedMovePct: number; // cost-adjusted expected % move
+  projectedPricePct?: number | null; // unconstrained signed multi-factor % price forecast
   potentialMaxMovePct?: number | null; // structural ceiling / TP2 %
   probabilityOfTargetPct?: number; // calibrated % probability of hitting target
   predictionMaePct?: number | null; // causal empirical MAE %
@@ -222,6 +223,17 @@ export interface FalseSignalReport {
   cautionFlags: string[];
   estimatedRoundTripCostPct: number;
   netEdgePct: number;
+}
+
+export interface SignalComparisonTally {
+  bullishCount: number;
+  bearishCount: number;
+  neutralCount: number;
+  totalSignals: number;
+  bullishSignals: string[];
+  bearishSignals: string[];
+  neutralSignals: string[];
+  winner: 'BULLISH' | 'BEARISH' | 'TIE';
 }
 
 export interface IndicatorRow {
@@ -471,32 +483,6 @@ export interface DeskSummary {
   source: 'quant-engine' | 'gemini-ai';
 }
 
-export type ExecutionOrderType = 'MARKET' | 'LIMIT' | 'WAIT';
-export type ScreenerOrderTypeFilter = 'all' | 'market' | 'limit';
-
-export interface OrderExecutionZoneStrategy {
-  trigger: string;
-  priceLocation: 'IN_DEMAND' | 'IN_SUPPLY' | 'IN_POC' | 'BELOW_ZONE' | 'ABOVE_ZONE' | 'BETWEEN_ZONES';
-  rsiState: 'OVERSOLD' | 'OVERBOUGHT' | 'NEUTRAL';
-  rsiValue: number;
-  pocPrice: number | null;
-  activeZoneLow: number | null;
-  activeZoneHigh: number | null;
-  summary: string;
-}
-
-export interface OrderExecutionRecommendation {
-  orderType: ExecutionOrderType;
-  action: 'BUY' | 'SELL' | 'WAIT';
-  executionPrice: number | null;
-  distancePct: number | null;
-  limitRiskReward: number | null;
-  pocTakeProfit?: number | null;
-  zoneStrategy?: OrderExecutionZoneStrategy;
-  label: string;
-  instruction: string;
-  reason: string;
-}
 
 export type TimeZoneMode = 'ET' | 'LOCAL' | 'UTC';
 
@@ -616,10 +602,10 @@ export interface EvaluationResult {
   mtf?: MTFAnalysis;
   marketStructure?: MarketStructureAnalysis;
   probabilities?: SignalProbabilities;
+  signalTally?: SignalComparisonTally;
   mlMetrics?: MLPredictionMetrics;
   falseSignalReport?: FalseSignalReport;
   dataIntegrity?: DataIntegrityReport;
-  orderExecution?: OrderExecutionRecommendation;
   framework?: FrameworkBreakdown;
   reversalDetails?: ReversalSignalDetails;
   relVol: number;
@@ -682,59 +668,9 @@ export interface SniperChecklist {
   };
 }
 
-export type WatchlistTriggerMode = 'ANY_CHANGE' | SignalType;
-
-export interface WatchlistItem {
-  id: string;
-  symbol: string;
-  market: MarketType;
-  holdDays: number;
-  triggerMode: WatchlistTriggerMode;
-  paused: boolean;
-  lastSignal: SignalType | null;
-  lastPrice: number | null;
-  lastOrderType?: ExecutionOrderType;
-  lastOrderInstruction?: string;
-  lastCheckedAt: string | null;
-  createdAt: string;
-  lastNotifiedAt: string | null;
-  lastNotifiedSignal?: SignalType | null;
-}
-
-export interface WatchlistNotification {
-  id: string;
-  watchlistId: string;
-  symbol: string;
-  market: MarketType;
-  holdDays: number;
-  triggerMode: WatchlistTriggerMode;
-  fromSignal: SignalType | null;
-  toSignal: SignalType;
-  price: number;
-  orderInstruction?: string;
-  message: string;
-  triggeredAt: string;
-  read: boolean;
-}
-
-export interface WatchlistSettings {
-  countryCode: string;
-  phoneNumber: string;
-  pushTarget: string;
-  soundEnabled: boolean;
-}
-
-export interface NotificationDeliveryReceipt {
-  channel: 'push' | 'sms' | 'in_app';
-  target: string;
-  status: 'sent' | 'failed' | 'skipped';
-  detail: string;
-}
-
 export type WorkspaceTabKind =
   | 'screener'
   | 'analyzer'
-  | 'watchlist'
   | 'fundamental_screener'
   | 'fundamental_analyzer'
   | 'premarket_news';
@@ -758,11 +694,6 @@ export interface ScreenerRow {
   TradeStyle: TradeStyle;
   Price: number;
   Signal: SignalType;
-  OrderType?: ExecutionOrderType;
-  LimitPrice?: number | null;
-  LimitDistancePct?: number | null;
-  OrderInstruction?: string;
-  OrderReason?: string;
   Score: number;
   Confidence: number;
   Grade: ConvictionGrade;
@@ -779,6 +710,7 @@ export interface ScreenerRow {
   NoTradeProb?: number;
   PredictedDirection?: 'BUY' | 'SELL' | 'NO TRADE';
   ExpectedMovePct?: number;
+  PotentialMaxMovePct?: number;
   MLAccuracy?: number;
   ExpectancyPct?: number;
   SharpeRatio?: number;
@@ -821,8 +753,6 @@ export interface ScreenerFilterOptions {
   maxPrice: number;
   sector: string; // 'ALL' or specific sector name or keyword
   signalChoice: '1' | '2' | '3' | '4' | '5' | '6' | '7'; // matches signal filter modes ('7' = max strength STRONG BUY/SELL)
-  orderTypeFilter?: ScreenerOrderTypeFilter; // 'all' | 'market' | 'limit'
-  limitPrice?: number | null; // explicit limit price target when orderTypeFilter === 'limit'
   minAvgVolume: number;
   minConfidence?: number; // e.g., 75 for max-strength Grade A/A+ mode
   minWinRate?: number; // minimum historical backtest win rate %

@@ -55,14 +55,19 @@ export async function analyzeCompanyFundamentals(
   if (!symbol) return null;
 
   const includePeers = options.includePeers !== false;
-  const cacheKey = `${symbol}:${includePeers ? 'peers' : 'single'}`;
+  const includeSec = options.includeSec !== false;
+  const cacheKey = `${symbol}:${includePeers ? 'peers' : 'single'}:${includeSec ? 'sec' : 'nosec'}`;
+  const secFullCached = analyzedCache.get(`${symbol}:${includePeers ? 'peers' : 'single'}:sec`);
+  if (secFullCached && Date.now() - secFullCached.timestamp < ANALYZED_CACHE_TTL_MS) {
+    return secFullCached.result;
+  }
   const cached = analyzedCache.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < ANALYZED_CACHE_TTL_MS) {
     return cached.result;
   }
 
   const raw = await fetchRawFundamentalPayload(symbol, {
-    includeSec: options.includeSec !== false,
+    includeSec,
     includePeers,
   });
   if (!raw) return null;
@@ -535,6 +540,7 @@ export async function runFundamentalScreener(
     onProgress?.(startOffset + completedCount, total, totalMatches, batch, universeLoad.source);
   };
 
+  const useDirectSec = isCustom || isBenchmarkOnly;
   const worker = async () => {
     while (cursor < total) {
       if (abortSignal?.aborted) return;
@@ -543,7 +549,30 @@ export async function runFundamentalScreener(
       const idx = cursor++;
       const sym = candidates[idx];
       try {
-        const ev = await analyzeCompanyFundamentals(sym, { includePeers: false, includeSec: false });
+        let ev = await analyzeCompanyFundamentals(sym, {
+          includePeers: false,
+          includeSec: useDirectSec,
+        });
+        // Enrich with SEC EDGAR XBRL when Yahoo failed, or when a matched/borderline candidate lacks SEC cashflow/history/dilution
+        if (!useDirectSec) {
+          const needsSecUpgrade =
+            !ev ||
+            ((ev.raw.freeCashFlowTTM === null ||
+              ev.raw.shareDilutionYoYPct === null ||
+              ev.raw.interestCoverage === null ||
+              ev.annualHistory.length < 3) &&
+              (matchesFundamentalFilters(ev, filters) ||
+                DEFAULT_FUNDAMENTAL_SET.has(sym) ||
+                (filters.qualityFilter === 'good' && ev.overallScore >= 48) ||
+                (filters.qualityFilter === 'bad' && ev.overallScore <= 72)));
+          if (needsSecUpgrade) {
+            const enriched = await analyzeCompanyFundamentals(sym, {
+              includePeers: false,
+              includeSec: true,
+            });
+            if (enriched) ev = enriched;
+          }
+        }
         completedCount++;
         if (ev && matchesFundamentalFilters(ev, filters)) {
           const matchedRow = toScreenerRow(ev);

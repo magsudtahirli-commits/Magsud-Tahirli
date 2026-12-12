@@ -14,8 +14,24 @@ const CRUMB_TTL_MS = 25 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 6000;
 
 const rawCache = new Map<string, { timestamp: number; payload: RawFundamentalPayload }>();
+const secFactsCache = new Map<string, { timestamp: number; facts: SecExtractedFacts | null }>();
 const negativeCache = new Map<string, number>();
 const inflightMap = new Map<string, Promise<RawFundamentalPayload | null>>();
+let secNextAllowedAt = 0;
+let secQueueTail: Promise<void> = Promise.resolve();
+
+function runWithSecRateLimit<T>(task: () => Promise<T>): Promise<T> {
+  const queued = secQueueTail.then(async () => {
+    const waitMs = secNextAllowedAt - Date.now();
+    if (waitMs > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
+    }
+    secNextAllowedAt = Date.now() + 125; // <= 8 req/sec, well under SEC EDGAR's 10 req/sec policy
+    return task();
+  });
+  secQueueTail = queued.then(() => undefined, () => undefined);
+  return queued;
+}
 
 function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, limit = MAX_CACHE_ENTRIES): void {
   if (map.has(key)) {
@@ -91,7 +107,10 @@ function formatDateYmd(val: unknown): string | null {
   return null;
 }
 
-function sanitizeYahooCrumb(): void {
+function sanitizeYahooCrumb(usedCrumb?: string | null): void {
+  if (usedCrumb && yahooCrumb && usedCrumb !== yahooCrumb) {
+    return;
+  }
   yahooCookie = null;
   yahooCrumb = null;
   yahooCrumbFetchedAt = 0;
@@ -177,7 +196,10 @@ const QUOTE_SUMMARY_MODULES = [
   'recommendationTrend',
 ].join(',');
 
-async function fetchYahooQuoteSummary(symbol: string): Promise<any | null> {
+async function fetchYahooQuoteSummary(
+  symbol: string
+): Promise<{ result: any | null; definiteNotFound: boolean }> {
+  let sawDefinite404 = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     const auth = await getYahooCrumbAndCookie(attempt > 0);
     const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
@@ -198,21 +220,28 @@ async function fetchYahooQuoteSummary(symbol: string): Promise<any | null> {
         signal: AbortSignal.timeout(6500),
       });
       if (res.status === 401 || res.status === 403) {
-        sanitizeYahooCrumb();
+        sanitizeYahooCrumb(auth?.crumb);
         continue;
       }
       if (!res.ok) {
-        if (res.status === 404) return null;
+        if (res.status === 404) {
+          sawDefinite404 = true;
+          return { result: null, definiteNotFound: true };
+        }
         continue;
       }
       const json = await res.json();
       const result = json?.quoteSummary?.result?.[0];
-      if (result) return result;
+      if (result) return { result, definiteNotFound: false };
+      if (json?.quoteSummary?.error?.code === 'Not Found') {
+        sawDefinite404 = true;
+        return { result: null, definiteNotFound: true };
+      }
     } catch {
       // retry once with fresh crumb
     }
   }
-  return null;
+  return { result: null, definiteNotFound: sawDefinite404 };
 }
 
 async function fetchYahooPeerSymbols(symbol: string): Promise<string[]> {
@@ -363,72 +392,87 @@ function extractSecLatestInstant(usGaap: any, tags: string[]): { val: number | n
 }
 
 async function fetchSecCompanyFacts(symbol: string): Promise<SecExtractedFacts | null> {
+  const upperSym = symbol.toUpperCase();
+  const cached = secFactsCache.get(upperSym);
+  if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+    return cached.facts;
+  }
   try {
     const tickerMap = await loadSecTickerMap();
-    const match = tickerMap.get(symbol.toUpperCase());
-    if (!match) return null;
+    const match = tickerMap.get(upperSym);
+    if (!match) {
+      setBoundedMap(secFactsCache, upperSym, { timestamp: Date.now(), facts: null });
+      return null;
+    }
 
-    const url = `https://data.sec.gov/api/xbrl/companyfacts/CIK${match.cik}.json`;
-    const res = await fetch(url, {
-      headers: { 'User-Agent': SEC_USER_AGENT, Accept: 'application/json' },
-      signal: AbortSignal.timeout(5500),
+    const facts = await runWithSecRateLimit(async (): Promise<SecExtractedFacts | null> => {
+      const url = `https://data.sec.gov/api/xbrl/companyfacts/CIK${match.cik}.json`;
+      const res = await fetch(url, {
+        headers: { 'User-Agent': SEC_USER_AGENT, Accept: 'application/json' },
+        signal: AbortSignal.timeout(6500),
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      const usGaap = json?.facts?.['us-gaap'] || json?.facts?.['ifrs-full'];
+      if (!usGaap) return null;
+
+      const annualRevenueSeries = extractSecAnnualSeries(usGaap, [
+        'RevenueFromContractWithCustomerExcludingAssessedTax',
+        'Revenues',
+        'SalesRevenueNet',
+        'RevenueFromContractWithCustomerIncludingAssessedTax',
+        'InterestAndDividendIncomeOperating',
+      ]);
+      const annualNetIncomeSeries = extractSecAnnualSeries(usGaap, ['NetIncomeLoss', 'ProfitLoss']);
+      const annualEpsSeries = extractSecAnnualSeries(usGaap, ['EarningsPerShareDiluted', 'EarningsPerShareBasic']);
+      const annualOcfSeries = extractSecAnnualSeries(usGaap, [
+        'NetCashProvidedByUsedInOperatingActivities',
+        'NetCashProvidedByUsedInOperatingActivitiesContinuingOperations',
+      ]);
+      const annualCapexSeries = extractSecAnnualSeries(usGaap, [
+        'PaymentsToAcquirePropertyPlantAndEquipment',
+        'CapitalExpendituresIncurredButNotYetPaid',
+      ]);
+
+      const eq = extractSecLatestInstant(usGaap, ['StockholdersEquity', 'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest']);
+      const debt = extractSecLatestInstant(usGaap, ['LongTermDebtAndCapitalLeaseObligations', 'LongTermDebtNoncurrent', 'DebtCurrent']);
+      const cash = extractSecLatestInstant(usGaap, ['CashAndCashEquivalentsAtCarryingValue', 'CashCashEquivalentsAndShortTermInvestments']);
+      const curAssets = extractSecLatestInstant(usGaap, ['AssetsCurrent']);
+      const curLiab = extractSecLatestInstant(usGaap, ['LiabilitiesCurrent']);
+      const opInc = extractSecAnnualSeries(usGaap, ['OperatingIncomeLoss']);
+      const intExp = extractSecAnnualSeries(usGaap, ['InterestExpense', 'InterestExpenseDebt']);
+      const shares = extractSecLatestInstant(json?.facts?.dei || usGaap, ['EntityCommonStockSharesOutstanding', 'CommonStockSharesOutstanding']);
+
+      const latestFilingEnd =
+        [eq.end, annualRevenueSeries[annualRevenueSeries.length - 1]?.end]
+          .filter(Boolean)
+          .sort()
+          .pop() || null;
+
+      return {
+        entityName: typeof json?.entityName === 'string' ? json.entityName : match.title || null,
+        latestFilingEnd,
+        annualRevenueSeries,
+        annualNetIncomeSeries,
+        annualEpsSeries,
+        annualOcfSeries,
+        annualCapexSeries,
+        latestEquity: eq.val,
+        latestDebt: debt.val,
+        latestCash: cash.val,
+        latestCurrentAssets: curAssets.val,
+        latestCurrentLiabilities: curLiab.val,
+        latestOperatingIncome: opInc[opInc.length - 1]?.val ?? null,
+        latestInterestExpense: intExp[intExp.length - 1]?.val ?? null,
+        latestShares: shares.val,
+        priorYearShares: shares.priorVal,
+      };
     });
-    if (!res.ok) return null;
-    const json = await res.json();
-    const usGaap = json?.facts?.['us-gaap'] || json?.facts?.['ifrs-full'];
-    if (!usGaap) return null;
 
-    const annualRevenueSeries = extractSecAnnualSeries(usGaap, [
-      'RevenueFromContractWithCustomerExcludingAssessedTax',
-      'Revenues',
-      'SalesRevenueNet',
-      'RevenueFromContractWithCustomerIncludingAssessedTax',
-      'InterestAndDividendIncomeOperating',
-    ]);
-    const annualNetIncomeSeries = extractSecAnnualSeries(usGaap, ['NetIncomeLoss', 'ProfitLoss']);
-    const annualEpsSeries = extractSecAnnualSeries(usGaap, ['EarningsPerShareDiluted', 'EarningsPerShareBasic']);
-    const annualOcfSeries = extractSecAnnualSeries(usGaap, [
-      'NetCashProvidedByUsedInOperatingActivities',
-      'NetCashProvidedByUsedInOperatingActivitiesContinuingOperations',
-    ]);
-    const annualCapexSeries = extractSecAnnualSeries(usGaap, [
-      'PaymentsToAcquirePropertyPlantAndEquipment',
-      'CapitalExpendituresIncurredButNotYetPaid',
-    ]);
-
-    const eq = extractSecLatestInstant(usGaap, ['StockholdersEquity', 'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest']);
-    const debt = extractSecLatestInstant(usGaap, ['LongTermDebtAndCapitalLeaseObligations', 'LongTermDebtNoncurrent', 'DebtCurrent']);
-    const cash = extractSecLatestInstant(usGaap, ['CashAndCashEquivalentsAtCarryingValue', 'CashCashEquivalentsAndShortTermInvestments']);
-    const curAssets = extractSecLatestInstant(usGaap, ['AssetsCurrent']);
-    const curLiab = extractSecLatestInstant(usGaap, ['LiabilitiesCurrent']);
-    const opInc = extractSecAnnualSeries(usGaap, ['OperatingIncomeLoss']);
-    const intExp = extractSecAnnualSeries(usGaap, ['InterestExpense', 'InterestExpenseDebt']);
-    const shares = extractSecLatestInstant(json?.facts?.dei || usGaap, ['EntityCommonStockSharesOutstanding', 'CommonStockSharesOutstanding']);
-
-    const latestFilingEnd =
-      [eq.end, annualRevenueSeries[annualRevenueSeries.length - 1]?.end]
-        .filter(Boolean)
-        .sort()
-        .pop() || null;
-
-    return {
-      entityName: typeof json?.entityName === 'string' ? json.entityName : match.title || null,
-      latestFilingEnd,
-      annualRevenueSeries,
-      annualNetIncomeSeries,
-      annualEpsSeries,
-      annualOcfSeries,
-      annualCapexSeries,
-      latestEquity: eq.val,
-      latestDebt: debt.val,
-      latestCash: cash.val,
-      latestCurrentAssets: curAssets.val,
-      latestCurrentLiabilities: curLiab.val,
-      latestOperatingIncome: opInc[opInc.length - 1]?.val ?? null,
-      latestInterestExpense: intExp[intExp.length - 1]?.val ?? null,
-      latestShares: shares.val,
-      priorYearShares: shares.priorVal,
-    };
+    if (facts !== null) {
+      setBoundedMap(secFactsCache, upperSym, { timestamp: Date.now(), facts });
+    }
+    return facts;
   } catch {
     return null;
   }
@@ -583,10 +627,15 @@ export async function fetchRawFundamentalPayload(
     return null;
   }
 
-  const cacheKey = `${symbol}:${options.includeSec !== false ? 'sec' : 'nosec'}`;
+  const secRequested = options.includeSec !== false;
+  const cacheKey = `${symbol}:${secRequested ? 'sec' : 'nosec'}`;
   const negAt = negativeCache.get(symbol);
   if (negAt && Date.now() - negAt < NEGATIVE_TTL_MS) {
     return null;
+  }
+  const secCached = rawCache.get(`${symbol}:sec`);
+  if (secCached && Date.now() - secCached.timestamp < CACHE_TTL_MS) {
+    return secCached.payload;
   }
   const cached = rawCache.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
@@ -597,14 +646,17 @@ export async function fetchRawFundamentalPayload(
   if (inflight) return inflight;
 
   const task = (async (): Promise<RawFundamentalPayload | null> => {
-    const [qs, sec, recPeers] = await Promise.all([
+    const [qsWrap, sec, recPeers] = await Promise.all([
       fetchYahooQuoteSummary(symbol),
-      options.includeSec !== false ? fetchSecCompanyFacts(symbol) : Promise.resolve(null),
+      secRequested ? fetchSecCompanyFacts(symbol) : Promise.resolve(null),
       options.includePeers !== false ? fetchYahooPeerSymbols(symbol) : Promise.resolve([]),
     ]);
+    const qs = qsWrap.result;
 
     if (!qs && !sec) {
-      setBoundedMap(negativeCache, symbol, Date.now());
+      if (qsWrap.definiteNotFound && secRequested) {
+        setBoundedMap(negativeCache, symbol, Date.now());
+      }
       return null;
     }
 

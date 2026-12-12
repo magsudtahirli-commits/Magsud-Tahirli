@@ -19,8 +19,13 @@ import {
   passesPrecisionFilter,
   SniperChecklistOptions,
 } from './precisionFilter';
-import { evaluateScreenerOrderMatch, ScreenerOrderMatchResult } from './orderExecution';
-import { assertNoFuture, computeForwardOutcome, sliceCandlesAsOf } from './timeTravel';
+import {
+  assertNoFuture,
+  computeForwardOutcome,
+  isStockRthMidSession,
+  sliceCandlesAsOf,
+  synthesizeIntradayDailyBar,
+} from './timeTravel';
 import { fetchMarketBenchmarkData, MarketBenchmarkData } from './marketContext';
 
 export const SIGNAL_CHOICES_MAP: Record<string, { label: string; calls: Set<SignalType> }> = {
@@ -121,10 +126,15 @@ export function resolveForecastHorizonBars(
   return 0;
 }
 
-export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: string): number {
+export function computeScreenerRankScore(
+  ev: EvaluationResult,
+  signalChoice: string,
+  targetProfitPct: number = 0
+): number {
   const isNeutral = signalChoice === '5';
   const isBull = ev.score > 0;
   const isBear = ev.score < 0;
+  const isBigMoveHunt = targetProfitPct > 0;
   const dirScore = isNeutral ? 0 : Math.abs(ev.score) * 10;
   const confPart = ev.confidence * 0.65;
   const mlProbPart = ev.probabilities
@@ -141,17 +151,25 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
   const dist200Atr = emaSlow && atr > 0 ? (ev.price - emaSlow) / atr : 0;
   const diSpread = (lastRow?.diPlus ?? 20) - (lastRow?.diMinus ?? 20);
   const volRating = ev.volatilityRating ?? 5;
+  const hasCatalyst = Boolean(ev.bbSqueeze || ev.relVol >= 1.25 || lastRow?.brkUp || lastRow?.brkDn);
 
   let alphaQualityAdj = 0;
   if (isBull) {
-    if (volRating <= 5) alphaQualityAdj += 7;
-    else if (volRating >= 8) alphaQualityAdj -= 7;
+    if (isBigMoveHunt) {
+      if (volRating >= 7) alphaQualityAdj += 6;
+      else if (volRating <= 4) alphaQualityAdj -= 4;
+      if (hasCatalyst) alphaQualityAdj += 5;
+    } else {
+      if (volRating <= 5) alphaQualityAdj += 7;
+      else if (volRating >= 8) alphaQualityAdj -= hasCatalyst && ev.htfAligned ? 2 : 7;
+    }
     if (emaSlow !== undefined) {
       if (dist200Atr >= -0.8 && dist200Atr <= 2.9) alphaQualityAdj += 7;
       else if (dist200Atr > 3.8) alphaQualityAdj -= 6;
     }
     if (diSpread >= 10) alphaQualityAdj += 5;
   } else if (isBear) {
+    if (isBigMoveHunt && volRating >= 7) alphaQualityAdj += 5;
     if (emaSlow !== undefined) {
       if (dist200Atr >= -2.7 && dist200Atr <= 0.3) alphaQualityAdj += 6;
       else if (dist200Atr < -3.4) alphaQualityAdj -= 5;
@@ -173,7 +191,8 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
       : 0;
   const entryQualBonus = ev.falseSignalReport ? (ev.falseSignalReport.entryQualityScore - 70) * 0.25 : 0;
   const calibratedEdgeBonus = ev.probabilities
-    ? (ev.probabilities.expectedMovePct ?? 0) * 1.15 +
+    ? (ev.probabilities.expectedMovePct ?? 0) * (isBigMoveHunt ? 1.8 : 1.15) +
+      (isBigMoveHunt ? (ev.probabilities.potentialMaxMovePct ?? 0) * 0.55 : 0) +
       ((ev.probabilities.probabilityOfTargetPct ?? 50) - 50) * 0.28 -
       (ev.probabilities.predictionMaePct ?? 0) * 1.25
     : 0;
@@ -188,6 +207,40 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
         ? ev.framework.bearAlignedCount
         : 0) * 4
     : 0;
+
+  // Empirical multi-suite ranking calibration: OOS ML reliability, institutional backtest quality,
+  // ADX trend sweet-spot + HTF alignment, and whole-market illiquidity protection (<$500k dollar vol)
+  const oosAccuracy = ev.mlMetrics?.oosAccuracy ?? 50;
+  const bestMlProb = ev.probabilities
+    ? Math.max(ev.probabilities.buyProbability, ev.probabilities.sellProbability)
+    : 50;
+  let accuracyCalAdj = Math.max(-12, Math.min(12, (oosAccuracy - 50) * 0.7));
+  if (oosAccuracy < 48) {
+    accuracyCalAdj -= Math.max(0, bestMlProb - 50) * 0.25;
+  }
+
+  if (ev.backtest && ev.backtest.tradesCount >= 5) {
+    if (ev.backtest.profitFactor >= 1.35 && (ev.backtest.expectancyPct ?? 0) > 0) {
+      accuracyCalAdj += 7;
+    } else if (ev.backtest.profitFactor < 0.75 && (ev.backtest.expectancyPct ?? 0) < -0.5) {
+      accuracyCalAdj -= 10;
+    }
+  }
+
+  accuracyCalAdj += ev.htfAligned ? 3 : -8;
+  if (ev.adx >= 18 && ev.adx <= 28) {
+    accuracyCalAdj += 7;
+  } else if (ev.adx > 28 && (isBear || ev.tradeStyle === 'daytrade')) {
+    accuracyCalAdj -= 7;
+  }
+
+  const barsPerDay =
+    ev.timeframe === '1d' ? 1 : ev.timeframe === '4h' ? 2 : ev.timeframe === '1h' ? 6.5 : 26;
+  const avgDailyDollarVol = dollarVol * barsPerDay;
+  if (ev.market === 'stocks' && lastVolMa > 0 && avgDailyDollarVol < 500_000) {
+    accuracyCalAdj -= 18;
+  }
+
   const penalty = ev.warnings.length * 2.5 + slRiskPenalty;
   return Number(
     (
@@ -201,7 +254,8 @@ export function computeScreenerRankScore(ev: EvaluationResult, signalChoice: str
       liquidityAdj +
       entryQualBonus +
       calibratedEdgeBonus +
-      frameworkBonus -
+      frameworkBonus +
+      accuracyCalAdj -
       penalty
     ).toFixed(2)
   );
@@ -212,18 +266,10 @@ export function buildScreenerRow(
   meta?: { Name?: string; Sector?: string; Industry?: string },
   signalChoice: string = '6',
   checklistOptions?: SniperChecklistOptions,
-  orderMatch?: ScreenerOrderMatchResult,
-  backtestMeta?: { asOfMs?: number | null; forwardOutcome?: ForwardOutcomeReport | null }
+  backtestMeta?: { asOfMs?: number | null; forwardOutcome?: ForwardOutcomeReport | null },
+  targetProfitPct: number = 0
 ): ScreenerRow {
   const sniper = evaluateSniperChecklist(ev, checklistOptions);
-  const exec = ev.orderExecution;
-  const orderType = orderMatch
-    ? exec?.orderType === 'WAIT'
-      ? 'WAIT'
-      : orderMatch.resolvedInstruction.includes('Limit')
-      ? 'LIMIT'
-      : exec?.orderType ?? 'MARKET'
-    : exec?.orderType;
   return {
     Ticker: ev.symbol,
     Name: meta?.Name || ev.name || ev.symbol,
@@ -234,11 +280,6 @@ export function buildScreenerRow(
     TradeStyle: ev.tradeStyle,
     Price: Number(ev.price.toFixed(4)),
     Signal: ev.signal,
-    OrderType: orderType,
-    LimitPrice: orderMatch ? orderMatch.resolvedLimitPrice : exec?.executionPrice ?? null,
-    LimitDistancePct: orderMatch ? orderMatch.resolvedDistancePct : exec?.distancePct ?? null,
-    OrderInstruction: orderMatch ? orderMatch.resolvedInstruction : exec?.instruction,
-    OrderReason: exec?.reason,
     Score: ev.score,
     Confidence: ev.confidence,
     Grade: ev.grade,
@@ -255,6 +296,7 @@ export function buildScreenerRow(
     NoTradeProb: ev.probabilities?.noTradeProbability,
     PredictedDirection: ev.probabilities?.predictedDirection,
     ExpectedMovePct: ev.probabilities?.expectedMovePct,
+    PotentialMaxMovePct: ev.probabilities?.potentialMaxMovePct ?? undefined,
     MLAccuracy: ev.mlMetrics?.oosAccuracy,
     ExpectancyPct: ev.backtest.expectancyPct,
     SharpeRatio: ev.backtest.sharpeRatio,
@@ -284,7 +326,7 @@ export function buildScreenerRow(
     Confluence: ev.entryConfluence,
     SniperQualified: sniper.sniperQualified,
     WarningsCount: ev.warnings.length,
-    RankScore: computeScreenerRankScore(ev, signalChoice),
+    RankScore: computeScreenerRankScore(ev, signalChoice, targetProfitPct),
     Reasons: ev.reasons.join('; '),
   };
 }
@@ -346,8 +388,6 @@ export async function runMarketScreener(
     maxPrice,
     sector = 'ALL',
     signalChoice = '7',
-    orderTypeFilter = 'all',
-    limitPrice = null,
     minAvgVolume = 0,
     minConfidence = 0,
     minWinRate = 0,
@@ -384,14 +424,12 @@ export async function runMarketScreener(
   }
 
   // 2. Get filtered universe candidates matching sector/industry, pre-filtered price, and min volume
-  const validTargetLimit =
-    orderTypeFilter === 'limit' && typeof limitPrice === 'number' && Number.isFinite(limitPrice) && limitPrice > 0
-      ? limitPrice
-      : undefined;
+  const priceLo = priceFilterEnabled ? minPrice : 0;
+  const priceHi = priceFilterEnabled ? maxPrice : Infinity;
 
-  const priceLo = priceFilterEnabled ? minPrice : validTargetLimit ? validTargetLimit * 0.72 : 0;
-  const priceHi = priceFilterEnabled ? maxPrice : validTargetLimit ? validTargetLimit * 1.32 : Infinity;
-
+  const isIntradayTf =
+    timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '30m';
+  const highBetaThreshold = isIntradayTf ? 1.5 : timeframe === '1h' ? 3 : 6;
   const candidates: StockUniverseItem[] = getUniverseCandidates(
     markets,
     sector,
@@ -399,7 +437,8 @@ export async function runMarketScreener(
     priceHi,
     liveStocks,
     minAvgVolume,
-    targetProfitPct >= 15
+    targetProfitPct >= highBetaThreshold,
+    false
   );
 
   const selectedCandidates = maxAnalyze ? candidates.slice(0, maxAnalyze) : candidates;
@@ -416,7 +455,7 @@ export async function runMarketScreener(
   const wantedCalls = choiceConfig.calls;
   const minAbsScore =
     signalChoice === '1' || signalChoice === '4' || signalChoice === '7' ? 3 : 1;
-  const minBars = timeframe === '1d' ? 100 : 50;
+  const minBars = timeframe === '1d' ? 60 : 40;
   const barsPerDay = timeframe === '1d' ? 1 : timeframe === '4h' ? 2 : timeframe === '1h' ? 6.5 : 26;
   const remainingCount = Math.max(0, total - initialOffset);
 
@@ -434,8 +473,8 @@ export async function runMarketScreener(
       )
     : {};
 
-  // Optimal sliding worker pool: 64 concurrent TLS sockets avoids Yahoo 429 burst timeouts and delivers ~99% hit rate
-  const CONCURRENCY = Math.min(64, Math.max(1, remainingCount));
+  // High-throughput sliding worker pool across query1/query2 hosts for fast whole-market scans
+  const CONCURRENCY = Math.min(120, Math.max(1, remainingCount));
   let nextIndex = initialOffset;
   let pendingBatchRows: ScreenerRow[] = [];
   let lastEmitAt = Date.now();
@@ -443,7 +482,7 @@ export async function runMarketScreener(
   const flushProgress = (force = false) => {
     if (!onProgress) return;
     const now = Date.now();
-    if (force || pendingBatchRows.length > 0 || now - lastEmitAt >= 150) {
+    if (force || pendingBatchRows.length > 0 || now - lastEmitAt >= 120) {
       const batch = pendingBatchRows;
       pendingBatchRows = [];
       lastEmitAt = now;
@@ -463,13 +502,30 @@ export async function runMarketScreener(
       const fullCandles = wasSync
         ? peeked
         : await fetchWithHardCap(
-            getMarketCandlesStrict(symbol, market, timeframe, minBars, abortSignal, 3000, { asOfMs }),
-            3400,
+            getMarketCandlesStrict(symbol, market, timeframe, minBars, abortSignal, 1900, { asOfMs }),
+            2200,
             null
           );
-      if (!fullCandles || fullCandles.length < minBars) return { row: null, wasSync };
+      if (!fullCandles || fullCandles.length < minBars - 1) return { row: null, wasSync };
 
-      const candles = asOfMs != null ? sliceCandlesAsOf(fullCandles, asOfMs, timeframe, market) : fullCandles;
+      let candles = asOfMs != null ? sliceCandlesAsOf(fullCandles, asOfMs, timeframe, market) : fullCandles;
+      if (asOfMs != null && market === 'stocks' && timeframe === '1d' && isStockRthMidSession(asOfMs)) {
+        const intradayPeek = peekMarketCandlesCache(symbol, market, '1h', 40, { asOfMs });
+        const intradayBars =
+          intradayPeek !== 'miss'
+            ? intradayPeek
+            : await fetchWithHardCap(
+                getMarketCandlesStrict(symbol, market, '1h', 40, abortSignal, 1600, { asOfMs }),
+                1900,
+                null
+              );
+        if (intradayBars && intradayBars.length > 0) {
+          const slicedIntraday = sliceCandlesAsOf(intradayBars, asOfMs, '1h', market);
+          if (slicedIntraday.length > 0) {
+            candles = synthesizeIntradayDailyBar(candles, slicedIntraday, asOfMs, market);
+          }
+        }
+      }
       if (candles.length < minBars) return { row: null, wasSync };
       if (asOfMs != null) {
         assertNoFuture(candles, asOfMs);
@@ -538,11 +594,6 @@ export async function runMarketScreener(
         return { row: null, wasSync };
       }
 
-      const orderMatch = evaluateScreenerOrderMatch(ev, orderTypeFilter, validTargetLimit);
-      if (!orderMatch.matched) {
-        return { row: null, wasSync };
-      }
-
       const forwardOutcome =
         asOfMs != null
           ? computeForwardOutcome(fullCandles, asOfMs, ev.price, holdDays, ev.signal, timeframe, market)
@@ -554,8 +605,8 @@ export async function runMarketScreener(
           item,
           signalChoice,
           { minWinRate, minAbsScore },
-          orderMatch,
-          asOfMs != null ? { asOfMs, forwardOutcome } : undefined
+          asOfMs != null ? { asOfMs, forwardOutcome } : undefined,
+          targetProfitPct
         ),
         wasSync,
       };
@@ -578,7 +629,7 @@ export async function runMarketScreener(
         pendingBatchRows.push(row);
       }
 
-      if (pendingBatchRows.length >= 6 || completed % 64 === 0 || Date.now() - lastEmitAt >= 150) {
+      if (pendingBatchRows.length >= 4 || completed % 32 === 0 || Date.now() - lastEmitAt >= 120) {
         flushProgress(false);
       }
 

@@ -42,7 +42,6 @@ import {
   Activity,
   Cpu,
   GitBranch,
-  Bell,
   History,
 } from 'lucide-react';
 
@@ -50,7 +49,6 @@ interface AnalyzerViewProps {
   initialSymbol?: string;
   initialMarket?: MarketType;
   initialHoldDays?: number;
-  onAddToWatchlist?: (symbol: string, market: MarketType, holdDays: number) => void;
   onUpdateTabMeta?: (title: string, symbol: string, market: MarketType, holdDays: number) => void;
 }
 
@@ -74,7 +72,6 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
   initialSymbol = 'AAPL',
   initialMarket = 'stocks',
   initialHoldDays = 14,
-  onAddToWatchlist,
   onUpdateTabMeta,
 }) => {
   const [market, setMarket] = useState<MarketType>(initialMarket);
@@ -144,9 +141,12 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
             entryZone: ev.entryZone,
             projectedMove: computeProjectedMove({
               signal: ev.signal,
+              price: ev.price,
               tpPct: ev.tpPct,
               tp2Pct: ev.tp2Pct,
               expectedMovePct: ev.probabilities?.expectedMovePct,
+              projectedPricePct: ev.probabilities?.projectedPricePct,
+              potentialMaxMovePct: ev.probabilities?.potentialMaxMovePct,
             }),
             riskReward: ev.riskReward,
             volatilityRating: ev.volatilityRating ?? ev.regimeAnalysis?.volatilityRating,
@@ -405,9 +405,12 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
   const projectedMove = data
     ? computeProjectedMove({
         signal: data.signal,
+        price: data.price,
         tpPct: data.tpPct,
         tp2Pct: data.tp2Pct,
         expectedMovePct: data.probabilities?.expectedMovePct,
+        projectedPricePct: data.probabilities?.projectedPricePct,
+        potentialMaxMovePct: data.probabilities?.potentialMaxMovePct,
       })
     : null;
 
@@ -551,32 +554,6 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       <BadgeIcon className="w-3 h-3" />
                       {badge?.label}
                     </span>
-                    {data.orderExecution && (
-                      <span
-                        data-testid="analyzer-order-badge"
-                        title={data.orderExecution.reason}
-                        className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider border ${
-                          data.orderExecution.orderType === 'MARKET'
-                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                            : data.orderExecution.orderType === 'LIMIT'
-                            ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
-                            : 'bg-slate-800/80 border-slate-700 text-slate-300'
-                        }`}
-                      >
-                        {data.orderExecution.label}
-                      </span>
-                    )}
-                    {onAddToWatchlist && (
-                      <button
-                        type="button"
-                        onClick={() => onAddToWatchlist(data.symbol, data.market, parsedHoldDays)}
-                        className="px-2 py-0.5 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 rounded text-[10px] font-mono font-semibold text-amber-300 inline-flex items-center gap-1 transition-colors cursor-pointer"
-                        title={`Add ${data.symbol} to Watchlist`}
-                      >
-                        <Bell className="w-2.5 h-2.5" />
-                        <span>+ Watchlist</span>
-                      </button>
-                    )}
                   </div>
 
                   <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider leading-snug">
@@ -603,15 +580,17 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                         {data.detailedRegime}
                       </span>
                     )}
-                    {data.falseSignalReport && (
+                    {data.signalTally && (
                       <span
-                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono border ${
-                          data.falseSignalReport.passed
+                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono border tabular-nums ${
+                          data.signalTally.winner === 'BULLISH'
                             ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                            : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                            : data.signalTally.winner === 'BEARISH'
+                            ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                            : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
                         }`}
                       >
-                        Entry: {data.falseSignalReport.entryTimingLabel}
+                        {data.signalTally.bullishCount} Bullish · {data.signalTally.bearishCount} Bearish
                       </span>
                     )}
                     {data.entryConfluence && (
@@ -659,19 +638,23 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                         </strong>
                       </span>
                       <span className="tabular-nums">
-                        Net Exp Move:{' '}
+                        Projected:{' '}
                         <strong
                           className={
-                            data.probabilities.expectedMovePct > 0
-                              ? data.probabilities.predictedDirection === 'SELL'
-                                ? 'text-rose-300'
-                                : 'text-cyan-300'
+                            projectedMove && projectedMove.direction === 'UP'
+                              ? 'text-emerald-300'
+                              : projectedMove && projectedMove.direction === 'DOWN'
+                              ? 'text-rose-300'
                               : 'text-slate-400'
                           }
                         >
-                          {data.probabilities.expectedMovePct > 0
-                            ? `${data.probabilities.predictedDirection === 'SELL' ? '-' : '+'}${data.probabilities.expectedMovePct}%`
-                            : '0.00%'}
+                          {projectedMove && projectedMove.direction !== 'FLAT'
+                            ? `${projectedMove.headline}${
+                                projectedMove.projectedPrice != null
+                                  ? ` (${formatPrice(projectedMove.projectedPrice)})`
+                                  : ''
+                              }`
+                            : '0.0%'}
                         </strong>
                       </span>
                       <span className="tabular-nums text-slate-400">
@@ -751,41 +734,8 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                   </div>
                 </div>
 
-                {/* Structural Order, Entry Zone & Projected Move (%) */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center min-w-0">
-                  <div
-                    className={`px-2 py-2 bg-[#0d1017] rounded-lg min-w-0 flex flex-col justify-between border ${
-                      data.orderExecution?.orderType === 'MARKET'
-                        ? 'border-emerald-500/30'
-                        : data.orderExecution?.orderType === 'LIMIT'
-                        ? 'border-cyan-500/30'
-                        : 'border-slate-700/60'
-                    }`}
-                    title={data.orderExecution?.reason || ''}
-                  >
-                    <div className="text-[9px] font-mono text-slate-400 uppercase whitespace-nowrap">Order Type</div>
-                    <div
-                      className={`text-xs sm:text-sm font-bold font-mono mt-0.5 whitespace-nowrap ${
-                        data.orderExecution?.orderType === 'MARKET'
-                          ? 'text-emerald-300'
-                          : data.orderExecution?.orderType === 'LIMIT'
-                          ? 'text-cyan-300'
-                          : 'text-slate-300'
-                      }`}
-                    >
-                      {data.orderExecution ? data.orderExecution.label : 'MARKET ORDER'}
-                    </div>
-                    <div className="text-[9px] text-slate-400 font-mono mt-0.5 truncate tabular-nums">
-                      {data.orderExecution && data.orderExecution.executionPrice !== null
-                        ? data.orderExecution.orderType === 'LIMIT'
-                          ? `@ ${formatPrice(data.orderExecution.executionPrice)} (${
-                              data.orderExecution.distancePct !== null && data.orderExecution.distancePct > 0 ? '+' : ''
-                            }${data.orderExecution.distancePct ?? 0}%)`
-                          : `@ ${formatPrice(data.orderExecution.executionPrice)} (Now)`
-                        : 'Stand Aside'}
-                    </div>
-                  </div>
-
+                {/* Structural Est. High, Entry Zone & Projected Move (%) */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-center min-w-0">
                   <div className="px-2 py-2 bg-[#0d1017] border border-cyan-500/20 rounded-lg min-w-0 flex flex-col justify-between">
                     <div className="text-[9px] font-mono text-cyan-400 uppercase whitespace-nowrap">Est. High</div>
                     <div className="text-xs sm:text-sm font-bold font-mono text-cyan-300 mt-0.5 tabular-nums">
@@ -818,11 +768,11 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                   >
                     <div className="text-[9px] font-mono text-slate-400 uppercase whitespace-nowrap">
                       {projectedMove?.direction === 'FLAT'
-                        ? 'Projected Move'
-                        : `${projectedMove?.directionLabel || 'Projected Move'} (${holdHorizon.shortLabel})`}
+                        ? 'Projected Price'
+                        : `Projected Price (${holdHorizon.shortLabel})`}
                     </div>
                     <div
-                      className={`text-sm sm:text-base font-black font-mono mt-0.5 tabular-nums ${
+                      className={`text-xs sm:text-sm font-black font-mono mt-0.5 tabular-nums ${
                         projectedMove?.direction === 'UP'
                           ? 'text-emerald-400'
                           : projectedMove?.direction === 'DOWN'
@@ -830,10 +780,27 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                           : 'text-amber-300'
                       }`}
                     >
-                      {projectedMove ? projectedMove.headline : '0.0%'}
+                      {projectedMove?.projectedPrice != null ? (
+                        <>
+                          {formatPrice(projectedMove.projectedPrice)}{' '}
+                          <span className="text-[10px] sm:text-xs font-bold opacity-90">
+                            ({projectedMove.headline})
+                          </span>
+                        </>
+                      ) : (
+                        projectedMove?.headline || '0.0%'
+                      )}
                     </div>
                     <div className="text-[9px] text-slate-400 font-mono mt-0.5 truncate tabular-nums">
-                      {projectedMove ? projectedMove.subtext : 'No directional move'}
+                      {projectedMove?.direction === 'FLAT'
+                        ? projectedMove.subtext
+                        : projectedMove?.extendedPrice != null && projectedMove?.extendedMovePct != null
+                        ? `Max ${projectedMove.direction === 'UP' ? 'Target' : 'Drop'}: ${formatPrice(projectedMove.extendedPrice)} (${
+                            projectedMove.extendedMovePct > 0 ? '+' : ''
+                          }${projectedMove.extendedMovePct.toFixed(1)}%)`
+                        : projectedMove
+                        ? projectedMove.subtext
+                        : 'No directional move'}
                     </div>
                   </div>
                 </div>
@@ -1018,14 +985,84 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                   <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400" />
                   Multi-Pillar Signal Breakdown
                 </h3>
-                <span className="text-[10px] font-mono text-slate-400">{data.reasons.length} Factors Evaluated</span>
+                <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                  {data.signalTally
+                    ? `${data.signalTally.bullishCount} Bull vs ${data.signalTally.bearishCount} Bear`
+                    : `${data.reasons.length} Factors Evaluated`}
+                </span>
               </div>
 
-              <div className="flex flex-col gap-1.5 overflow-y-auto max-h-[240px] pr-1">
-                {data.falseSignalReport && !data.falseSignalReport.passed && (
-                  <div className="p-2 rounded border bg-rose-500/10 border-rose-500/30 text-rose-300 text-[10px] font-mono">
-                    <strong className="block text-rose-400 mb-0.5">False-Signal Gate Blocked Entry:</strong>
-                    {data.falseSignalReport.rejectionReasons.join(' · ')}
+              <div className="flex flex-col gap-1.5 overflow-y-auto max-h-[280px] pr-1">
+                {data.signalTally && (
+                  <div className="p-2 rounded-lg bg-[#0d1017] border border-[#1e2330] flex flex-col gap-1.5 text-[10px] font-mono">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-300 font-semibold uppercase tracking-wider text-[9.5px]">
+                        Bullish vs Bearish Comparison
+                      </span>
+                      <span
+                        className={`font-bold tabular-nums text-[10px] ${
+                          data.signalTally.winner === 'BULLISH'
+                            ? 'text-emerald-400'
+                            : data.signalTally.winner === 'BEARISH'
+                            ? 'text-rose-400'
+                            : 'text-amber-300'
+                        }`}
+                      >
+                        {data.signalTally.winner === 'BULLISH'
+                          ? `BULLISH (${data.signalTally.bullishCount} vs ${data.signalTally.bearishCount})`
+                          : data.signalTally.winner === 'BEARISH'
+                          ? `BEARISH (${data.signalTally.bearishCount} vs ${data.signalTally.bullishCount})`
+                          : `TIED (${data.signalTally.bullishCount} vs ${data.signalTally.bearishCount})`}
+                      </span>
+                    </div>
+
+                    {data.signalTally.totalSignals > 0 && (
+                      <div className="h-1.5 w-full rounded-full overflow-hidden bg-[#1a1f2c] flex">
+                        {data.signalTally.bullishCount > 0 && (
+                          <div
+                            className="bg-emerald-500 h-full transition-all"
+                            style={{
+                              width: `${(data.signalTally.bullishCount / data.signalTally.totalSignals) * 100}%`,
+                            }}
+                          />
+                        )}
+                        {data.signalTally.neutralCount > 0 && (
+                          <div
+                            className="bg-slate-600 h-full transition-all"
+                            style={{
+                              width: `${(data.signalTally.neutralCount / data.signalTally.totalSignals) * 100}%`,
+                            }}
+                          />
+                        )}
+                        {data.signalTally.bearishCount > 0 && (
+                          <div
+                            className="bg-rose-500 h-full transition-all"
+                            style={{
+                              width: `${(data.signalTally.bearishCount / data.signalTally.totalSignals) * 100}%`,
+                            }}
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[9.5px]">
+                      <div className="p-1.5 rounded bg-emerald-500/5 border border-emerald-500/20 text-emerald-300">
+                        <span className="block text-[9px] text-emerald-400 font-bold uppercase mb-0.5 tabular-nums">
+                          Bullish Signals ({data.signalTally.bullishCount})
+                        </span>
+                        {data.signalTally.bullishSignals.length > 0
+                          ? data.signalTally.bullishSignals.join(' · ')
+                          : 'None'}
+                      </div>
+                      <div className="p-1.5 rounded bg-rose-500/5 border border-rose-500/20 text-rose-300">
+                        <span className="block text-[9px] text-rose-400 font-bold uppercase mb-0.5 tabular-nums">
+                          Bearish Signals ({data.signalTally.bearishCount})
+                        </span>
+                        {data.signalTally.bearishSignals.length > 0
+                          ? data.signalTally.bearishSignals.join(' · ')
+                          : 'None'}
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -1286,7 +1323,19 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                         </div>
                         <div className="text-slate-300 truncate">
                           <span className="text-slate-500">RSI / StochRSI:</span>{' '}
-                          {data.rsi.toFixed(1)} / {lastInd?.stochRsiK?.toFixed(0) ?? '-'}
+                          <span
+                            className={
+                              data.rsi >= 70
+                                ? 'text-rose-400 font-semibold'
+                                : data.rsi <= 30
+                                ? 'text-emerald-400 font-semibold'
+                                : ''
+                            }
+                          >
+                            {data.rsi.toFixed(1)}
+                            {data.rsi >= 70 ? ' (Overbought)' : data.rsi <= 30 ? ' (Oversold)' : ''}
+                          </span>{' '}
+                          / {lastInd?.stochRsiK?.toFixed(0) ?? '-'}
                         </div>
                         <div className="text-slate-300 truncate">
                           <span className="text-slate-500">MACD / ROC10:</span>{' '}
@@ -1469,8 +1518,8 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                         ok: sniperChecklist.checks.positiveExpectancy,
                       },
                       {
-                        label: 'False-Signal Clear',
-                        ok: sniperChecklist.checks.falseSignalClear,
+                        label: 'Sufficient Trades',
+                        ok: sniperChecklist.checks.sufficientTrades,
                       },
                     ].map((item) => (
                       <div

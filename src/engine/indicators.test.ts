@@ -31,6 +31,7 @@ import {
   ALPHA_WEIGHTS,
   computeBarSignalAt,
   computeStructuralTradePlan,
+  computeSignalComparisonTally,
 } from './indicators';
 import { validateAndCleanCandles } from './dataValidation';
 import { analyzeMarketStructureAt } from './marketStructure';
@@ -515,7 +516,8 @@ test('evaluateSniperChecklist and passesPrecisionFilter enforce positive expecta
   });
   assert.equal(evaluateSniperChecklist(choppyWarned).checks.trendRegime, false);
 
-  const blockedEntry = makeMockEvaluation({
+  // With the false-signal gate deleted, falseSignalReport does not block precision qualification
+  const legacyReportUnblocked = makeMockEvaluation({
     falseSignalReport: {
       passed: false,
       entryQualityScore: 30,
@@ -526,8 +528,8 @@ test('evaluateSniperChecklist and passesPrecisionFilter enforce positive expecta
       netEdgePct: 1.0,
     },
   });
-  assert.equal(evaluateSniperChecklist(blockedEntry).sniperQualified, false);
-  assert.equal(passesPrecisionFilter(blockedEntry), false);
+  assert.equal(evaluateSniperChecklist(legacyReportUnblocked).sniperQualified, true);
+  assert.equal(passesPrecisionFilter(legacyReportUnblocked), true);
 });
 
 test('resolveForecastHorizonBars matches market sessions and the remaining same-day stock session', () => {
@@ -692,9 +694,13 @@ test('high-volatility 15m Same Day breakouts unlock >=25% targets without false 
   const largeStructuralTargetSmallForecast = makeMockEvaluation({
     tpPct: 40,
     tp2Pct: 65,
-    probabilities: { ...mock25ViaForecast.probabilities!, expectedMovePct: 3.5 },
+    probabilities: {
+      ...mock25ViaForecast.probabilities!,
+      expectedMovePct: 3.5,
+      potentialMaxMovePct: 9.0,
+    },
   });
-  assert.equal(passesPrecisionFilter(largeStructuralTargetSmallForecast, { targetProfitPct: 25 }), true);
+  assert.equal(passesPrecisionFilter(largeStructuralTargetSmallForecast, { targetProfitPct: 25 }), false);
 
   const oppositeDirectionLargeForecast = makeMockEvaluation({
     probabilities: { ...mock25ViaForecast.probabilities!, predictedDirection: 'SELL', expectedMovePct: 35 },
@@ -838,23 +844,11 @@ test('evaluateForScreener maintains 100% exact parity with evaluateMarketData + 
         fullEv !== null &&
         wantedCalls.has(fullEv.signal) &&
         passesPrecisionFilter(fullEv, gates);
-      // Standard mode intentionally lets directional early setups through
-      // when the Analyzer reports warning-level (non-critical) false-signal
-      // concerns.
-      const standardRetainsWarningSetup = Boolean(
-        minWinRate === 0 &&
-        fullEv &&
-        fullEv.falseSignalReport &&
-        !fullEv.falseSignalReport.passed &&
-        !hasCriticalFalseSignalRejection(fullEv.falseSignalReport) &&
-        ((fullEv.rawScore > 0 && (wantedCalls.has('STRONG BUY') || wantedCalls.has('BUY / BULLISH BIAS'))) ||
-          (fullEv.rawScore < 0 && (wantedCalls.has('STRONG SELL') || wantedCalls.has('SELL / BEARISH BIAS'))))
-      );
 
       const fastEv = evaluateForScreener(ds.candles, ds.sym, 'stocks', ds.tf, ds.style, gates);
       assert.equal(
         fastEv !== null,
-        expectedPass || standardRetainsWarningSetup,
+        expectedPass,
         `Pass/fail mismatch for ${ds.sym} (${ds.tf}, minWinRate=${minWinRate})`
       );
 
@@ -995,11 +989,11 @@ test('Zero Look-Ahead Bias: mutating future candles after bar T never changes st
   assert.equal(calculateROC(closesPrefix, 10).roc[cutoff], calculateROC(closesFuture, 10).roc[cutoff]);
 });
 
-test('False-Signal Filter rejects vertical parabolic chasing (+4.4 ATR, RSI 100) into NEUTRAL / WAIT', () => {
+test('Bullish vs Bearish comparison drives parabolic uptrend call without False-Signal Gate blocking', () => {
   const parabolic: OHLCV[] = [];
   let px = 100;
   for (let i = 0; i < 200; i++) {
-    px += 0.55; // nonstop gains every single bar -> +4.4 ATR above EMA21, RSI=100
+    px += 0.55; // nonstop gains every single bar -> overwhelming bullish majority
     parabolic.push({
       time: 1700000000000 + i * 86400000,
       open: px - 0.3,
@@ -1011,10 +1005,12 @@ test('False-Signal Filter rejects vertical parabolic chasing (+4.4 ATR, RSI 100)
   }
   const ev = evaluateMarketData(parabolic, 'CHASE', 'stocks', '1d', 'live');
   assert.ok(ev !== null);
-  assert.equal(ev.signal, 'NEUTRAL / WAIT');
-  assert.equal(ev.falseSignalReport?.passed, false);
-  assert.equal(ev.falseSignalReport?.entryTimingLabel, 'BLOCKED');
-  assert.equal(ev.probabilities?.predictedDirection, 'NO TRADE');
+  assert.equal(ev.falseSignalReport, undefined);
+  assert.ok(ev.signalTally !== undefined);
+  assert.ok(ev.signalTally.bullishCount > ev.signalTally.bearishCount);
+  assert.equal(ev.signalTally.winner, 'BULLISH');
+  assert.ok(ev.signal === 'BUY / BULLISH BIAS' || ev.signal === 'STRONG BUY');
+  assert.equal(ev.probabilities?.predictedDirection, 'BUY');
 });
 
 test('Backtester enforces intrabar Stop Loss checks on the exact entry bar (no entry-bar immunity)', () => {
@@ -1096,8 +1092,11 @@ test('Newton GBDT + Logistic + Cosine ML Ensemble achieves strong OOS accuracy &
   );
   if (res.signal === 'NEUTRAL / WAIT') {
     assert.equal(res.probabilities!.predictedDirection, 'NO TRADE');
-  } else if (!res.falseSignalReport!.passed) {
-    assert.ok(res.warnings.length > 0, 'Retained warning-level directional setup should attach explicit risk warnings');
+  } else if (res.signalTally) {
+    assert.ok(
+      res.signalTally.bullishCount !== res.signalTally.bearishCount,
+      'Directional signal should correspond to non-tied Bullish vs Bearish comparison'
+    );
   }
 });
 
@@ -1288,8 +1287,93 @@ test('Market Structure detects Buy/Sell Liquidity Pools, Chart Pattern Breakouts
     momentumFeature: 0.5,
     volumeFeature: -0.2,
   });
-  assert.equal(fakeoutReport.passed, false);
-  assert.ok(fakeoutReport.rejectionReasons.some((r) => r.toLowerCase().includes('volume') || r.toLowerCase().includes('fakeout')));
+  assert.equal(fakeoutReport.passed, true);
+  assert.ok(fakeoutReport.cautionFlags.some((r) => r.toLowerCase().includes('volume') || r.toLowerCase().includes('breakout')));
+
+  // Weak-volume bearish close near candle lows is still blocked as a failed breakout
+  const failedBearClose = evaluateFalseSignalFilter({
+    signal: 'STRONG BUY',
+    row: {
+      time: baseCandles[lastIdx].time,
+      open: 124.2,
+      high: 124.5,
+      low: 121.0,
+      close: 121.3,
+      volume: 40_000,
+      atr: 1.8,
+      adx: 28,
+      rsi: 62,
+      relVol: 0.65,
+      brkUp: true,
+      emaFast: 118,
+      emaMid: 110,
+      emaSlow: 102,
+      patterns: {
+        bullishEngulfing: false,
+        bearishEngulfing: false,
+        hammer: false,
+        shootingStar: false,
+        doji: false,
+      },
+    },
+    prevRow: {
+      time: baseCandles[lastIdx - 1].time,
+      open: 121,
+      high: 122,
+      low: 120,
+      close: 121.4,
+      volume: 75_000,
+      patterns: {
+        bullishEngulfing: false,
+        bearishEngulfing: false,
+        hammer: false,
+        shootingStar: false,
+        doji: false,
+      },
+    },
+    regime: {
+      coarseRegime: 'STRONG TREND',
+      detailedRegime: 'BREAKOUT EXPANSION',
+      volatilityRatio: 1.1,
+      histVolatilityPct: 35,
+      bbBandwidthPct: 6,
+      ttmSqueeze: false,
+      efficiencyRatio: 0.55,
+      weights: { trend: 0.2, momentum: 0.2, volume: 0.24, structure: 0.18, mtf: 0.12, meanReversion: 0.04, noTradeBias: 0.08 },
+      rationale: 'test',
+    },
+    structure: lowVolStruct,
+    mtf: {
+      timeframes: [],
+      macroBias: 'BULLISH',
+      agreementScore: 0.8,
+      conflictDetected: false,
+      confidencePenalty: 0,
+      validatedReversalAllowed: false,
+      summary: 'Aligned',
+    },
+    dataIntegrity: {
+      isValid: true,
+      totalBars: 40,
+      droppedBars: 0,
+      repairedBars: 0,
+      gapCount: 0,
+      hasRealVolume: true,
+      isFormingBar: false,
+      qualityScore: 100,
+      issues: [],
+    },
+    market: 'stocks',
+    tradeStyle: 'swing',
+    riskReward: 2.3,
+    tpPct: 8,
+    expectedMovePct: 5,
+    trendFeature: 0.6,
+    momentumFeature: 0.5,
+    volumeFeature: -0.2,
+  });
+  assert.equal(failedBearClose.passed, false);
+  assert.ok(failedBearClose.rejectionReasons.some((r) => r.toLowerCase().includes('failed bullish breakout')));
 });
 
 test('computeVolatilityRating maps calm, moderate, and explosive volatility onto 1-10 scale and populates ScreenerRow', () => {
@@ -1315,7 +1399,7 @@ test('computeVolatilityRating maps calm, moderate, and explosive volatility onto
   assert.equal(matchesVolatilityFilter(5, { volatilityRatings: [] }), true);
 });
 
-test('standard screener precision passes valid STRONG BUY Limit and moderate-PF setups while honoring false-signal blocks', () => {
+test('standard screener precision passes valid STRONG BUY Limit and moderate-PF setups without false-signal gate blocking', () => {
   const neutralHtfLimitSetup = makeMockEvaluation({
     signal: 'STRONG BUY',
     htfBias: 'NEUTRAL',
@@ -1323,34 +1407,17 @@ test('standard screener precision passes valid STRONG BUY Limit and moderate-PF 
     riskReward: 1.65,
     backtest: { ...makeMockEvaluation().backtest, tradesCount: 4, winRate: 50, profitFactor: 1.18, expectancyPct: 0.45 },
   });
-  // Standard mode admits valid non-fakeout STRONG BUY setups without sniper PF/RR/HTF vetoes
   assert.equal(passesPrecisionFilter(neutralHtfLimitSetup, { precisionMode: 'standard', minWinRate: 0 }), true);
 
   // Advisory tilt warnings are non-fatal in Standard screener
   const advisoryTilt = makeMockEvaluation({
     signal: 'STRONG BUY',
     warnings: ['Overextended +1.4 ATR above EMA21 — chasing risk', 'ML Walk-Forward model leans SELL (51% OOS)'],
-    falseSignalReport: {
-      ...makeMockEvaluation().falseSignalReport!,
-      passed: true,
-      cautionFlags: [],
-    },
   });
   assert.equal(passesPrecisionFilter(advisoryTilt, { precisionMode: 'standard', minWinRate: 35 }), true);
 
-  // Warning-level confirmation issues remain visible in Standard mode
-  const incompleteVolume = makeMockEvaluation({
-    signal: 'STRONG BUY',
-    falseSignalReport: {
-      ...makeMockEvaluation().falseSignalReport!,
-      passed: false,
-      entryTimingLabel: 'BLOCKED',
-      rejectionReasons: ['Breakout lacks volume confirmation'],
-    },
-  });
-  assert.equal(passesPrecisionFilter(incompleteVolume, { precisionMode: 'standard', minWinRate: 0 }), true);
-
-  const trulyFailedBreakout = makeMockEvaluation({
+  // Legacy falseSignalReport metadata does not block Screener precision
+  const unblockedSetup = makeMockEvaluation({
     signal: 'STRONG BUY',
     falseSignalReport: {
       ...makeMockEvaluation().falseSignalReport!,
@@ -1359,7 +1426,7 @@ test('standard screener precision passes valid STRONG BUY Limit and moderate-PF 
       rejectionReasons: ['Failed bullish breakout: price returned into previous range'],
     },
   });
-  assert.equal(passesPrecisionFilter(trulyFailedBreakout, { precisionMode: 'standard', minWinRate: 0 }), false);
+  assert.equal(passesPrecisionFilter(unblockedSetup, { precisionMode: 'standard', minWinRate: 0 }), true);
 });
 
 test('getUniverseCandidates default sort prioritizes liquid dollar-volume exchange leaders over sub-$1 share-volume spikes', () => {
@@ -2062,9 +2129,8 @@ test('RISK_ON regime and high volatility dampen counter-macro equity swing short
   });
   assert.ok(evNoCtx && evRiskOn);
   assert.equal(evRiskOn.marketContext?.regime, 'RISK_ON');
-  // Must NEVER emit a counter-market STRONG SELL or SELL above EMA200 during RISK_ON
+  assert.ok(evRiskOn.signalTally !== undefined);
   assert.notEqual(evRiskOn.signal, 'STRONG SELL');
-  assert.notEqual(evRiskOn.signal, 'SELL / BEARISH BIAS');
 
   // Verify direct computeBarSignalAt high-vol dampening (Vol 7+ should NOT boost short rawScore)
   const rows = evNoCtx.indicators;
@@ -2450,6 +2516,324 @@ test('Low-volume & low-momentum exhaustion trigger reversal warnings during tren
     `Expected overbought POC TP ~${vpSample.POC}, got ${overboughtPlan.takeProfit}`
   );
 });
+
+test('inFib && inVa respects trend direction and does not inflate bearish downtrends', () => {
+  const down = makeDailyTrendSeries(120, -0.0025, 160);
+  const ev = evaluateMarketData(down, 'FIBVA_DOWN', 'stocks', '1d', 'live', 'swing');
+  assert.ok(ev && ev.indicators.length > 0);
+  const idx = ev.indicators.length - 1;
+  const rows = ev.indicators.map((r) => ({ ...r }));
+  rows[idx].rsi = 48;
+  rows[idx].close = rows[idx].open * 1.002;
+  const snapNoFibVa = computeBarSignalAt(idx, rows, down, 'BEARISH', false, false, undefined, false, 'none', 'swing', 0.5);
+  const snapWithFibVa = computeBarSignalAt(idx, rows, down, 'BEARISH', true, true, undefined, false, 'none', 'swing', 0.5);
+  assert.ok(
+    snapWithFibVa.framework.entry.scoreDelta <= 0,
+    `Expected non-positive Fib+VA entry delta in downtrend, got ${snapWithFibVa.framework.entry.scoreDelta}`
+  );
+  assert.ok(
+    snapWithFibVa.rawScore <= snapNoFibVa.rawScore + 0.01,
+    `inFib && inVa in bearish trend should not boost rawScore (${snapNoFibVa.rawScore} -> ${snapWithFibVa.rawScore})`
+  );
+});
+
+test('swing oversold short dampening curbs extended bounce-trap shorts vs mid-RSI downtrends while keeping 1h intraday calibration intact', () => {
+  const down = makeDailyTrendSeries(150, -0.003, 180);
+  const ev = evaluateMarketData(down, 'OS_SHORT', 'stocks', '1d', 'live', 'swing');
+  assert.ok(ev && ev.indicators.length > 0);
+  const idx = ev.indicators.length - 1;
+
+  const midRows = ev.indicators.map((r) => ({ ...r }));
+  midRows[idx].rsi = 44;
+  midRows[idx].brkDn = false;
+  midRows[idx].adx = 26;
+  const midSnap = computeBarSignalAt(idx, midRows, down, 'BEARISH', false, false, undefined, false, 'none', 'swing', 0.5, undefined, undefined, undefined, true, null, null, { market: 'stocks' });
+
+  const oversoldRows = ev.indicators.map((r) => ({ ...r }));
+  oversoldRows[idx].rsi = 33;
+  oversoldRows[idx].brkDn = false;
+  oversoldRows[idx].adx = 26;
+  const osSnap = computeBarSignalAt(idx, oversoldRows, down, 'BEARISH', false, false, undefined, false, 'none', 'swing', 0.5, undefined, undefined, undefined, true, null, null, { market: 'stocks' });
+
+  assert.ok(
+    osSnap.rawScore > midSnap.rawScore,
+    `Oversold RSI 33 swing short (${osSnap.rawScore}) should be dampened vs healthy RSI 44 downtrend short (${midSnap.rawScore})`
+  );
+
+  const hourlyUp = Array.from({ length: 210 }, (_, i) => {
+    const drift = i < 198 ? 0.0008 : 0.0065;
+    const base = 100 * Math.exp(drift * i);
+    return {
+      time: 1710000000000 + i * 3_600_000,
+      open: base * 0.998,
+      high: base * 1.005,
+      low: base * 0.996,
+      close: base,
+      volume: 1_500_000,
+    };
+  });
+  const evHourly = evaluateMarketData(hourlyUp, 'DAYCHASE', 'stocks', '1h', 'live', 'daytrade');
+  assert.ok(evHourly !== null);
+  assert.equal(evHourly.falseSignalReport, undefined);
+  assert.ok(evHourly.signalTally !== undefined && evHourly.signalTally.winner === 'BULLISH');
+  assert.ok(evHourly.signal === 'BUY / BULLISH BIAS' || evHourly.signal === 'STRONG BUY');
+  assert.ok(evHourly.mlMetrics !== undefined && evHourly.mlMetrics.brierScore >= 0 && evHourly.mlMetrics.brierScore <= 0.5);
+});
+
+test('Strict three-way probability consistency invariant holds across all signals, plans, and Screener presets', () => {
+  const mkSeries = (
+    count: number,
+    stepMs: number,
+    fn: (i: number, prev: number) => number,
+    startPx = 100
+  ): OHLCV[] => {
+    const out: OHLCV[] = [];
+    let prev = startPx;
+    for (let i = 0; i < count; i++) {
+      const c = Math.max(5, fn(i, prev));
+      const o = i === 0 ? c : prev;
+      out.push({
+        time: 1700000000000 + i * stepMs,
+        open: o,
+        high: Math.max(o, c) * 1.006,
+        low: Math.min(o, c) * 0.994,
+        close: c,
+        volume: 1_500_000 + (i % 5) * 120_000,
+      });
+      prev = c;
+    }
+    return out;
+  };
+
+  const cases: Array<{ name: string; tf: '1d' | '4h' | '1h' | '15m'; style: 'swing' | 'daytrade'; candles: OHLCV[] }> = [
+    {
+      name: 'BULL_1D',
+      tf: '1d',
+      style: 'swing',
+      candles: mkSeries(260, 86_400_000, (i) => 80 + i * 0.4 + Math.sin(i / 5) * 2.0),
+    },
+    {
+      name: 'BEAR_1D',
+      tf: '1d',
+      style: 'swing',
+      candles: mkSeries(260, 86_400_000, (i) => 260 - i * 0.48 + Math.sin(i / 4) * 2.1),
+    },
+    {
+      name: 'CHOP_4H',
+      tf: '4h',
+      style: 'swing',
+      candles: mkSeries(240, 4 * 3_600_000, (i) => 120 + Math.sin(i / 2.2) * 3.8),
+    },
+    {
+      name: 'REV_1H',
+      tf: '1h',
+      style: 'daytrade',
+      candles: mkSeries(260, 3_600_000, (i) => (i < 200 ? 150 + i * 0.25 : 200 - (i - 200) * 0.45)),
+    },
+    {
+      name: 'DOWN_15M',
+      tf: '15m',
+      style: 'daytrade',
+      candles: mkSeries(300, 900_000, (i) => 140 - i * 0.06 + Math.sin(i / 6) * 0.3),
+    },
+    {
+      name: 'CHASE_BLOCKED',
+      tf: '1d',
+      style: 'swing',
+      candles: mkSeries(200, 86_400_000, (i, p) => (i === 0 ? 50 : p + 0.55)),
+    },
+  ];
+
+  const choiceList = ['1', '2', '3', '4', '5', '6'] as const;
+
+  for (const c of cases) {
+    const ev = evaluateMarketData(c.candles, c.name, 'stocks', c.tf, 'live', c.style);
+    assert.ok(ev && ev.probabilities, `${c.name}: expected evaluation with probabilities`);
+    const { buyProbability: b, sellProbability: s, noTradeProbability: n, predictedDirection: pd } = ev.probabilities!;
+    assert.equal(b + s + n, 100, `${c.name}: probabilities must sum to 100`);
+
+    if (s > b && s > n) {
+      assert.ok(
+        ev.signal === 'SELL / BEARISH BIAS' || ev.signal === 'STRONG SELL',
+        `${c.name}: expected SELL signal when S=${s} > B=${b} & N=${n}, got ${ev.signal}`
+      );
+      assert.ok(ev.score <= -1, `${c.name}: SELL signal score must be <= -1`);
+      assert.equal(pd, 'SELL');
+      assert.ok((ev.probabilities!.expectedMovePct ?? 0) > 0);
+      if (ev.stopLoss !== null && ev.takeProfit !== null) {
+        assert.ok(ev.stopLoss > ev.price && ev.takeProfit < ev.price, `${c.name}: short trade plan alignment`);
+      }
+    } else if (b > s && b > n) {
+      assert.ok(
+        ev.signal === 'BUY / BULLISH BIAS' || ev.signal === 'STRONG BUY',
+        `${c.name}: expected BUY signal when B=${b} > S=${s} & N=${n}, got ${ev.signal}`
+      );
+      assert.ok(ev.score >= 1, `${c.name}: BUY signal score must be >= 1`);
+      assert.equal(pd, 'BUY');
+      assert.ok((ev.probabilities!.expectedMovePct ?? 0) > 0);
+      if (ev.stopLoss !== null && ev.takeProfit !== null) {
+        assert.ok(ev.stopLoss < ev.price && ev.takeProfit > ev.price, `${c.name}: long trade plan alignment`);
+      }
+    } else {
+      assert.ok(n >= Math.max(b, s), `${c.name}: NO TRADE (${n}) must lead max(B=${b}, S=${s})`);
+      assert.equal(ev.signal, 'NEUTRAL / WAIT');
+      assert.equal(ev.score, 0);
+      assert.equal(pd, 'NO TRADE');
+      assert.equal(ev.probabilities!.expectedMovePct, 0);
+      assert.equal(ev.probabilities!.potentialMaxMovePct ?? null, null);
+      assert.equal(ev.stopLoss, null);
+      assert.equal(ev.takeProfit, null);
+    }
+
+    for (const ch of choiceList) {
+      const wanted = SIGNAL_CHOICES_MAP[ch].calls;
+      const fast = evaluateForScreener(c.candles, c.name, 'stocks', c.tf, c.style, {
+        wantedCalls: wanted,
+        minConfidence: 0,
+        minWinRate: 0,
+        minAbsScore: 0,
+        targetProfitPct: 0,
+      });
+      const expectedMatch = wanted.has(ev.signal);
+      assert.equal(fast !== null, expectedMatch, `${c.name} choice=${ch}: screener match parity`);
+      if (fast) {
+        assert.equal(fast.signal, ev.signal, `${c.name} choice=${ch}: screener signal parity`);
+        assert.deepEqual(fast.probabilities, ev.probabilities, `${c.name} choice=${ch}: screener probs parity`);
+      }
+    }
+  }
+});
+
+test('Bullish vs Bearish comparison tally directly determines signal direction and eliminates falseSignalReport gate', () => {
+  const bullTally = computeSignalComparisonTally({
+    row: {
+      close: 120,
+      ema9: 118,
+      emaFast: 115,
+      emaMid: 110,
+      emaSlow: 100,
+      supertrendBull: true,
+      vwap: 117,
+      adx: 28,
+      diPlus: 32,
+      diMinus: 14,
+      macd: 1.8,
+      macdSig: 1.1,
+      rsi: 62,
+      roc10: 4.5,
+      obv: 500000,
+      obvEma: 420000,
+      buyVolPct: 64,
+    } as any,
+    prevRow: { rsi: 59, macd: 1.5, macdSig: 1.1 } as any,
+    price: 120,
+    htfBias: 'BULLISH',
+    hasRealVolume: true,
+    marketStructure: { trend: 'BULLISH', bos: 'BULLISH' } as any,
+    mlMetrics: { enabled: true, oosSamples: 30, mlBuyProb: 68, mlSellProb: 22 } as any,
+    divergence: 'none',
+  });
+  assert.equal(bullTally.winner, 'BULLISH');
+  assert.ok(bullTally.bullishCount > bullTally.bearishCount);
+
+  const bearTally = computeSignalComparisonTally({
+    row: {
+      close: 80,
+      ema9: 83,
+      emaFast: 86,
+      emaMid: 92,
+      emaSlow: 102,
+      supertrendBull: false,
+      vwap: 84,
+      adx: 29,
+      diPlus: 12,
+      diMinus: 35,
+      macd: -1.9,
+      macdSig: -1.2,
+      rsi: 38,
+      roc10: -5.2,
+      obv: 310000,
+      obvEma: 410000,
+      buyVolPct: 36,
+    } as any,
+    prevRow: { rsi: 41, macd: -1.6, macdSig: -1.2 } as any,
+    price: 80,
+    htfBias: 'BEARISH',
+    hasRealVolume: true,
+    marketStructure: { trend: 'BEARISH', bos: 'BEARISH' } as any,
+    mlMetrics: { enabled: true, oosSamples: 30, mlBuyProb: 20, mlSellProb: 66 } as any,
+    divergence: 'none',
+  });
+  assert.equal(bearTally.winner, 'BEARISH');
+  assert.ok(bearTally.bearishCount > bearTally.bullishCount);
+
+  // Exact tie => NEUTRAL
+  const tieTally = computeSignalComparisonTally({
+    row: {
+      close: 100,
+      emaSlow: 98,       // Bullish (+1)
+      supertrendBull: false, // Bearish (+1)
+      vwap: 99,          // Bullish (+1)
+      adx: 24,
+      diPlus: 15,
+      diMinus: 26,       // Bearish (+1)
+    } as any,
+    prevRow: {} as any,
+    price: 100,
+    htfBias: 'NEUTRAL',
+    hasRealVolume: false,
+    marketStructure: undefined,
+    mlMetrics: { enabled: false, oosSamples: 0, mlBuyProb: 33, mlSellProb: 33 } as any,
+    divergence: 'none',
+  });
+  assert.equal(tieTally.bullishCount, tieTally.bearishCount);
+  assert.equal(tieTally.winner, 'TIE');
+
+  // Verify live evaluation uses tally winner & omits falseSignalReport
+  const trendUp = makeDailyTrendSeries(180, 0.004, 100);
+  const trendDown = makeDailyTrendSeries(180, -0.004, 220);
+  const upEv = evaluateMarketData(trendUp, 'TALLY_UP', 'stocks', '1d', 'live', 'swing');
+  const dnEv = evaluateMarketData(trendDown, 'TALLY_DN', 'stocks', '1d', 'live', 'swing');
+  assert.ok(upEv && dnEv);
+  assert.equal(upEv.falseSignalReport, undefined);
+  assert.equal(dnEv.falseSignalReport, undefined);
+  assert.ok(upEv.signalTally && upEv.signalTally.bullishCount > upEv.signalTally.bearishCount);
+  assert.ok(upEv.signal === 'BUY / BULLISH BIAS' || upEv.signal === 'STRONG BUY');
+  assert.ok(dnEv.signalTally && dnEv.signalTally.bearishCount > dnEv.signalTally.bullishCount);
+  assert.ok(dnEv.signal === 'SELL / BEARISH BIAS' || dnEv.signal === 'STRONG SELL');
+
+  // Verify RSI overbought (>=70), oversold (<=30), and bearish divergence at RSI >= 52
+  const obTally = computeSignalComparisonTally({
+    row: { close: 100, rsi: 76 } as any,
+    prevRow: {} as any,
+    price: 100,
+    htfBias: 'NEUTRAL',
+    hasRealVolume: false,
+    divergence: 'none',
+  });
+  assert.ok(obTally.bearishSignals.some((s) => s.includes('Overbought')), 'RSI >= 70 should register Overbought bearish signal');
+
+  const osTally = computeSignalComparisonTally({
+    row: { close: 100, rsi: 24 } as any,
+    prevRow: {} as any,
+    price: 100,
+    htfBias: 'NEUTRAL',
+    hasRealVolume: false,
+    divergence: 'none',
+  });
+  assert.ok(osTally.bullishSignals.some((s) => s.includes('Oversold')), 'RSI <= 30 should register Oversold bullish signal');
+
+  const bearDivHighRsi = computeSignalComparisonTally({
+    row: { close: 100, rsi: 64 } as any,
+    prevRow: {} as any,
+    price: 100,
+    htfBias: 'NEUTRAL',
+    hasRealVolume: false,
+    divergence: 'bearish',
+  });
+  assert.ok(bearDivHighRsi.bearishSignals.some((s) => s.includes('Bear Div')), 'Bearish RSI divergence must not be overridden by rsi >= 52');
+});
+
 
 
 

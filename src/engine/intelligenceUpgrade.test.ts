@@ -10,6 +10,7 @@ import {
 import {
   buildConfidenceCalibrationReport,
   predictHorizonCalibratedMove,
+  predictQuantitativeTargetMove,
   runSelfLearningValidation,
 } from './calibrationEngine';
 import { evaluateMarketData, evaluateForScreener } from './indicators';
@@ -262,6 +263,65 @@ test('2. Calibrated projected move separates expectedMovePct < potentialMaxMoveP
   assert.equal(noTrade.expectedMovePct, 0);
   assert.equal(noTrade.potentialMaxMovePct, null);
   assert.equal(noTrade.probabilityOfTargetPct, 0);
+
+  // Mean-reverting volatility stabilizer prevents single-week ATR shocks from blowing up projected price
+  const spikeDamped = predictHorizonCalibratedMove({
+    candles,
+    endIdx: candles.length - 1,
+    price: candles[candles.length - 1].close,
+    atr: 14,
+    timeframe: '1d',
+    market: 'stocks',
+    holdDays: 14,
+    efficiencyRatio: 0.55,
+    relVol: 1.5,
+    direction: 'BUY',
+    convictionProbPct: 68,
+    tp1Pct: 14.0,
+    tp2Pct: 26.0,
+    slPct: 6.0,
+    mlEdgeSignedPct: 18,
+    htfAligned: true,
+  });
+  assert.ok(spikeDamped.expectedMovePct < 10, `Expected stabilized projected move < 10%, got ${spikeDamped.expectedMovePct}%`);
+
+  const mlAgree = predictHorizonCalibratedMove({
+    candles,
+    endIdx: candles.length - 1,
+    price: candles[candles.length - 1].close,
+    atr: 1.8,
+    timeframe: '1d',
+    market: 'stocks',
+    holdDays: 14,
+    efficiencyRatio: 0.6,
+    relVol: 1.2,
+    direction: 'BUY',
+    convictionProbPct: 68,
+    tp1Pct: 10.0,
+    tp2Pct: 18.0,
+    slPct: 4.0,
+    mlEdgeSignedPct: 28,
+    htfAligned: true,
+  });
+  const mlOppose = predictHorizonCalibratedMove({
+    candles,
+    endIdx: candles.length - 1,
+    price: candles[candles.length - 1].close,
+    atr: 1.8,
+    timeframe: '1d',
+    market: 'stocks',
+    holdDays: 14,
+    efficiencyRatio: 0.6,
+    relVol: 1.2,
+    direction: 'BUY',
+    convictionProbPct: 68,
+    tp1Pct: 10.0,
+    tp2Pct: 18.0,
+    slPct: 4.0,
+    mlEdgeSignedPct: -28,
+    htfAligned: false,
+  });
+  assert.ok(mlAgree.expectedMovePct > mlOppose.expectedMovePct, 'Aligned ML edge & HTF should yield larger expected move than opposing ML');
 });
 
 // 3. Target-Profit Enforcement (matches best structural TP2 / potentialMaxMovePct >= targetProfitPct, rejects targets above ceiling)
@@ -279,10 +339,12 @@ test('3. Screener & PrecisionFilter accept 25% Min Gain when TP2/potential reach
     signal: 'STRONG BUY',
     score: 4,
     confidence: 80,
-    tpPct: 10,
-    tp2Pct: 30, // high structural TP2 ceiling!
-    slPct: 3,
-    riskReward: 3.3,
+    htfAligned: true,
+    volatilityRating: 8,
+    tpPct: 14,
+    tp2Pct: 30,
+    slPct: 4,
+    riskReward: 3.5,
     warnings: [],
     falseSignalReport: baseEv.falseSignalReport
       ? { ...baseEv.falseSignalReport, passed: true, rejectionReasons: [], cautionFlags: [], entryTimingLabel: 'OPTIMAL PULLBACK' }
@@ -290,7 +352,7 @@ test('3. Screener & PrecisionFilter accept 25% Min Gain when TP2/potential reach
     probabilities: {
       ...baseEv.probabilities!,
       predictedDirection: 'BUY',
-      expectedMovePct: 8.0,
+      expectedMovePct: 24.0,
       potentialMaxMovePct: 30.0,
     },
   };
@@ -298,12 +360,26 @@ test('3. Screener & PrecisionFilter accept 25% Min Gain when TP2/potential reach
   assert.equal(
     passesPrecisionFilter(customEv, { precisionMode: 'standard', minWinRate: 0, targetProfitPct: 25 }),
     true,
-    '25% Min Gain must accept STRONG BUY setups whose structural TP2 / potentialMaxMovePct reaches 30%'
+    '25% Min Gain must accept STRONG BUY setups with >= 24% calibrated expected move and 30% max potential'
   );
   assert.equal(
     passesPrecisionFilter(customEv, { precisionMode: 'standard', minWinRate: 0, targetProfitPct: 35 }),
     false,
-    '35% Min Gain must reject setups capped at 30% TP2'
+    '35% Min Gain must reject setups capped at 30% potential max move'
+  );
+
+  const smallMoveWithLargeTp2: EvaluationResult = {
+    ...customEv,
+    probabilities: {
+      ...customEv.probabilities!,
+      expectedMovePct: 6.5,
+      potentialMaxMovePct: 14.0,
+    },
+  };
+  assert.equal(
+    passesPrecisionFilter(smallMoveWithLargeTp2, { precisionMode: 'standard', minWinRate: 0, targetProfitPct: 25 }),
+    false,
+    'Small expected move must be filtered out when requesting 25% Min Gain even with high structural TP2'
   );
 });
 
@@ -586,18 +662,18 @@ test('8. Self-learning validation evaluates Train/Val/Holdout cleanly, rolls bac
   assert.ok(computeScreenerRankScore(highQuality, '2') > computeScreenerRankScore(noisyRisky, '2'));
 });
 
-test('9. Screener STRONG BUY + 25% min gain returns active high-momentum breakouts without over-blocking', () => {
-  // Steady base with an earlier overhead swing high, pullback, then vigorous high-ATR breakout
+test('9. Screener STRONG BUY + 25% min gain returns active high-volatility runners and filters out slow/small movers', () => {
+  // High-volatility multi-month wide-range base followed by fresh high-ATR breakout
   const candles = makeCandles(240, (i, prev) => {
     let c: number;
     if (i < 120) {
-      c = 20 + Math.sin(i / 6) * 4.5 + (i === 55 ? 3.5 : 0); // prior swing peak around $28
-    } else if (i < 215) {
-      c = 16 + ((i - 120) / 95) * 4.5 + Math.sin(i / 5) * 0.9;
+      c = 20 + Math.sin(i / 6) * 6.5 + (i === 55 ? 5.0 : 0);
+    } else if (i < 216) {
+      c = 16 + ((i - 120) / 96) * 4.5 + Math.sin(i / 5) * 1.8;
     } else {
-      c = 20.5 + ((i - 215) / 25) * 5.2 + (i % 4 === 0 ? -0.35 : 0.45);
+      c = 20.5 + ((i - 216) / 24) * 5.0 + (i % 4 === 0 ? -0.45 : 0.45);
     }
-    const spread = Math.max(0.45, c * 0.045);
+    const spread = Math.max(1.2, c * 0.118);
     return {
       o: prev,
       h: Math.max(prev, c) + spread * 0.65,
@@ -616,14 +692,97 @@ test('9. Screener STRONG BUY + 25% min gain returns active high-momentum breakou
     targetProfitPct: 25,
   });
 
-  assert.ok(result !== null, 'Expected volatile momentum breakout to pass STRONG BUY + 25% screener gate');
+  assert.ok(result !== null, 'Expected genuinely volatile high-ATR momentum runner to pass STRONG BUY + 25% gate');
   assert.equal(result.signal, 'STRONG BUY');
-  const bestTarget = Math.max(
-    result.tpPct ?? 0,
-    result.tp2Pct ?? 0,
-    result.probabilities?.potentialMaxMovePct ?? 0,
-    result.probabilities?.expectedMovePct ?? 0
+  assert.ok((result.probabilities?.potentialMaxMovePct ?? 0) >= 25, 'Calibrated max move should reach >= 25%');
+
+  // Slow low-volatility steady grind (typical blue chip ~1.1% daily bars) must pass Min Gain = 0
+  // yet be rejected when filtering for big >= 15% moves
+  const slowCandles = makeCandles(240, (i, prev) => {
+    const c = 100 + i * 0.14 + Math.sin(i / 6) * 0.65;
+    const spread = c * 0.011;
+    return {
+      o: prev,
+      h: Math.max(prev, c) + spread * 0.5,
+      l: Math.min(prev, c) - spread * 0.5,
+      c,
+      v: 25_000_000,
+    };
+  });
+  const slowUnfiltered = evaluateForScreener(slowCandles, 'SLOWBLUE', 'stocks', '1d', 'swing', {
+    minConfidence: 0,
+    minWinRate: 0,
+    minAbsScore: 2,
+    precisionMode: 'standard',
+    targetProfitPct: 0,
+  });
+  assert.ok(slowUnfiltered !== null, 'Slow trend must still pass standard Min Gain = 0 (not overly strict)');
+  const slowFilteredBig = evaluateForScreener(slowCandles, 'SLOWBLUE', 'stocks', '1d', 'swing', {
+    minConfidence: 0,
+    minWinRate: 0,
+    minAbsScore: 2,
+    precisionMode: 'standard',
+    targetProfitPct: 15,
+  });
+  assert.equal(slowFilteredBig, null, 'Slow ~1% ATR stock must be filtered out when asking for 15% Min Gain');
+
+  // Verify ranker prioritizes high-momentum big movers when targetProfitPct > 0
+  assert.ok(
+    computeScreenerRankScore(result, '2', 15) > computeScreenerRankScore(slowUnfiltered, '2', 15),
+    'Screener ranker should rank volatile big-move breakout above slow blue chip under Min Gain hunting'
   );
-  assert.ok(bestTarget >= 25, `Expected best target >= 25%, got ${bestTarget}`);
 });
+
+test('10. Quantitative projectedPricePct forecast stays volatility-bounded, causal, and reflects multi-factor alpha', () => {
+  const steadyCandles = makeCandles(120, (i, prev) => ({
+    o: prev,
+    h: Math.max(prev, 100 + i * 0.1) + 1.1,
+    l: Math.min(prev, 100 + i * 0.1) - 1.1,
+    c: 100 + i * 0.1,
+    v: 2_000_000,
+  }));
+  const lastPrice = steadyCandles[steadyCandles.length - 1].close;
+
+  const bullQuant = predictQuantitativeTargetMove({
+    candles: steadyCandles,
+    endIdx: steadyCandles.length - 1,
+    price: lastPrice,
+    atr: 2.0,
+    timeframe: '1d',
+    market: 'stocks',
+    holdDays: 14,
+    marketStructureScore: 0.75,
+    weightedCompositeScore: 0.6,
+    volumeScore: 0.45,
+    candlestickScore: 0.3,
+    momentumScore: 0.25,
+  });
+  const bearQuant = predictQuantitativeTargetMove({
+    candles: steadyCandles,
+    endIdx: steadyCandles.length - 1,
+    price: lastPrice,
+    atr: 2.0,
+    timeframe: '1d',
+    market: 'stocks',
+    holdDays: 14,
+    marketStructureScore: -0.75,
+    weightedCompositeScore: -0.6,
+    volumeScore: -0.45,
+    candlestickScore: -0.3,
+    momentumScore: -0.25,
+  });
+
+  assert.equal(bullQuant.direction, 'BUY');
+  assert.ok(bullQuant.signedExpectedMovePct > 0 && bullQuant.signedExpectedMovePct <= 18);
+  assert.ok(bullQuant.projectedPrice > lastPrice);
+
+  assert.equal(bearQuant.direction, 'SELL');
+  assert.ok(bearQuant.signedExpectedMovePct < 0 && bearQuant.signedExpectedMovePct >= -18);
+  assert.ok(bearQuant.projectedPrice < lastPrice);
+
+  const ev = evaluateMarketData(steadyCandles, 'QUANTCHK', 'stocks', '1d', 'live');
+  assert.ok(ev && ev.probabilities);
+  assert.ok(typeof ev.probabilities.projectedPricePct === 'number' && Number.isFinite(ev.probabilities.projectedPricePct));
+});
+
 

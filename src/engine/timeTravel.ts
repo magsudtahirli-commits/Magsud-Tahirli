@@ -369,6 +369,22 @@ export function assertNoFuture<T>(
 }
 
 /**
+ * Returns true if `asOfMs` falls strictly inside a US regular trading session (weekday, 09:30–16:00 ET).
+ */
+export function isStockRthMidSession(asOfMs: number): boolean {
+  if (!Number.isFinite(asOfMs)) return false;
+  const nyNow = getNyParts(asOfMs);
+  const weekday = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'short',
+  }).format(new Date(asOfMs));
+  if (weekday === 'Sat' || weekday === 'Sun') return false;
+  const todayOpenMs = nyWallClockToUtcMs(nyNow.year, nyNow.month, nyNow.day, 9, 30);
+  const todayCloseMs = nyWallClockToUtcMs(nyNow.year, nyNow.month, nyNow.day, 16, 0);
+  return asOfMs > todayOpenMs && asOfMs < todayCloseMs;
+}
+
+/**
  * If `asOfMs` falls mid-session on a stock trading day (e.g. 12:00 ET) and closed intraday bars
  * exist between 09:30 ET and `asOfMs`, constructs that morning's partial daily candle strictly from
  * closed intraday bars <= `asOfMs` (zero afternoon look-ahead).

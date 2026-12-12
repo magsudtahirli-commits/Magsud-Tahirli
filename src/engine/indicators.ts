@@ -22,7 +22,6 @@ import {
   SignalProbabilities,
   MLPredictionMetrics,
   FalseSignalReport,
-  OrderExecutionRecommendation,
   FrameworkBreakdown,
   MarketContext,
   PocZoneState,
@@ -30,25 +29,25 @@ import {
   WeightedIndicatorBreakdown,
   ConfidenceCalibrationReport,
   SelfLearningReport,
+  SignalComparisonTally,
 } from '../types/market';
 import { validateAndCleanCandles } from './dataValidation';
 import { analyzeMarketStructureAt } from './marketStructure';
 import { detectMarketRegime } from './regimeDetector';
 import { analyzeMultiTimeframe, resampleCandlesOHLCV } from './mtfAnalyzer';
-import { extractOrthogonalFeaturesAt, runWalkForwardMLPredictor } from './mlPredictor';
-import { evaluateFalseSignalFilter, hasCriticalFalseSignalRejection } from './falseSignalFilter';
+import { extractOrthogonalFeaturesAt, runWalkForwardMLPredictor, alignProbabilitiesToSignalTally } from './mlPredictor';
 import { runInstitutionalBacktest } from './backtester';
-import { passesPrecisionFilter } from './precisionFilter';
+import { passesPrecisionFilter, hasHardRiskWarnings } from './precisionFilter';
 import {
   estimateCausalCategoryPrior,
   evaluateWeightedIndicatorsAt,
 } from './indicatorWeights';
 import {
   predictHorizonCalibratedMove,
+  predictQuantitativeTargetMove,
   resolveHorizonBarsCount,
   runSelfLearningValidation,
 } from './calibrationEngine';
-import { computeOrderExecution } from './orderExecution';
 import {
   compute52wAndMomentumAt,
   compute52wAndMomentumSeries,
@@ -1728,10 +1727,10 @@ export function computeBarSignalAt(
           ? `[BREAKOUT] Volume-confirmed breakout above ${CFG.BREAKOUT_N}-bar high (${relVol.toFixed(2)}x vol)`
           : `[BREAKOUT] Range breakout above ${CFG.BREAKOUT_N}-bar high`
       );
-    } else {
+    } else if (!hasRealVolume || relVol < 1.0 || !convOk) {
       if (hasRealVolume && relVol < 0.9) structSignal -= 0.25;
       warnings.push(
-        !volOk
+        hasRealVolume && relVol < 1.0
           ? `Low-volume 20-bar breakout (${relVol.toFixed(2)}x avg vol) — fakeout risk`
           : `Weak-close 20-bar breakout (upper-wick rejection) — fakeout risk`
       );
@@ -1747,10 +1746,10 @@ export function computeBarSignalAt(
           ? `[BREAKOUT] Heavy breakdown below ${CFG.BREAKOUT_N}-bar low (${relVol.toFixed(2)}x vol)`
           : `[BREAKOUT] Range breakdown below ${CFG.BREAKOUT_N}-bar low`
       );
-    } else {
+    } else if (!hasRealVolume || relVol < 1.0 || !convOk) {
       if (hasRealVolume && relVol < 0.9) structSignal += 0.25;
       warnings.push(
-        !volOk
+        hasRealVolume && relVol < 1.0
           ? `Low-volume 20-bar breakdown (${relVol.toFixed(2)}x avg vol) — fakeout risk`
           : `Weak-close 20-bar breakdown (lower-wick reclaim) — fakeout risk`
       );
@@ -1927,13 +1926,17 @@ export function computeBarSignalAt(
   let fwEntryDelta = 0;
   let fwEntryBull = false;
   let fwEntryBear = false;
+  const fibVaBullOk =
+    trendSignal > -0.1 || Boolean(structure?.inDemandZone) || divergence === 'bullish' || rsi <= 36;
+  const fibVaBearOk =
+    trendSignal < 0.1 || Boolean(structure?.inSupplyZone) || divergence === 'bearish' || rsi >= 66;
   if (inFib && inVa) {
-    if (bullHoldCandle) {
+    if (bullHoldCandle && fibVaBullOk) {
       fwEntryDelta = nearVal || nearPoc ? 0.7 : 0.55;
       fwEntryBull = true;
       netEdge += fwEntryDelta;
       reasons.push('[FRAMEWORK·ENTRY] Fib golden retracement + Volume Profile Value Area support');
-    } else if (bearRejectCandle) {
+    } else if (bearRejectCandle && fibVaBearOk) {
       fwEntryDelta = nearVah || nearPoc ? -0.65 : -0.45;
       fwEntryBear = true;
       netEdge += fwEntryDelta;
@@ -2323,12 +2326,12 @@ export function computeBarSignalAt(
 
   // Short-term EMA21 control & extreme parabolic blowoff check
   if (row.emaFast !== undefined && atr > 0) {
-    if (distEma21Atr >= 0 && distEma21Atr <= 3.0 && netEdge > 0.3) {
+    if (distEma21Atr >= 0 && distEma21Atr <= (isDaytrade ? 1.4 : 3.0) && netEdge > 0.3) {
       netEdge += 0.35;
-    } else if (distEma21Atr < -0.15 && netEdge > 0.25 && !reversalOverride) {
-      netEdge -= 0.85; // Buying below EMA21 empirically hits only ~44-47%
+    } else if (!isDaytrade && distEma21Atr < -0.15 && netEdge > 0.25 && !reversalOverride) {
+      netEdge -= 0.85; // Swing buying below EMA21 empirically hits lower
     } else if (distEma21Atr > 0.15 && netEdge < -0.25 && !reversalOverride) {
-      netEdge += 0.85; // Shorting above EMA21 empirically hits only ~36%
+      netEdge += isDaytrade && (price > (row.emaSlow ?? price) || distEma21Atr <= 1.2) ? 0.25 : 0.85;
     }
 
     const bullBlowoffLim = isDaytrade ? 3.4 : 3.6;
@@ -2371,15 +2374,76 @@ export function computeBarSignalAt(
         netEdge += fwSrDelta;
         warnings.push(`Extended far above EMA200 (+${distEma200Atr.toFixed(1)} ATR) — mean-reversion risk`);
       }
-      if (rsi < 59 && !row.brkUp && !reversalOverride && !structure?.inDemandZone && bullRevHits < 2) {
-        netEdge -= rsi < prevRsi ? 1.75 : 1.35; // Sub-59 rolling-over longs without breakout/reversal lose >63% empirically
+      if (isDaytrade && alphaContext?.market === 'stocks') {
+        const roc10Val = row.roc10 ?? 0;
+        if (
+          !reversalOverride &&
+          !structure?.inDemandZone &&
+          (rsi >= 72 ||
+            distEma21Atr > 2.25 ||
+            roc10Val >= 5.0 ||
+            (distEma200Atr > 3.2 && rsi >= 66))
+        ) {
+          netEdge -= 1.05;
+          warnings.push(`Stretched intraday run (+${distEma21Atr.toFixed(1)} ATR EMA21, RSI ${rsi.toFixed(1)}, ROC ${roc10Val.toFixed(1)}%) — pullback risk`);
+        } else if (
+          distEma21Atr >= -1.25 &&
+          distEma21Atr <= 0.45 &&
+          rsi >= 36 &&
+          rsi <= 56 &&
+          (row.close < row.open || price <= (row.vwap ?? price)) &&
+          (row.emaSlow === undefined || price > row.emaSlow || bullRevHits >= 2)
+        ) {
+          netEdge += 1.1;
+          reasons.push(`[INTRADAY·PULLBACK] Controlled dip toward intraday VWAP/EMA21 (RSI ${rsi.toFixed(1)})`);
+        }
+      }
+      if (!isDaytrade && alphaContext?.market === 'stocks') {
+        if (row.brkUp && (distEma21Atr > 1.65 || (distEma200Atr > 2.9 && distEma21Atr > 1.2))) {
+          netEdge -= 1.05;
+        }
+        if ((row.roc10 ?? 0) >= 9.5 && distEma21Atr > 1.4) {
+          netEdge -= 0.9;
+        }
+      }
+      if (!isDaytrade && rsi < 50 && !row.brkUp && !reversalOverride && !structure?.inDemandZone && bullRevHits < 2) {
+        netEdge -= rsi < 44 ? 0.95 : 0.55;
+      }
+      if (
+        !isDaytrade &&
+        alphaContext?.market === 'stocks' &&
+        price < row.emaSlow &&
+        !reversalOverride &&
+        !structure?.inDemandZone &&
+        bullRevHits < 2 &&
+        rsi < 50
+      ) {
+        netEdge -= 0.7;
+      }
+      if (
+        !isDaytrade &&
+        alphaContext?.market === 'stocks' &&
+        !row.brkUp &&
+        !reversalOverride &&
+        !structure?.inDemandZone &&
+        bullRevHits < 2 &&
+        rsi < 48 &&
+        row.emaFast !== undefined &&
+        price < row.emaFast &&
+        (row.roc10 ?? 0) <= 2.5
+      ) {
+        netEdge -= 0.55;
+      }
+      if (hasRealVolume) {
+        if (buyVolPct >= 56 && row.close > row.open) netEdge += 0.25;
+        else if (buyVolPct <= 42 && !row.brkUp) netEdge -= 0.35;
       }
     } else if (netEdge < -0.35) {
       if (price < row.emaSlow && rsi > 52 && rsi > prevRsi) {
         fwSrDelta = 0.95;
         netEdge += fwSrDelta;
         warnings.push(`Upside momentum bounce below EMA200 (RSI ${rsi.toFixed(1)} rising) — short squeeze risk`);
-      } else if (distEma200Atr >= -2.75 && distEma200Atr <= 0.4 && rsi >= 36 && rsi <= 56) {
+      } else if (distEma200Atr >= -2.75 && distEma200Atr <= 0.4 && rsi >= 37 && rsi <= 56) {
         fwSrDelta = distEma200Atr >= -2.2 ? -0.7 : -0.45;
         fwSrBear = true;
         netEdge += fwSrDelta;
@@ -2390,7 +2454,7 @@ export function computeBarSignalAt(
         netEdge += fwSrDelta;
         reasons.push(`[FRAMEWORK·S/R] Rejecting EMA200 resistance from RSI ${rsi.toFixed(1)} rollover`);
       } else if (distEma200Atr < -3.4 && (distEma21Atr < -2.1 || distEma200Pct < -24 || rsi <= 34)) {
-        const isSmoothDowntrend = !isDaytrade && volRating <= 5 && distEma21Atr >= -2.2;
+        const isSmoothDowntrend = !isDaytrade && volRating <= 5 && distEma21Atr >= -2.1 && rsi >= 38;
         fwSrDelta = isSmoothDowntrend ? 0.5 : 1.3;
         netEdge += fwSrDelta;
         if (!isSmoothDowntrend) {
@@ -2400,6 +2464,30 @@ export function computeBarSignalAt(
         fwSrDelta = 0.85;
         netEdge += fwSrDelta;
         warnings.push(`Stretched far below EMA200 (${distEma200Atr.toFixed(1)} ATR) — snapback bounce risk`);
+      }
+      if (
+        !isDaytrade &&
+        rsi < 38 &&
+        !(row.brkDn && (!hasRealVolume || relVol >= 1.35) && adx >= 26 && rsi >= 32)
+      ) {
+        netEdge += rsi < 33 && bearRevHits < 2 ? 1.25 : 0.65;
+        warnings.push(`Oversold swing short zone (RSI ${rsi.toFixed(1)}, ROC ${(row.roc10 ?? 0).toFixed(1)}%) — snapback squeeze risk`);
+      }
+      if (!isDaytrade && row.brkDn && distEma200Atr < -0.6 && (rsi < 38 || (!hasRealVolume && relVol < 1.1))) {
+        netEdge += 0.45;
+      }
+      if (
+        isDaytrade &&
+        alphaContext?.market === 'stocks' &&
+        ((rsi < 39 && !((bearRevHits >= 3 || (bearRevHits >= 2 && macdBearRev)) && relVol >= 1.35)) ||
+          (row.brkDn && distEma21Atr < -1.2))
+      ) {
+        netEdge += rsi < 35 ? 1.45 : 1.05;
+        warnings.push(`Stretched intraday downside flush (RSI ${rsi.toFixed(1)}) — mean-reversion bounce risk`);
+      }
+      if (hasRealVolume) {
+        if (buyVolPct <= 44 && row.close < row.open) netEdge -= 0.25;
+        else if (buyVolPct >= 58 && !row.brkDn) netEdge += 0.35;
       }
     }
   }
@@ -2543,13 +2631,28 @@ export function computeBarSignalAt(
     } else if (alphaContext.marketContext.regime === 'RISK_ON' && netEdge < 0) {
       netEdge += ALPHA_WEIGHTS.RISK_ON_SHORT_PENALTY;
     } else if (
+      !isDaytrade &&
       !alphaContext.marketContext.spyAboveEma200 &&
-      (alphaContext.marketContext.vixAboveAvg20 === true || rsi < 42) &&
+      (rsi < 36 || (alphaContext.marketContext.vixAboveAvg20 === true && rsi < 40)) &&
       netEdge < -0.25
     ) {
-      netEdge += 1.35;
+      netEdge += 1.25;
       warnings.push('Macro capitulation / elevated VIX rebound risk — avoid shorting lows');
     }
+  }
+
+  if (
+    isDaytrade &&
+    alphaContext?.market === 'stocks' &&
+    netEdge > 0 &&
+    !reversalOverride &&
+    !structure?.inDemandZone &&
+    (rsi >= 72 ||
+      distEma21Atr > 2.25 ||
+      (row.roc10 ?? 0) >= 5.0 ||
+      (distEma200Atr > 3.2 && rsi >= 66))
+  ) {
+    netEdge = Math.min(netEdge, 1.4);
   }
 
   const clampedRaw = Math.max(-7, Math.min(7, netEdge));
@@ -2578,27 +2681,26 @@ export function computeBarSignalAt(
   const volCtrlAnyBear = !hasRealVolume || isDaytrade || volRating <= 9;
   const macroHeadroomStrongBull =
     row.emaSlow === undefined ||
-    distEma200Atr <= 3.3 ||
-    (distEma21Atr <= 2.35 && rsi <= 72 && volRating <= 5) ||
-    (distEma200Atr <= 4.1 &&
-      distEma21Atr <= 3.0 &&
-      rsi <= 75 &&
-      (row.brkUp || bbSqueeze || efficiencyRatio >= 0.36 || donBullTrend) &&
-      (volRating <= 7 || (alphaContext?.relativeStrength?.ratioNear50dHigh ?? false)));
+    distEma200Atr <= 3.9 ||
+    (distEma21Atr <= 2.6 && rsi <= 76 && volRating <= 6) ||
+    (clampedRaw >= 3.2 &&
+      distEma21Atr <= 3.1 &&
+      rsi <= 76 &&
+      volRating <= 7);
   const macroHeadroomBear =
     row.emaSlow === undefined ||
-    distEma200Atr >= -3.1 ||
-    (distEma21Atr >= -2.35 && rsi >= 28 && volRating <= 5) ||
-    (distEma200Atr >= -3.7 && row.brkDn && relVol >= 1.15 && diSpread <= -8 && rsi >= 28);
+    distEma200Atr >= -3.6 ||
+    (distEma21Atr >= -2.6 && rsi >= 33 && volRating <= 6) ||
+    (clampedRaw <= -3.0 && distEma21Atr >= -3.1 && rsi >= 32 && volRating <= 7);
 
   const bullRevStrong = bullRevHits >= 3 || (bullRevHits >= 2 && macdBullRev);
   const bearRevStrong = bearRevHits >= 3 || (bearRevHits >= 2 && macdBearRev);
   const adxStrongBullOk =
-    adx >= 14 || ((bbSqueeze || row.brkUp || bullRevHits >= 2 || donBullTrend) && adx >= 10);
+    adx >= 12 || ((bbSqueeze || row.brkUp || bullRevHits >= 2 || donBullTrend) && adx >= 9);
   const adxStrongBearOk =
-    adx >= 16 || ((bbSqueeze || row.brkDn || bearRevHits >= 2 || donBearTrend) && adx >= 12);
-  const diBullOk = diSpread >= -4 || bullRevStrong || donBullTrend;
-  const diBearOk = diSpread <= 2 || bearRevStrong || donBearTrend;
+    adx >= 13 || ((bbSqueeze || row.brkDn || bearRevHits >= 2 || donBearTrend) && adx >= 10);
+  const diBullOk = diSpread >= -6 || bullRevStrong || donBullTrend || clampedRaw >= 3.0;
+  const diBearOk = diSpread <= 4 || bearRevStrong || donBearTrend || clampedRaw <= -3.0;
   const bullTrendFrameOk =
     donBullTrend ||
     row.brkUp ||
@@ -2606,7 +2708,8 @@ export function computeBarSignalAt(
     inFib ||
     inVa ||
     Boolean(structure?.inDemandZone) ||
-    trendSignal > 0.15;
+    trendSignal > 0.1 ||
+    clampedRaw >= 3.0;
   const bearTrendFrameOk =
     donBearTrend ||
     row.brkDn ||
@@ -2614,7 +2717,8 @@ export function computeBarSignalAt(
     inFib ||
     inVa ||
     Boolean(structure?.inSupplyZone) ||
-    trendSignal < -0.15;
+    trendSignal < -0.1 ||
+    clampedRaw <= -3.0;
   const bearCounterMacroRisk =
     !isDaytrade &&
     alphaContext?.market === 'stocks' &&
@@ -2626,21 +2730,28 @@ export function computeBarSignalAt(
   const bearBounceTrap =
     row.emaSlow !== undefined &&
     price < row.emaSlow &&
-    rsi > 56 &&
+    rsi > 60 &&
     rsi > prevRsi &&
     !(structure?.bos === 'BEARISH' && row.brkDn);
   const sellMacroCapitulationTrap = Boolean(
-    alphaContext?.market === 'stocks' &&
+    !isDaytrade &&
+      alphaContext?.market === 'stocks' &&
       alphaContext.marketContext &&
       !alphaContext.marketContext.spyAboveEma200 &&
-      (alphaContext.marketContext.vixAboveAvg20 === true || rsi < 36)
+      (rsi < 31 || (alphaContext.marketContext.vixAboveAvg20 === true && rsi < 35))
   );
   const erStrongBullOk =
-    efficiencyRatio >= 0.18 || Boolean(row.brkUp || bbSqueeze || bullRevHits >= 2 || structure?.inDemandZone);
+    efficiencyRatio >= 0.12 || Boolean(row.brkUp || bbSqueeze || bullRevHits >= 2 || structure?.inDemandZone || clampedRaw >= 3.2);
   const erStrongBearOk =
-    efficiencyRatio >= 0.18 || Boolean(row.brkDn || bbSqueeze || bearRevHits >= 2 || structure?.inSupplyZone);
+    efficiencyRatio >= 0.12 || Boolean(row.brkDn || bbSqueeze || bearRevHits >= 2 || structure?.inSupplyZone || clampedRaw <= -3.2);
 
-  const bullMomOk = rsi >= 50 || Boolean(row.brkUp || bullRevHits >= 2 || donBullTrend);
+  const bullMomOk = isDaytrade
+    ? distEma21Atr <= 1.75 && rsi <= 72 && (rsi >= 40 || bullRevStrong || Boolean(structure?.inDemandZone))
+    : rsi >= 50 ||
+      (clampedRaw >= 2.8 && ema21CtrlBull && rsi >= 43) ||
+      Boolean(row.brkUp && distEma21Atr <= 2.1 && (!hasRealVolume || relVol >= 0.9)) ||
+      (bullRevStrong && rsi >= 45) ||
+      (bbSqueeze && rsi >= 48);
   const calmHighQualBull =
     volCtrlStrongBull &&
     macroHeadroomStrongBull &&
@@ -2650,16 +2761,22 @@ export function computeBarSignalAt(
     diBullOk &&
     bullTrendFrameOk &&
     bullMomOk &&
-    (htfBias !== 'BEARISH' || reversalOverride || clampedRaw >= 2.3) &&
-    rsi <= 80 &&
-    nonMinorWarnCount <= (clampedRaw >= 2.5 ? 3 : 2);
+    (isDaytrade || row.emaSlow === undefined || price > row.emaSlow || ema200CrossBull || bullRevStrong) &&
+    (isDaytrade || (row.roc10 ?? 0) < 12.5 || bullRevStrong) &&
+    (htfBias !== 'BEARISH' || reversalOverride || clampedRaw >= 2.1) &&
+    rsi <= 78 &&
+    nonMinorWarnCount <= (clampedRaw >= 3.2 ? 5 : 4);
 
   const bearRiskOnCounter =
     !isDaytrade &&
     alphaContext?.market === 'stocks' &&
     alphaContext.marketContext?.regime === 'RISK_ON' &&
-    !(bearRevHits >= 2 || (row.emaSlow !== undefined && price < row.emaSlow && clampedRaw <= -2.4));
+    !(bearRevHits >= 2 && row.emaSlow !== undefined && price < row.emaSlow && rsi >= 33) &&
+    !(row.emaSlow !== undefined && price < row.emaSlow && clampedRaw <= -2.1 && rsi >= 33);
 
+  const bearRsiFloorOk = isDaytrade
+    ? rsi >= 33
+    : rsi >= 34 || Boolean((row.brkDn || clampedRaw <= -2.5) && rsi >= 30);
   const highQualBear =
     volCtrlStrongBear &&
     macroHeadroomBear &&
@@ -2671,11 +2788,12 @@ export function computeBarSignalAt(
     !bearRiskOnCounter &&
     !bearBounceTrap &&
     !sellMacroCapitulationTrap &&
+    !bearCounterMacroRisk &&
     (row.emaSlow === undefined || price <= row.emaSlow || bearRevHits >= 2 || reversalOverride) &&
-    (htfBias !== 'BULLISH' || reversalOverride || clampedRaw <= -2.3) &&
-    rsi >= 30 &&
+    (htfBias !== 'BULLISH' || reversalOverride || clampedRaw <= -2.1) &&
+    bearRsiFloorOk &&
     rsi <= 65 &&
-    nonMinorWarnCount <= (clampedRaw <= -2.5 ? 3 : 2);
+    nonMinorWarnCount <= (clampedRaw <= -3.2 ? 5 : 4);
 
   const anyBuyAdxOk =
     adx >= 10 ||
@@ -2684,17 +2802,17 @@ export function computeBarSignalAt(
   const anySellAdxOk =
     adx >= 12 ||
     ((row.brkDn || bbSqueeze || bearRevHits >= 2 || Boolean(structure?.inSupplyZone) || donBearTrend) &&
-      adx >= 9);
+      adx >= 8);
   const sellRiskOnAboveEma200 =
     bearRiskOnCounter &&
     bearRevHits < 2 &&
     (row.emaSlow === undefined || price >= row.emaSlow);
   const sellMacroBlocked =
-    bearCounterMacroRisk ||
+    (bearCounterMacroRisk && !(clampedRaw <= -2.8 && bearRevHits >= 2)) ||
     bearBounceTrap ||
     sellMacroCapitulationTrap ||
     (bearRiskOnCounter &&
-      (row.emaSlow === undefined || price >= row.emaSlow || clampedRaw > -2.3));
+      (row.emaSlow === undefined || price >= row.emaSlow || clampedRaw > -2.0));
 
   let finalScore = score;
   let signal: SignalType;
@@ -2710,8 +2828,11 @@ export function computeBarSignalAt(
       finalScore = 0;
     }
   } else if (
-    clampedRaw >= 0.85 &&
-    (ema21CtrlBull || clampedRaw >= 1.35) &&
+    clampedRaw >= (isDaytrade ? 0.90 : 0.70) &&
+    (ema21CtrlBull || clampedRaw >= 1.15 || (isDaytrade && rsi <= 58)) &&
+    (isDaytrade
+      ? distEma21Atr <= 1.85 && (rsi >= 42 || bullRevHits >= 2 || Boolean(structure?.inDemandZone))
+      : rsi >= 46 || bullRevHits >= 2 || Boolean(row.brkUp) || Boolean(structure?.inDemandZone) || clampedRaw >= 1.85) &&
     volCtrlAnyBull &&
     anyBuyAdxOk
   ) {
@@ -2721,10 +2842,10 @@ export function computeBarSignalAt(
     if (highQualBear) {
       signal = 'STRONG SELL';
       if (finalScore > -3) finalScore = -3;
-    } else if (!volCtrlAnyBear || sellRiskOnAboveEma200 || bearBounceTrap || sellMacroCapitulationTrap) {
+    } else if (!volCtrlAnyBear || sellRiskOnAboveEma200 || bearBounceTrap || sellMacroCapitulationTrap || !bearRsiFloorOk) {
       signal = 'NEUTRAL / WAIT';
       finalScore = 0;
-    } else if (anySellAdxOk && (!sellMacroBlocked || clampedRaw <= -2.2)) {
+    } else if (anySellAdxOk && !sellMacroBlocked) {
       signal = 'SELL / BEARISH BIAS';
       if (finalScore < -2) finalScore = -2;
     } else {
@@ -2732,15 +2853,17 @@ export function computeBarSignalAt(
       finalScore = 0;
     }
   } else if (
-    clampedRaw <= -0.95 &&
-    (ema21CtrlBear || clampedRaw <= -1.45) &&
+    clampedRaw <= (isDaytrade ? -0.95 : -0.75) &&
+    (ema21CtrlBear || (!isDaytrade && clampedRaw <= -1.2) || clampedRaw <= -2.4) &&
+    (!isDaytrade || rsi > 41 || bearRevHits >= 2 || Boolean(row.brkDn)) &&
+    !(isDaytrade && htfBias === 'BULLISH' && row.emaSlow !== undefined && price > row.emaSlow && bearRevHits < 2) &&
     volCtrlAnyBear &&
     anySellAdxOk &&
     !sellRiskOnAboveEma200 &&
     !bearBounceTrap &&
     !sellMacroCapitulationTrap &&
-    !(rsi < 30 && adx < 22) &&
-    (!sellMacroBlocked || clampedRaw <= -2.1)
+    bearRsiFloorOk &&
+    !sellMacroBlocked
   ) {
     signal = 'SELL / BEARISH BIAS';
     if (finalScore > -1) finalScore = -1;
@@ -2749,12 +2872,12 @@ export function computeBarSignalAt(
     finalScore = 0;
   }
 
-  // POC + RSI wait rule applies only to mild counter-trend swings, never blocking strong trends
+  // POC + RSI wait rule applies only to mild ambiguous swings, never blocking clear directional setups
   if (
     blockPrematureBullByPoc &&
     (signal === 'STRONG BUY' || signal === 'BUY / BULLISH BIAS') &&
     !trendTrioBull &&
-    clampedRaw < 2.2
+    clampedRaw < 1.05
   ) {
     signal = 'NEUTRAL / WAIT';
     finalScore = 0;
@@ -2764,7 +2887,7 @@ export function computeBarSignalAt(
     (signal === 'STRONG SELL' || signal === 'SELL / BEARISH BIAS') &&
     !trendTrioBear &&
     !(row.emaSlow !== undefined && price < row.emaSlow && ema1Below9) &&
-    clampedRaw > -2.2
+    clampedRaw > -1.05
   ) {
     signal = 'NEUTRAL / WAIT';
     finalScore = 0;
@@ -2788,19 +2911,21 @@ export function computeBarSignalAt(
   else conf -= 7;
 
   if (finalScore > 0) {
-    if (rsi >= 62 && rsi <= 77 && distEma21Atr <= 3.0) conf += 13;
-    else if (rsi >= 59 && rsi < 62 && rsi >= prevRsi) conf += 2;
-    else if (rsi < 60 && !row.brkUp && bullRevHits < 2) conf -= 14;
-    if (distEma21Atr > 0.7 && distEma21Atr <= 2.75) conf += 6;
-    else if (distEma21Atr <= 0.4 && rsi < 62 && !row.brkUp) conf -= 7;
-    if (row.brkUp || structure?.bos === 'BULLISH') conf += 6;
+    if (rsi >= 55 && rsi <= 75 && distEma21Atr <= (isDaytrade ? 1.45 : 1.85)) conf += 11;
+    else if (rsi <= 35 && (rsi > prevRsi || bullRevHits >= 1 || divergence === 'bullish')) conf += 7;
+    else if (rsi < 45 && !row.brkUp && bullRevHits < 2) conf -= 5;
+    else if (rsi > 78) conf -= 6;
+    if (distEma21Atr > 0.2 && distEma21Atr <= (isDaytrade ? 1.35 : 1.8)) conf += 6;
+    else if (distEma21Atr > (isDaytrade ? 1.55 : 2.1)) conf -= 7;
+    if ((row.brkUp && distEma21Atr <= 1.6) || structure?.bos === 'BULLISH') conf += 5;
     if (alphaContext?.marketContext?.spyAboveEma200 === true) conf += 5;
     else if (alphaContext?.marketContext?.spyAboveEma200 === false) conf -= 8;
   } else if (finalScore < 0) {
-    if (adx >= 24 && rsi >= 37 && rsi <= 58) conf += 10;
-    else if (adx < 21 || rsi < 35) conf -= 9;
-    if (sellMacroCapitulationTrap) conf -= 14;
-    if (distEma21Atr <= 0.3 && distEma21Atr >= -1.8 && rsi >= 38) conf += 4;
+    if (adx >= 20 && rsi >= 28 && rsi <= 58) conf += 9;
+    else if (rsi >= 70 && (rsi < prevRsi || bearRevHits >= 1 || divergence === 'bearish')) conf += 7;
+    else if (adx < 18) conf -= 6;
+    if (sellMacroCapitulationTrap) conf -= 10;
+    if (distEma21Atr <= 0.3 && distEma21Atr >= -1.8 && rsi >= 32) conf += 4;
   }
 
   if (Math.abs(distEma21Atr) > 3.0) conf -= 8;
@@ -3239,8 +3364,7 @@ function buildQuantitativeDeskSummary(
   warnings: string[],
   backtest: BacktestResult,
   probabilities: SignalProbabilities,
-  mlMetrics: MLPredictionMetrics,
-  orderExecution?: OrderExecutionRecommendation
+  mlMetrics: MLPredictionMetrics
 ): DeskSummary {
   const modeLabel = tradeStyle === 'swing' ? 'swing-trade' : 'daytrade';
   const mlPart = mlMetrics.enabled
@@ -3257,21 +3381,30 @@ function buildQuantitativeDeskSummary(
   if (signal !== 'NEUTRAL / WAIT' && entryZone && takeProfit !== null && riskReward !== null) {
     const isLong = signal.includes('BUY');
     const dir = isLong ? 'Long' : 'Short';
+    const hasQuantForecast =
+      typeof probabilities.projectedPricePct === 'number' &&
+      Number.isFinite(probabilities.projectedPricePct) &&
+      Math.abs(probabilities.projectedPricePct) >= 0.08;
+    const moveValPct = hasQuantForecast
+      ? probabilities.projectedPricePct!
+      : probabilities.expectedMovePct > 0
+      ? (isLong ? 1 : -1) * probabilities.expectedMovePct
+      : tpPct !== null
+      ? (isLong ? 1 : -1) * Math.abs(tpPct)
+      : null;
+    const projPrice =
+      moveValPct !== null ? Math.max(0.0001, price * (1 + moveValPct / 100)) : null;
     const signedProj =
-      probabilities.expectedMovePct > 0
-        ? `${isLong ? '+' : '-'}${probabilities.expectedMovePct}%`
-        : tpPct !== null
-        ? `${isLong ? '+' : '-'}${Math.abs(tpPct)}%`
+      moveValPct !== null
+        ? `${moveValPct > 0 ? '+' : ''}${moveValPct}%`
         : 'volatility-calibrated move';
     const tpStr =
       tpPct !== null ? ` (TP1 ${isLong ? '+' : '-'}${Math.abs(tpPct)}%)` : '';
-    const orderLead =
-      orderExecution && orderExecution.orderType !== 'WAIT'
-        ? `${orderExecution.label}: ${orderExecution.instruction}. `
-        : '';
-    executionPlan = `${orderLead}${dir} ${modeLabel} entry zone ${formatPrice(entryZone.low)} – ${formatPrice(
+    const projText =
+      projPrice !== null ? `${formatPrice(projPrice)} (${signedProj})` : signedProj;
+    executionPlan = `${dir} ${modeLabel} entry zone ${formatPrice(entryZone.low)} – ${formatPrice(
       entryZone.high
-    )} (last ${formatPrice(price)}). Projected move: ${signedProj}${tpStr}.`;
+    )} (last ${formatPrice(price)}). Projected price: ${projText}${tpStr}.`;
   }
 
   const riskWarning =
@@ -3302,8 +3435,8 @@ export function resolveHorizonBars(
   const safeDays = Number.isFinite(holdDays) ? Math.max(0, Math.min(365, Math.round(holdDays))) : resolveDefaultHoldDays(timeframe);
   let effectiveDays: number;
   if (safeDays === 0) {
-    // Intraday regular-session open->close omits overnight gap variance (~78% of close-to-close daily variance)
-    effectiveDays = 0.78;
+    // Average remaining intraday regular session capture window (~2.5h / 10 15m bars)
+    effectiveDays = 0.38;
   } else if (safeDays === 1) {
     effectiveDays = 1.0;
   } else if (safeDays === 2) {
@@ -3334,9 +3467,9 @@ export function resolveHorizonBars(
 }
 
 /**
- * Strictly causal horizon-calibrated expected move magnitude (%).
- * Blends EWMA close-to-close realized volatility with empirical volatility-normalized
- * historical forward returns over the exact holding horizon (`0..lastIdx` only).
+ * Strictly causal horizon-calibrated expected peak move magnitude (%).
+ * Blends volatility-normalized causal historical Maximum Favorable Excursion (MFE)
+ * over the holding horizon with ATR horizon scaling (`0..lastIdx` only).
  */
 export function computeCausalHorizonExpectedMove(
   candles: OHLCV[],
@@ -3351,6 +3484,8 @@ export function computeCausalHorizonExpectedMove(
   const safePrice = Math.max(price, 1e-8);
   const atrPct = Math.max(0.05, (lastAtr / safePrice) * 100);
   const { targetBars } = resolveHorizonBars(holdDays, timeframe, market);
+  const isIntradayTf =
+    timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '30m';
 
   // 1. EWMA close-to-close volatility (% per bar) over recent window <= lastIdx
   const volLookback = Math.min(60, lastIdx);
@@ -3374,7 +3509,7 @@ export function computeCausalHorizonExpectedMove(
     }
   }
 
-  // Rolling 14-bar local volatility for regime-normalizing historical forward returns
+  // Rolling 14-bar local volatility for regime-normalizing historical forward excursions
   let sqSum = 0;
   for (let i = 1; i <= lastIdx; i++) {
     sqSum += rawRets[i] * rawRets[i];
@@ -3387,10 +3522,10 @@ export function computeCausalHorizonExpectedMove(
 
   const ewmaStdBarPct = ewmaWeight > 0 ? Math.sqrt(ewmaVar / ewmaWeight) : atrPct * 0.72;
   const sigmaBlendBarPct = 0.68 * ewmaStdBarPct + 0.32 * (atrPct * 0.72);
-  // Half-normal expected magnitude E[|Z|] = sqrt(2/pi) ≈ 0.7979
-  const analyticAbsPct = 0.7979 * sigmaBlendBarPct * Math.sqrt(targetBars);
+  const horizonMfeScale = isIntradayTf ? 0.80 : timeframe === '1h' ? 0.95 : 1.22;
+  const analyticAbsPct = 0.7979 * sigmaBlendBarPct * Math.sqrt(targetBars) * horizonMfeScale;
 
-  // 2. Causal empirical forward move calibration at sampleH bars (<= lastIdx)
+  // 2. Causal empirical directional MFE calibration at sampleH bars (<= lastIdx)
   const maxSampleH = Math.max(2, Math.floor((lastIdx - 20) / 3));
   const sampleH = Math.max(1, Math.min(Math.round(targetBars), maxSampleH));
   let empiricalScaledAbsPct = analyticAbsPct;
@@ -3404,12 +3539,24 @@ export function computeCausalHorizonExpectedMove(
 
     for (let i = startIdx; i <= endSampleIdx; i++) {
       const c0 = candles[i].close;
-      const cH = candles[i + sampleH].close;
-      if (!(c0 > 0) || !(cH > 0)) continue;
-      const fwdAbsPct = Math.abs(((cH - c0) / c0) * 100);
+      if (!(c0 > 0)) continue;
+      let maxH = -Infinity;
+      let minL = Infinity;
+      for (let k = i + 1; k <= i + sampleH; k++) {
+        const b = candles[k];
+        if (!b) continue;
+        if (b.high > maxH) maxH = b.high;
+        if (b.low < minL) minL = b.low;
+      }
+      if (!Number.isFinite(maxH) || !Number.isFinite(minL)) continue;
+      const ref5 = candles[Math.max(0, i - 5)].close;
+      const trendUp = c0 >= ref5;
+      const fwdMfePct = trendUp
+        ? Math.max(0, ((maxH - c0) / c0) * 100)
+        : Math.max(0, ((c0 - minL) / c0) * 100);
       const localVol = Math.max(barVols[i] || sigmaBlendBarPct, sigmaBlendBarPct * 0.35, 1e-4);
       const volRatio = Math.max(0.55, Math.min(1.85, sigmaBlendBarPct / localVol));
-      const normAbs = fwdAbsPct * volRatio;
+      const normAbs = fwdMfePct * volRatio;
       const w = Math.exp((-Math.LN2 * (endSampleIdx - i)) / 70);
       samples.push({ val: normAbs, w });
       wSum += w;
@@ -3419,33 +3566,69 @@ export function computeCausalHorizonExpectedMove(
     if (samples.length >= 10 && wSum > 0) {
       weightedMean /= wSum;
       samples.sort((a, b) => a.val - b.val);
-      // Weighted median & 10% upper-trimmed mean reduce sensitivity to earnings/gap outliers
       let cumW = 0;
       let weightedMedian = weightedMean;
+      let p75Sample = weightedMean * 1.35;
+      let foundMed = false;
+      let found75 = false;
       let trimW = 0;
       let trimSum = 0;
       for (const s of samples) {
-        const prevCum = cumW;
         cumW += s.w / wSum;
-        if (prevCum < 0.5 && cumW >= 0.5) {
+        if (!foundMed && cumW >= 0.5) {
           weightedMedian = s.val;
+          foundMed = true;
         }
-        if (cumW <= 0.90) {
+        if (!found75 && cumW >= 0.75) {
+          p75Sample = s.val;
+          found75 = true;
+        }
+        if (cumW <= 0.94) {
           trimW += s.w;
           trimSum += s.w * s.val;
         }
       }
       const trimmedMean = trimW > 0 ? trimSum / trimW : weightedMean;
-      const typicalSampleMove = 0.6 * trimmedMean + 0.4 * weightedMedian;
+      const baseSampleMove = 0.60 * trimmedMean + 0.40 * weightedMedian;
+
+      // Causal expansion check on bars <= lastIdx
+      let tr5 = 0;
+      let tr20 = 0;
+      for (let k = Math.max(0, lastIdx - 19); k <= lastIdx; k++) {
+        const b = candles[k];
+        const pc = k > 0 ? candles[k - 1].close : b.open;
+        const tr = Math.max(b.high - b.low, Math.abs(b.high - pc), Math.abs(b.low - pc));
+        tr20 += tr;
+        if (k > lastIdx - 5) tr5 += tr;
+      }
+      const atr5 = tr5 / Math.max(1, Math.min(5, lastIdx + 1));
+      const atr20 = tr20 / Math.max(1, Math.min(20, lastIdx + 1));
+      const atrExp = atr20 > 0 ? atr5 / atr20 : 1;
+      const curBar = candles[lastIdx];
+      const barThrust = lastAtr > 0 && curBar ? (curBar.high - curBar.low) / lastAtr : 1;
+      const c10 = candles[Math.max(0, lastIdx - 10)]?.close ?? safePrice;
+      const roc10Abs = c10 > 0 ? Math.abs(((safePrice - c10) / c10) * 100) : 0;
+      const expIntensity = Math.max(
+        0,
+        Math.min(
+          1,
+          0.38 * Math.max(0, Math.min(1, (atrExp - 0.96) / 0.52)) +
+            0.34 * Math.max(0, Math.min(1, (barThrust - 0.92) / 1.15)) +
+            0.28 * Math.max(0, Math.min(1, roc10Abs / Math.max(atrPct * 3.2, 0.8)))
+        )
+      );
+      const tailShift = Math.max(0, Math.min(1, (expIntensity - 0.25) / 0.65));
+      const typicalSampleMove =
+        (1 - tailShift) * baseSampleMove + tailShift * (0.45 * baseSampleMove + 0.55 * p75Sample);
       const scaleExp = targetBars > 60 ? 0.48 : 0.5;
-      empiricalScaledAbsPct = typicalSampleMove * Math.pow(targetBars / sampleH, scaleExp);
+      empiricalScaledAbsPct =
+        typicalSampleMove * Math.pow(targetBars / sampleH, scaleExp) * (0.90 + expIntensity * 0.38);
     }
   }
 
-  const baseAbsPct = 0.58 * empiricalScaledAbsPct + 0.42 * analyticAbsPct;
-  // Mild trend efficiency multiplier: persistent trending assets follow through slightly farther than choppy ranges
-  const erBoost = 1 + Math.max(-0.08, Math.min(0.14, (efficiencyRatio - 0.32) * 0.35));
-  const minFloor = 0.35;
+  const baseAbsPct = 0.65 * empiricalScaledAbsPct + 0.35 * analyticAbsPct;
+  const erBoost = 1 + Math.max(-0.08, Math.min(0.14, (efficiencyRatio - 0.32) * 0.32));
+  const minFloor = isIntradayTf ? 0.2 : 0.35;
   return Number(Math.max(minFloor, baseAbsPct * erBoost).toFixed(2));
 }
 
@@ -3474,8 +3657,9 @@ interface ScreenerPreGateCacheRecord {
   htfAligned: boolean;
   validatedReversalAllowed: boolean;
   initialRiskReward: number;
-  bestTargetPct: number;
-  initialSlPct: number | null;
+  bestTargetPct: number | null;
+  initialSlPct: number | null | undefined;
+  reachableSignalsMask?: number;
   preFalsePassed: boolean | null;
   preCriticalFalse: boolean;
   preHardWarnings: boolean;
@@ -4142,23 +4326,188 @@ function wouldFailCachedPreGate(
 ): boolean {
   void market;
   void minAbsScore;
-  if (wantedCalls && !wantedCalls.has('NEUTRAL / WAIT')) {
-    const canMatchWanted =
-      wantedCalls.has(g.preSignal) ||
-      (g.preSignal === 'STRONG BUY' && wantedCalls.has('BUY / BULLISH BIAS')) ||
-      (g.preSignal === 'STRONG SELL' && wantedCalls.has('SELL / BEARISH BIAS'));
-    if (!canMatchWanted) return true;
+  if (wantedCalls) {
+    if (g.reachableSignalsMask !== undefined) {
+      let wantedMask = 0;
+      if (wantedCalls.has('STRONG BUY')) wantedMask |= 1;
+      if (wantedCalls.has('BUY / BULLISH BIAS')) wantedMask |= 2;
+      if (wantedCalls.has('STRONG SELL')) wantedMask |= 4;
+      if (wantedCalls.has('SELL / BEARISH BIAS')) wantedMask |= 8;
+      if (wantedCalls.has('NEUTRAL / WAIT')) wantedMask |= 16;
+      if ((wantedMask & g.reachableSignalsMask) === 0) return true;
+    } else if (!wantedCalls.has('NEUTRAL / WAIT')) {
+      const canMatchWanted =
+        wantedCalls.has(g.preSignal) ||
+        (g.preSignal === 'STRONG BUY' && wantedCalls.has('BUY / BULLISH BIAS')) ||
+        (g.preSignal === 'STRONG SELL' && wantedCalls.has('SELL / BEARISH BIAS'));
+      if (!canMatchWanted) return true;
+    } else if (wantedCalls.size === 1 && g.preSignal !== 'NEUTRAL / WAIT') {
+      return true;
+    }
   }
-  if (targetProfitPct > 0 && g.bestTargetPct < targetProfitPct) return true;
+  if (targetProfitPct > 0 && g.bestTargetPct !== null && g.bestTargetPct < targetProfitPct) return true;
   if (
     maxRiskPct > 0 &&
+    g.initialSlPct !== undefined &&
     (g.initialSlPct === null || !Number.isFinite(g.initialSlPct) || g.initialSlPct <= 0 || g.initialSlPct > maxRiskPct)
   ) {
     return true;
   }
-  if (g.preCriticalFalse) return true;
   void minWinRate;
   return false;
+}
+
+export function computeSignalComparisonTally(params: {
+  row: IndicatorRow;
+  prevRow: IndicatorRow;
+  price: number;
+  htfBias: HTFBias;
+  hasRealVolume: boolean;
+  marketStructure?: MarketStructureAnalysis;
+  mlMetrics?: MLPredictionMetrics;
+  divergence?: 'bullish' | 'bearish' | 'none';
+}): SignalComparisonTally {
+  const { row, price, htfBias, hasRealVolume, marketStructure, mlMetrics, divergence } = params;
+  const bullishSignals: string[] = [];
+  const bearishSignals: string[] = [];
+  const neutralSignals: string[] = [];
+
+  // 1. EMA Stack (EMA9 / EMA21 / EMA50)
+  const e9 = row.ema9 ?? row.emaFast;
+  const e21 = row.emaFast;
+  const e50 = row.emaMid;
+  if (e9 !== undefined && e21 !== undefined) {
+    if (price > e21 && e9 >= e21 && (e50 === undefined || e21 >= e50 * 0.998)) {
+      bullishSignals.push('EMA 9/21/50 Stack');
+    } else if (price < e21 && e9 <= e21 && (e50 === undefined || e21 <= e50 * 1.002)) {
+      bearishSignals.push('EMA 9/21/50 Stack');
+    } else {
+      neutralSignals.push('EMA 9/21/50 Mixed');
+    }
+  }
+
+  // 2. Macro EMA 200 Trend
+  if (row.emaSlow !== undefined && row.emaSlow > 0) {
+    if (price > row.emaSlow) bullishSignals.push('Above EMA200');
+    else if (price < row.emaSlow) bearishSignals.push('Below EMA200');
+    else neutralSignals.push('At EMA200');
+  }
+
+  // 3. Supertrend (10, 3.0)
+  if (row.supertrendBull === true) bullishSignals.push('Supertrend');
+  else if (row.supertrendBull === false) bearishSignals.push('Supertrend');
+
+  // 4. Rolling VWAP
+  if (row.vwap !== undefined && row.vwap > 0) {
+    if (price > row.vwap * 1.0005) bullishSignals.push('Above VWAP');
+    else if (price < row.vwap * 0.9995) bearishSignals.push('Below VWAP');
+    else neutralSignals.push('At VWAP');
+  }
+
+  // 5. ADX Directional Spread (+DI vs -DI)
+  const adx = row.adx ?? 20;
+  const diP = row.diPlus ?? 20;
+  const diM = row.diMinus ?? 20;
+  if (adx >= 13 && diP > diM + 1.5) bullishSignals.push(`ADX +DI (${diP.toFixed(0)} vs ${diM.toFixed(0)})`);
+  else if (adx >= 13 && diM > diP + 1.5) bearishSignals.push(`ADX -DI (${diM.toFixed(0)} vs ${diP.toFixed(0)})`);
+  else neutralSignals.push('ADX Trend Neutral');
+
+  // 6. MACD Signal & Histogram
+  if (row.macd !== undefined && row.macdSig !== undefined) {
+    const hist = row.macdHist ?? row.macd - row.macdSig;
+    if (row.macd > row.macdSig && hist >= 0) bullishSignals.push('MACD Crossover');
+    else if (row.macd < row.macdSig && hist <= 0) bearishSignals.push('MACD Crossover');
+    else if (row.macd > row.macdSig) bullishSignals.push('MACD Above Signal');
+    else if (row.macd < row.macdSig) bearishSignals.push('MACD Below Signal');
+    else neutralSignals.push('MACD Flat');
+  }
+
+  // 7. RSI Momentum, Overbought/Oversold Extremes & Divergence
+  const rsi = row.rsi ?? 50;
+  if (divergence === 'bullish') bullishSignals.push(`RSI ${rsi.toFixed(0)} Bull Div`);
+  else if (divergence === 'bearish') bearishSignals.push(`RSI ${rsi.toFixed(0)} Bear Div`);
+  else if (rsi <= 30) bullishSignals.push(`RSI ${rsi.toFixed(0)} Oversold`);
+  else if (rsi >= 70) bearishSignals.push(`RSI ${rsi.toFixed(0)} Overbought`);
+  else if (rsi >= 52) bullishSignals.push(`RSI ${rsi.toFixed(0)}`);
+  else if (rsi <= 48) bearishSignals.push(`RSI ${rsi.toFixed(0)}`);
+  else neutralSignals.push(`RSI ${rsi.toFixed(0)}`);
+
+  // 8. 10-Bar Price Momentum (ROC10)
+  const roc10 = row.roc10 ?? 0;
+  if (roc10 > 0.35) bullishSignals.push(`ROC10 +${roc10.toFixed(1)}%`);
+  else if (roc10 < -0.35) bearishSignals.push(`ROC10 ${roc10.toFixed(1)}%`);
+  else neutralSignals.push('ROC10 Flat');
+
+  // 9. Volume Flow & Orderflow (OBV + Buyer/Seller Vol)
+  if (hasRealVolume) {
+    let vScore = 0;
+    if (row.obv !== undefined && row.obvEma !== undefined) {
+      if (row.obv > row.obvEma) vScore++;
+      else if (row.obv < row.obvEma) vScore--;
+    }
+    if (row.buyVolPct !== undefined) {
+      if (row.buyVolPct >= 53) vScore++;
+      else if (row.buyVolPct <= 47) vScore--;
+    }
+    if (vScore > 0) bullishSignals.push('OBV & Volume Flow');
+    else if (vScore < 0) bearishSignals.push('OBV & Volume Flow');
+    else neutralSignals.push('Volume Flow Balanced');
+  }
+
+  // 10. Market Structure & Donchian Breakout (BOS / ChoCH / Swing HH-HL / Donchian)
+  let sVote = 0;
+  if (marketStructure) {
+    if (marketStructure.swingTrend === 'BULLISH_HH_HL') sVote++;
+    else if (marketStructure.swingTrend === 'BEARISH_LH_LL') sVote--;
+    if (marketStructure.bos === 'BULLISH') sVote++;
+    else if (marketStructure.bos === 'BEARISH') sVote--;
+    if (marketStructure.choch === 'BULLISH') sVote++;
+    else if (marketStructure.choch === 'BEARISH') sVote--;
+    if (marketStructure.inDemandZone) sVote++;
+    if (marketStructure.inSupplyZone) sVote--;
+  }
+  if (row.brkUp) sVote++;
+  else if (row.brkDn) sVote--;
+  else if (row.donM !== undefined) {
+    if (price > row.donM && (e21 === undefined || price > e21)) sVote++;
+    else if (price < row.donM && (e21 === undefined || price < e21)) sVote--;
+  }
+  if (sVote > 0) bullishSignals.push('Structure & Breakout');
+  else if (sVote < 0) bearishSignals.push('Structure & Breakdown');
+  else neutralSignals.push('Structure Neutral');
+
+  // 11. Higher-Timeframe (MTF) Bias
+  if (htfBias === 'BULLISH') bullishSignals.push('Higher-Timeframe MTF');
+  else if (htfBias === 'BEARISH') bearishSignals.push('Higher-Timeframe MTF');
+  else neutralSignals.push('Higher-Timeframe Neutral');
+
+  // 12. Walk-Forward ML Ensemble Vote
+  if (mlMetrics) {
+    if (mlMetrics.mlBuyProb > mlMetrics.mlSellProb + 3) {
+      bullishSignals.push(`ML Ensemble (${mlMetrics.mlBuyProb}%)`);
+    } else if (mlMetrics.mlSellProb > mlMetrics.mlBuyProb + 3) {
+      bearishSignals.push(`ML Ensemble (${mlMetrics.mlSellProb}%)`);
+    } else {
+      neutralSignals.push('ML Ensemble Neutral');
+    }
+  }
+
+  const bullishCount = bullishSignals.length;
+  const bearishCount = bearishSignals.length;
+  const neutralCount = neutralSignals.length;
+  const winner: SignalComparisonTally['winner'] =
+    bullishCount > bearishCount ? 'BULLISH' : bearishCount > bullishCount ? 'BEARISH' : 'TIE';
+
+  return {
+    bullishCount,
+    bearishCount,
+    neutralCount,
+    totalSignals: bullishCount + bearishCount + neutralCount,
+    bullishSignals,
+    bearishSignals,
+    neutralSignals,
+    winner,
+  };
 }
 
 /**
@@ -4496,8 +4845,6 @@ function runEvaluationPipeline(
   const divergence = detectRSIDivergence(candles, tailRsiSeries, lastIdx, 35);
   const efficiencyRatio = calculateEfficiencyRatioCandles(candles, lastIdx, 10);
 
-  const fib = calculateFibonacci(candles, CFG.FIB_LOOKBACK);
-  const vp = calculateVolumeProfile(candles, CFG.VP_LOOKBACK, CFG.VP_BINS);
   const marketStructure: MarketStructureAnalysis = analyzeMarketStructureAt(
     candles,
     lastIdx,
@@ -4505,16 +4852,6 @@ function runEvaluationPipeline(
     100,
     hasRealVolume,
     lastRelVol
-  );
-  const regimeAnalysis: RegimeAnalysis = detectMarketRegime(
-    lastRow,
-    candles,
-    lastIdx,
-    efficiencyRatio,
-    bbSqueeze,
-    marketStructure,
-    divergence,
-    timeframe
   );
   const mtf: MTFAnalysis = analyzeMultiTimeframe(
     candles,
@@ -4525,6 +4862,127 @@ function runEvaluationPipeline(
     divergence
   );
   const htfBias = mtf.macroBias;
+
+  const avgDollarVol =
+    market === 'stocks' && lastVolMa !== undefined && lastVolMa > 0 ? price * lastVolMa * barsPerDay : 0;
+
+  let screenerForcedDir: 'BUY' | 'SELL' | null = null;
+  let screenerReachableMask = 0;
+  let screenerMaxWinning = 0;
+  let screenerMaxScoreUpper = 2;
+  let screenerForcedHtfAligned = false;
+  let screenerThinLiquidityCap = false;
+
+  if (isScreener) {
+    const preTally = computeSignalComparisonTally({
+      row: lastRow,
+      prevRow,
+      price,
+      htfBias,
+      hasRealVolume,
+      marketStructure,
+      divergence,
+    });
+    const preBull = preTally.bullishCount;
+    const preBear = preTally.bearishCount;
+    screenerThinLiquidityCap =
+      (market === 'stocks' && lastVolMa !== undefined && lastVolMa > 0 && avgDollarVol < 250_000) ||
+      (lastAdx < 10 && !lastRow.brkUp && !lastRow.brkDn);
+
+    const canStrongBuy = !screenerThinLiquidityCap && preBull - preBear >= 1 && preBull >= 3;
+    const canBiasBuy = preBull >= preBear;
+    const canStrongSell = !screenerThinLiquidityCap && preBear - preBull >= 1 && preBear >= 3;
+    const canBiasSell = preBear >= preBull;
+    const canNeutral = Math.abs(preBull - preBear) <= 1;
+
+    if (canStrongBuy) screenerReachableMask |= 1;
+    if (canBiasBuy || canStrongBuy) screenerReachableMask |= 2;
+    if (canStrongSell) screenerReachableMask |= 4;
+    if (canBiasSell || canStrongSell) screenerReachableMask |= 8;
+    if (canNeutral) screenerReachableMask |= 16;
+
+    const matchBuy =
+      (canStrongBuy && (!wantedCalls || wantedCalls.has('STRONG BUY'))) ||
+      ((canBiasBuy || canStrongBuy) && (!wantedCalls || wantedCalls.has('BUY / BULLISH BIAS')));
+    const matchSell =
+      (canStrongSell && (!wantedCalls || wantedCalls.has('STRONG SELL'))) ||
+      ((canBiasSell || canStrongSell) && (!wantedCalls || wantedCalls.has('SELL / BEARISH BIAS')));
+    const matchNeutral =
+      canNeutral &&
+      targetProfitPct === 0 &&
+      maxRiskPct === 0 &&
+      (!wantedCalls || wantedCalls.has('NEUTRAL / WAIT'));
+
+    if (!matchBuy && !matchSell && !matchNeutral) {
+      if (
+        screenerCacheKey &&
+        rawCandles.length >= 30 &&
+        !(cachedEntry?.preGate && cachedEntry.preGate.reachableSignalsMask === undefined)
+      ) {
+        const rawFirst = rawCandles[0];
+        const rawLast = rawCandles[rawCandles.length - 1];
+        setScreenerEvalCache(screenerCacheKey, {
+          timestamp: Date.now(),
+          len: rawCandles.length,
+          firstTime: rawFirst.time,
+          lastTime: rawLast.time,
+          lastClose: rawLast.close,
+          lastVolume: rawLast.volume,
+          isFormingBar: validated.report.isFormingBar,
+          preGate: {
+            isValid: validated.report.isValid,
+            avgDollarVol,
+            lastAdx,
+            coarseRegime: 'DEVELOPING TREND',
+            detailedRegime: 'SIDEWAYS / RANGE',
+            preSignal: 'NEUTRAL / WAIT',
+            preAbsScore: 0,
+            htfBias,
+            htfAligned: false,
+            validatedReversalAllowed: mtf.validatedReversalAllowed,
+            initialRiskReward: 0,
+            bestTargetPct: null,
+            initialSlPct: undefined,
+            reachableSignalsMask: screenerReachableMask,
+            preFalsePassed: true,
+            preCriticalFalse: false,
+            preHardWarnings: false,
+          },
+        });
+      }
+      return null;
+    }
+
+    screenerForcedDir =
+      !matchNeutral && matchBuy !== matchSell ? (matchBuy ? 'BUY' : 'SELL') : null;
+    if (screenerForcedDir !== null && (targetProfitPct > 0 || maxRiskPct > 0)) {
+      screenerMaxWinning = (screenerForcedDir === 'BUY' ? preBull : preBear) + 1;
+      screenerMaxScoreUpper =
+        !screenerThinLiquidityCap && screenerMaxWinning >= 8
+          ? 5
+          : !screenerThinLiquidityCap && screenerMaxWinning >= 5
+          ? 4
+          : 2;
+      screenerForcedHtfAligned =
+        (screenerForcedDir === 'BUY' && htfBias === 'BULLISH') ||
+        (screenerForcedDir === 'SELL' && htfBias === 'BEARISH') ||
+        htfBias === 'NEUTRAL' ||
+        mtf.validatedReversalAllowed;
+    }
+  }
+
+  const fib = calculateFibonacci(candles, CFG.FIB_LOOKBACK);
+  const vp = calculateVolumeProfile(candles, CFG.VP_LOOKBACK, CFG.VP_BINS);
+  const regimeAnalysis: RegimeAnalysis = detectMarketRegime(
+    lastRow,
+    candles,
+    lastIdx,
+    efficiencyRatio,
+    bbSqueeze,
+    marketStructure,
+    divergence,
+    timeframe
+  );
 
   let inFib = false;
   if (fib) {
@@ -4539,21 +4997,25 @@ function runEvaluationPipeline(
 
   const setupType = classifySetupType(lastRow, inFib, inVa, bbSqueeze, divergence, marketStructure);
 
-  const avgDollarVol =
-    market === 'stocks' && lastVolMa !== undefined && lastVolMa > 0 ? price * lastVolMa * barsPerDay : 0;
-
   const savePreGateCache = (
     snapSignal: SignalType,
     snapScore: number,
     htfAlignedVal: boolean,
     rr: number,
-    bestTp: number,
-    initialSlPct: number | null,
+    bestTp: number | null,
+    initialSlPct: number | null | undefined,
     preFalsePassed: boolean | null,
     preHardWarnings: boolean,
-    preCriticalFalse: boolean = false
+    preCriticalFalse: boolean = false,
+    reachableSignalsMask?: number
   ) => {
-    if (!screenerCacheKey || rawCandles.length < 30 || cachedEntry?.preGate) return;
+    if (
+      !screenerCacheKey ||
+      rawCandles.length < 30 ||
+      (cachedEntry?.preGate && cachedEntry.preGate.reachableSignalsMask === undefined)
+    ) {
+      return;
+    }
     const rawFirst = rawCandles[0];
     const rawLast = rawCandles[rawCandles.length - 1];
     setScreenerEvalCache(screenerCacheKey, {
@@ -4578,12 +5040,115 @@ function runEvaluationPipeline(
         initialRiskReward: rr,
         bestTargetPct: bestTp,
         initialSlPct,
+        reachableSignalsMask,
         preFalsePassed,
         preCriticalFalse,
         preHardWarnings,
       },
     });
   };
+
+  // Lossless Screener pre-ML upper-bound risk & Min-Gain check BEFORE RS/Ortho/Snap/ML/Backtest
+  if (isScreener && screenerForcedDir !== null && (targetProfitPct > 0 || maxRiskPct > 0)) {
+    const boundSignal: SignalType =
+      screenerForcedDir === 'BUY'
+        ? screenerMaxScoreUpper >= 3
+          ? 'STRONG BUY'
+          : 'BUY / BULLISH BIAS'
+        : screenerMaxScoreUpper >= 3
+        ? 'STRONG SELL'
+        : 'SELL / BEARISH BIAS';
+    const boundPlan = computeStructuralTradePlan(
+      candles,
+      price,
+      lastAtr,
+      boundSignal,
+      lastRow.emaFast,
+      lastRow.emaMid,
+      lastRow.vwap,
+      fib,
+      vp,
+      tradeStyle,
+      market,
+      screenerMaxScoreUpper
+    );
+
+    if (
+      maxRiskPct > 0 &&
+      (boundPlan.slPct === null || !Number.isFinite(boundPlan.slPct) || boundPlan.slPct <= 0 || boundPlan.slPct > maxRiskPct)
+    ) {
+      savePreGateCache(
+        boundSignal,
+        screenerMaxScoreUpper,
+        screenerForcedHtfAligned,
+        boundPlan.riskReward ?? 0,
+        null,
+        boundPlan.slPct,
+        true,
+        false,
+        false,
+        screenerReachableMask
+      );
+      return null;
+    }
+
+    if (targetProfitPct > 0) {
+      const ubCandExp = computeCausalHorizonExpectedMove(
+        candles,
+        lastIdx,
+        price,
+        lastAtr,
+        timeframe,
+        market,
+        effectiveHoldDays,
+        efficiencyRatio
+      );
+      const ubProj = predictHorizonCalibratedMove({
+        candles,
+        endIdx: lastIdx,
+        price,
+        atr: lastAtr,
+        timeframe,
+        market,
+        holdDays: effectiveHoldDays,
+        efficiencyRatio,
+        relVol: lastRelVol,
+        regime: regimeAnalysis,
+        weightedCompositeScore: 1,
+        direction: screenerForcedDir,
+        convictionProbPct: 95,
+        tp1Pct: boundPlan.tpPct,
+        tp2Pct: boundPlan.tp2Pct,
+        slPct: boundPlan.slPct,
+        avgDailyDollarVolume: avgDollarVol,
+      });
+      const ubMax =
+        ubProj.potentialMaxMovePct ?? (ubProj.expectedMovePct > 0 ? ubProj.expectedMovePct * 1.35 : 0);
+      const ubExpRaw = Math.max(
+        ubProj.expectedMovePct,
+        0.88 * ubProj.expectedMovePct + 0.12 * (1.05 * ubCandExp)
+      );
+      const ubExp = ubMax > 0 ? Math.min(ubExpRaw, ubMax * 0.92) : ubExpRaw;
+      if (
+        ubMax * 1.05 < targetProfitPct ||
+        ubExp * 1.05 < targetProfitPct * 0.25
+      ) {
+        savePreGateCache(
+          boundSignal,
+          screenerMaxScoreUpper,
+          screenerForcedHtfAligned,
+          boundPlan.riskReward ?? 0,
+          Number((ubMax * 1.05).toFixed(2)),
+          boundPlan.slPct,
+          true,
+          false,
+          false,
+          screenerReachableMask
+        );
+        return null;
+      }
+    }
+  }
 
   // Causal non-redundant cross-asset signals (Relative Strength vs SPY, Market Regime Gate)
   const rsSnapshot: RelativeStrengthSnapshot =
@@ -4651,24 +5216,13 @@ function runEvaluationPipeline(
     }
   );
 
-  const htfAligned =
+  let htfAligned =
     (snap.score > 0 && htfBias === 'BULLISH') ||
     (snap.score < 0 && htfBias === 'BEARISH') ||
     htfBias === 'NEUTRAL' ||
     mtf.validatedReversalAllowed;
 
-  if (isScreener && wantedCalls && !wantedCalls.has('NEUTRAL / WAIT')) {
-    const canMatchWanted =
-      wantedCalls.has(snap.signal) ||
-      (snap.signal === 'STRONG BUY' && wantedCalls.has('BUY / BULLISH BIAS')) ||
-      (snap.signal === 'STRONG SELL' && wantedCalls.has('SELL / BEARISH BIAS'));
-    if (!canMatchWanted) {
-      savePreGateCache(snap.signal, snap.score, htfAligned, 0, 0, null, null, false);
-      return null;
-    }
-  }
-
-  // Structural Trade Plan (computed for candidate signal so false-signal filter checks real R:R & targets)
+  // Structural Trade Plan (computed for candidate signal; recomputed if probability reconciliation flips direction)
   const initialPlan = computeStructuralTradePlan(
     candles,
     price,
@@ -4685,7 +5239,6 @@ function runEvaluationPipeline(
     { pocZoneState: snap.pocZoneState, pocTarget: snap.pocTarget }
   );
 
-  const initialRR = initialPlan.riskReward ?? 0;
   const candidateExpectedAbsPct = computeCausalHorizonExpectedMove(
     candles,
     lastIdx,
@@ -4696,61 +5249,6 @@ function runEvaluationPipeline(
     effectiveHoldDays,
     efficiencyRatio
   );
-  const bestTargetPct = Math.max(
-    initialPlan.tpPct ?? 0,
-    initialPlan.tp2Pct ?? 0,
-    candidateExpectedAbsPct * 1.4
-  );
-  const initialSlPct = initialPlan.slPct;
-
-  if (targetProfitPct > 0 && effectiveHoldDays <= 21 && bestTargetPct < targetProfitPct * 0.72) {
-    savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, initialSlPct, null, false);
-    return null;
-  }
-  if (
-    maxRiskPct > 0 &&
-    (initialSlPct === null || !Number.isFinite(initialSlPct) || initialSlPct <= 0 || initialSlPct > maxRiskPct)
-  ) {
-    savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, initialSlPct, null, false);
-    return null;
-  }
-
-  // Early lossless False-Signal check before allocating full indicatorRows or running ML/Backtest.
-  // Only prunes critical structural traps (corrupt data, failed breakout, falling knife, blowoff).
-  if (isScreener && snap.signal !== 'NEUTRAL / WAIT' && wantedCalls && !wantedCalls.has('NEUTRAL / WAIT')) {
-    const preFalseReport = evaluateFalseSignalFilter({
-      signal: snap.signal,
-      row: lastRow,
-      prevRow,
-      regime: regimeAnalysis,
-      structure: marketStructure,
-      mtf,
-      dataIntegrity: validated.report,
-      market,
-      tradeStyle,
-      riskReward: initialPlan.riskReward,
-      tpPct: initialPlan.tpPct,
-      expectedMovePct: 999,
-      trendFeature: ortho.features[0],
-      momentumFeature: ortho.features[2],
-      volumeFeature: ortho.features[3],
-      setupType,
-      revBullHits: snap.framework.trendReversal.bullComponents,
-      revBearHits: snap.framework.trendReversal.bearComponents,
-      pocReversalValidated:
-        snap.pocZoneState === 'BELOW_POC_OVERSOLD' ||
-        snap.pocZoneState === 'ABOVE_POC_OVERBOUGHT' ||
-        snap.pocZoneState === 'AT_POC_REVERSAL',
-      ema200CrossValidated: snap.reversalDetails?.ema200Cross !== 'NONE',
-      avgDailyDollarVolume: avgDollarVol,
-      marketContext,
-    });
-    const criticalPreRejection = hasCriticalFalseSignalRejection(preFalseReport);
-    if (!preFalseReport.passed && criticalPreRejection) {
-      savePreGateCache(snap.signal, snap.score, htfAligned, initialRR, bestTargetPct, initialSlPct, false, false, true);
-      return null;
-    }
-  }
 
   // Now materialize full indicatorRows & series history lazily ONLY for surviving Screener candidates
   if (isScreener) {
@@ -4797,6 +5295,8 @@ function runEvaluationPipeline(
   const selfLearning: SelfLearningReport = selfLearningResult.report;
 
   // Causal Walk-Forward ML Ensemble & OOS Probability Calibration
+  const mlHorizonBars =
+    tradeStyle === 'daytrade' ? Math.min(10, Math.max(5, horizonBarsResolved)) : horizonBarsResolved;
   const { mlMetrics, probabilities, calibration: confidenceCalibration } = runWalkForwardMLPredictor(
     lastIdx,
     indicatorRows,
@@ -4805,10 +5305,134 @@ function runEvaluationPipeline(
     hasRealVolume,
     market,
     candidateExpectedAbsPct,
-    flags.enable52wAndMomentum12_1
+    flags.enable52wAndMomentum12_1,
+    mlHorizonBars
   );
 
+  // Count Bullish vs Bearish Signals & set final signal strictly from whichever side has more signals
+  const initialDirection: 'BUY' | 'SELL' | 'NO TRADE' =
+    snap.score > 0 ? 'BUY' : snap.score < 0 ? 'SELL' : 'NO TRADE';
+  const signalTally = computeSignalComparisonTally({
+    row: lastRow,
+    prevRow,
+    price,
+    htfBias,
+    hasRealVolume,
+    marketStructure,
+    mlMetrics,
+    divergence,
+  });
+
+  const tallyMargin = Math.abs(signalTally.bullishCount - signalTally.bearishCount);
+  const winningSignalCount = Math.max(signalTally.bullishCount, signalTally.bearishCount);
+  const pureMlEdge = mlMetrics.mlBuyProb - mlMetrics.mlSellProb;
+  const mlReliable = mlMetrics.enabled && mlMetrics.oosSamples >= 15;
+
+  const hasTrendEnergy = lastAdx >= 10 || Boolean(lastRow.brkUp || lastRow.brkDn);
+
+  if (signalTally.winner === 'BULLISH') {
+    const isStrongBull =
+      hasTrendEnergy &&
+      ((tallyMargin >= 3 && winningSignalCount >= 5) ||
+        (snap.rawScore >= 1.5 && tallyMargin >= 2 && winningSignalCount >= 4));
+    const moderateBull = mlReliable && mlMetrics.oosAccuracy >= 62 && pureMlEdge <= -25;
+    if (isStrongBull && !moderateBull) {
+      snap.score = Math.min(5, Math.max(3, Math.round(winningSignalCount * 0.55)));
+      snap.signal = 'STRONG BUY';
+    } else {
+      snap.score = tallyMargin >= 2 ? 2 : 1;
+      snap.signal = 'BUY / BULLISH BIAS';
+    }
+    snap.reasons.push(
+      `Signal Comparison: ${signalTally.bullishCount} Bullish vs ${signalTally.bearishCount} Bearish (${signalTally.neutralCount} Neutral)`
+    );
+  } else if (signalTally.winner === 'BEARISH') {
+    const isStrongBear =
+      hasTrendEnergy &&
+      ((tallyMargin >= 3 && winningSignalCount >= 5) ||
+        (snap.rawScore <= -1.5 && tallyMargin >= 2 && winningSignalCount >= 4));
+    const moderateBear = mlReliable && mlMetrics.oosAccuracy >= 62 && pureMlEdge >= 25;
+    if (isStrongBear && !moderateBear) {
+      snap.score = -Math.min(5, Math.max(3, Math.round(winningSignalCount * 0.55)));
+      snap.signal = 'STRONG SELL';
+    } else {
+      snap.score = -(tallyMargin >= 2 ? 2 : 1);
+      snap.signal = 'SELL / BEARISH BIAS';
+    }
+    snap.reasons.push(
+      `Signal Comparison: ${signalTally.bearishCount} Bearish vs ${signalTally.bullishCount} Bullish (${signalTally.neutralCount} Neutral)`
+    );
+  } else {
+    snap.score = 0;
+    snap.signal = 'NEUTRAL / WAIT';
+    snap.reasons.push(
+      `Signal Comparison Tied: ${signalTally.bullishCount} Bullish vs ${signalTally.bearishCount} Bearish`
+    );
+  }
+
+  // Keep BUY / SELL / NO TRADE probabilities aligned with the Bullish vs Bearish winner
+  alignProbabilitiesToSignalTally(
+    probabilities,
+    signalTally.bullishCount,
+    signalTally.bearishCount,
+    signalTally.neutralCount
+  );
+
+  const reconciledDirection: 'BUY' | 'SELL' | 'NO TRADE' =
+    snap.score > 0 ? 'BUY' : snap.score < 0 ? 'SELL' : 'NO TRADE';
+  htfAligned =
+    (snap.score > 0 && htfBias === 'BULLISH') ||
+    (snap.score < 0 && htfBias === 'BEARISH') ||
+    htfBias === 'NEUTRAL' ||
+    mtf.validatedReversalAllowed;
+
+  const activePlan =
+    reconciledDirection === 'NO TRADE'
+      ? {
+          entryZone: null,
+          stopLoss: null,
+          takeProfit: null,
+          takeProfit2: null,
+          tpPct: null,
+          tp2Pct: null,
+          slPct: null,
+          riskReward: null,
+        }
+      : reconciledDirection === initialDirection
+      ? initialPlan
+      : computeStructuralTradePlan(
+          candles,
+          price,
+          lastAtr,
+          snap.signal,
+          lastRow.emaFast,
+          lastRow.emaMid,
+          lastRow.vwap,
+          fib,
+          vp,
+          tradeStyle,
+          market,
+          Math.abs(snap.score),
+          { pocZoneState: snap.pocZoneState, pocTarget: snap.pocTarget }
+        );
+
   // Calibrate horizon expected move vs TP2 ceiling, downside risk & historical MAE
+  const buyProb = probabilities.buyProbability;
+  const sellProb = probabilities.sellProbability;
+  const noTradeProb = probabilities.noTradeProbability;
+  const reconciledConvictionPct =
+    reconciledDirection === 'BUY'
+      ? Math.max(snap.confidence, buyProb)
+      : reconciledDirection === 'SELL'
+      ? Math.max(snap.confidence, sellProb)
+      : noTradeProb;
+  const mlEdgeSignedPct = mlMetrics.enabled
+    ? reconciledDirection === 'BUY'
+      ? mlMetrics.mlBuyProb - mlMetrics.mlSellProb
+      : reconciledDirection === 'SELL'
+      ? mlMetrics.mlSellProb - mlMetrics.mlBuyProb
+      : 0
+    : undefined;
   const projBreakdown = predictHorizonCalibratedMove({
     candles,
     endIdx: lastIdx,
@@ -4821,147 +5445,110 @@ function runEvaluationPipeline(
     relVol: lastRelVol,
     regime: regimeAnalysis,
     weightedCompositeScore: weightedIndicators.compositeScore,
-    direction: probabilities.predictedDirection,
-    convictionProbPct: Math.max(probabilities.buyProbability, probabilities.sellProbability),
-    tp1Pct: initialPlan.tpPct,
-    tp2Pct: initialPlan.tp2Pct,
-    slPct: initialPlan.slPct,
+    direction: reconciledDirection,
+    convictionProbPct: reconciledConvictionPct,
+    tp1Pct: activePlan.tpPct,
+    tp2Pct: activePlan.tp2Pct,
+    slPct: activePlan.slPct,
     avgDailyDollarVolume: avgDollarVol,
+    mlEdgeSignedPct,
+    htfAligned,
   });
+  const catScoreByName: Record<string, number> = {};
+  for (const catItem of weightedIndicators.categories) {
+    catScoreByName[catItem.category] = catItem.deduplicatedScore;
+  }
+  const quantTarget = predictQuantitativeTargetMove({
+    candles,
+    endIdx: lastIdx,
+    price,
+    atr: lastAtr,
+    timeframe,
+    market,
+    holdDays: effectiveHoldDays,
+    marketStructureScore: catScoreByName.marketStructure ?? 0,
+    weightedCompositeScore: weightedIndicators.compositeScore,
+    volumeScore: catScoreByName.volumeAnalysis ?? 0,
+    candlestickScore: catScoreByName.candlestickPatterns ?? 0,
+    momentumScore: catScoreByName.momentum ?? 0,
+  });
+
   probabilities.potentialMaxMovePct =
-    initialPlan.tp2Pct ?? projBreakdown.potentialMaxMovePct ?? probabilities.expectedMovePct;
+    reconciledDirection === 'NO TRADE'
+      ? null
+      : projBreakdown.potentialMaxMovePct ?? projBreakdown.expectedMovePct;
   probabilities.probabilityOfTargetPct = projBreakdown.probabilityOfTargetPct;
   probabilities.predictionMaePct = projBreakdown.predictionMaePct;
+  probabilities.projectedPricePct = quantTarget.signedExpectedMovePct;
 
-  if (
-    effectiveHoldDays <= 21 &&
-    initialPlan.tpPct !== null &&
-    initialPlan.tpPct > 0 &&
-    probabilities.expectedMovePct > initialPlan.tpPct
-  ) {
-    probabilities.expectedMovePct = Number(initialPlan.tpPct.toFixed(2));
-  }
-
-  // Dedicated False-Signal Filtering & Entry Timing Validation
-  const falseSignalReport: FalseSignalReport = evaluateFalseSignalFilter({
-    signal: snap.signal,
-    row: lastRow,
-    prevRow,
-    regime: regimeAnalysis,
-    structure: marketStructure,
-    mtf,
-    dataIntegrity: validated.report,
-    market,
-    tradeStyle,
-    riskReward: initialPlan.riskReward,
-    tpPct: initialPlan.tpPct,
-    expectedMovePct: probabilities.expectedMovePct > 0 ? probabilities.expectedMovePct : candidateExpectedAbsPct,
-    trendFeature: ortho.features[0],
-    momentumFeature: ortho.features[2],
-    volumeFeature: ortho.features[3],
-    setupType,
-    revBullHits: snap.framework.trendReversal.bullComponents,
-    revBearHits: snap.framework.trendReversal.bearComponents,
-    pocReversalValidated:
-      snap.pocZoneState === 'BELOW_POC_OVERSOLD' ||
-      snap.pocZoneState === 'ABOVE_POC_OVERBOUGHT' ||
-      snap.pocZoneState === 'AT_POC_REVERSAL',
-    ema200CrossValidated: snap.reversalDetails?.ema200Cross !== 'NONE',
-    avgDailyDollarVolume: avgDollarVol,
-    marketContext,
-  });
-
-  if (falseSignalReport.cautionFlags.length > 0) {
-    for (const c of falseSignalReport.cautionFlags) {
-      if (!snap.warnings.includes(c)) snap.warnings.push(c);
+  if (reconciledDirection !== 'NO TRADE') {
+    probabilities.predictedDirection = reconciledDirection;
+    const horizonCal = projBreakdown.expectedMovePct > 0 ? projBreakdown.expectedMovePct : candidateExpectedAbsPct;
+    const mlMove = probabilities.expectedMovePct > 0 ? probabilities.expectedMovePct : 0;
+    let blendedMove =
+      projBreakdown.expectedMovePct > 0
+        ? horizonCal
+        : mlMove > 0
+        ? 0.88 * horizonCal + 0.12 * mlMove
+        : horizonCal;
+    if (probabilities.potentialMaxMovePct !== null && probabilities.potentialMaxMovePct > 0) {
+      blendedMove = Math.min(blendedMove, probabilities.potentialMaxMovePct * 0.92);
     }
-  }
-
-  const criticalFalseRejection = hasCriticalFalseSignalRejection(falseSignalReport);
-  if (!falseSignalReport.passed) {
-    for (const reason of falseSignalReport.rejectionReasons) {
-      if (!snap.warnings.includes(reason)) snap.warnings.push(reason);
-    }
-  }
-  if (criticalFalseRejection || snap.signal === 'NEUTRAL / WAIT') {
-    if (snap.signal !== 'NEUTRAL / WAIT') {
-      snap.signal = 'NEUTRAL / WAIT';
-      snap.score = 0;
-    }
+    probabilities.expectedMovePct = Number(Math.max(0.15, blendedMove).toFixed(2));
+  } else {
     probabilities.predictedDirection = 'NO TRADE';
     probabilities.expectedMovePct = 0;
-  } else {
-    // Wire Orthogonal Weighted Indicator System directly into signal qualification
-    const wComp = weightedIndicators.compositeScore;
-    if (snap.signal === 'STRONG BUY' && wComp < -0.08) {
-      if (wComp < -0.25) {
-        snap.signal = 'NEUTRAL / WAIT';
-        snap.score = 0;
-        probabilities.predictedDirection = 'NO TRADE';
-        probabilities.expectedMovePct = 0;
-        snap.warnings.push('Orthogonal weighted indicator composite strongly opposes bullish signal');
-      } else {
-        snap.signal = 'BUY / BULLISH BIAS';
-        if (snap.score > 2) snap.score = 2;
-      }
-    } else if (snap.signal === 'STRONG SELL' && wComp > 0.08) {
-      if (wComp > 0.25) {
-        snap.signal = 'NEUTRAL / WAIT';
-        snap.score = 0;
-        probabilities.predictedDirection = 'NO TRADE';
-        probabilities.expectedMovePct = 0;
-        snap.warnings.push('Orthogonal weighted indicator composite strongly opposes bearish signal');
-      } else {
-        snap.signal = 'SELL / BEARISH BIAS';
-        if (snap.score < -2) snap.score = -2;
+    probabilities.potentialMaxMovePct = null;
+  }
+
+  const plan = activePlan;
+
+  // Lossless Screener early-exit right before running backtest & desk summary
+  if (isScreener) {
+    const calMaxTargetPct =
+      probabilities.potentialMaxMovePct ??
+      (probabilities.expectedMovePct > 0 ? probabilities.expectedMovePct * 1.35 : 0);
+    const finalSlPct = plan.slPct;
+    let skipScreenerBacktest = false;
+
+    if (wantedCalls) {
+      if (!wantedCalls.has('NEUTRAL / WAIT')) {
+        const canMatchWanted =
+          wantedCalls.has(snap.signal) ||
+          (snap.signal === 'STRONG BUY' && wantedCalls.has('BUY / BULLISH BIAS')) ||
+          (snap.signal === 'STRONG SELL' && wantedCalls.has('SELL / BEARISH BIAS'));
+        if (!canMatchWanted) skipScreenerBacktest = true;
+      } else if (wantedCalls.size === 1 && snap.signal !== 'NEUTRAL / WAIT') {
+        skipScreenerBacktest = true;
       }
     }
-
-    if (snap.signal !== 'NEUTRAL / WAIT' && mlMetrics.enabled && mlMetrics.oosSamples >= 15) {
-      const mlDir = probabilities.predictedDirection;
-      const ruleIsBuy = snap.score > 0;
-      const ruleIsSell = snap.score < 0;
-      const absSnapScore = Math.abs(snap.score);
-      const mlStronglyNeutral =
-        mlMetrics.oosAccuracy >= 58 &&
-        mlDir === 'NO TRADE' &&
-        (probabilities.noTradeProbability >= 80 ||
-          (absSnapScore <= 1 && probabilities.noTradeProbability >= 72));
-      const mlOpposesDirection =
-        mlMetrics.oosAccuracy >= 62 &&
-        ((absSnapScore < 4 &&
-          ((ruleIsBuy &&
-            mlDir === 'SELL' &&
-            probabilities.sellProbability >= probabilities.buyProbability + 22) ||
-            (ruleIsSell &&
-              mlDir === 'BUY' &&
-              probabilities.buyProbability >= probabilities.sellProbability + 22))) ||
-          (absSnapScore >= 4 &&
-            mlMetrics.oosAccuracy >= 66 &&
-            ((ruleIsBuy &&
-              mlDir === 'SELL' &&
-              probabilities.sellProbability >= probabilities.buyProbability + 25) ||
-              (ruleIsSell &&
-                mlDir === 'BUY' &&
-                probabilities.buyProbability >= probabilities.sellProbability + 25))));
-
-      if (mlStronglyNeutral) {
-        snap.signal = 'NEUTRAL / WAIT';
-        snap.score = 0;
-        probabilities.predictedDirection = 'NO TRADE';
-        probabilities.expectedMovePct = 0;
-        snap.warnings.push(
-          `Walk-forward ML calibrated ${probabilities.noTradeProbability}% NO TRADE probability`
-        );
-      } else if (mlOpposesDirection) {
-        snap.signal = 'NEUTRAL / WAIT';
-        snap.score = 0;
-        probabilities.predictedDirection = 'NO TRADE';
-        probabilities.expectedMovePct = 0;
-        snap.warnings.push(
-          `Walk-forward ML leans ${mlDir} against rule bias — setup withheld for consistency`
-        );
-      }
+    if (
+      !skipScreenerBacktest &&
+      targetProfitPct > 0 &&
+      (calMaxTargetPct < targetProfitPct || (probabilities.expectedMovePct ?? 0) < targetProfitPct * 0.25)
+    ) {
+      skipScreenerBacktest = true;
+    }
+    if (
+      !skipScreenerBacktest &&
+      maxRiskPct > 0 &&
+      (finalSlPct === null || !Number.isFinite(finalSlPct) || finalSlPct <= 0 || finalSlPct > maxRiskPct)
+    ) {
+      skipScreenerBacktest = true;
+    }
+    if (skipScreenerBacktest) {
+      savePreGateCache(
+        snap.signal,
+        snap.score,
+        htfAligned,
+        plan.riskReward ?? 0,
+        calMaxTargetPct,
+        finalSlPct,
+        true,
+        hasHardRiskWarnings(snap.warnings),
+        false
+      );
+      return null;
     }
   }
 
@@ -4991,21 +5578,6 @@ function runEvaluationPipeline(
     market
   );
 
-  // Re-align trade plan if signal was filtered down to NEUTRAL / WAIT
-  const plan =
-    snap.signal === 'NEUTRAL / WAIT'
-      ? {
-          entryZone: null,
-          stopLoss: null,
-          takeProfit: null,
-          takeProfit2: null,
-          tpPct: null,
-          tp2Pct: null,
-          slPct: null,
-          riskReward: null,
-        }
-      : initialPlan;
-
   // Calibrate Final Confidence
   const dirMlProb =
     snap.score > 0
@@ -5023,6 +5595,7 @@ function runEvaluationPipeline(
       : snap.score < 0
       ? Math.max(0, Math.min(100, 50 - weightedIndicators.compositeScore * 65))
       : 40;
+  const tallyDominanceScore = Math.min(95, 52 + tallyMargin * 6);
 
   let finalConfidence =
     snap.signal === 'NEUTRAL / WAIT'
@@ -5030,7 +5603,7 @@ function runEvaluationPipeline(
       : Math.round(
           0.42 * snap.confidence +
             0.25 * mlDirectionalConviction +
-            0.15 * falseSignalReport.entryQualityScore +
+            0.15 * tallyDominanceScore +
             0.18 * weightedAgreementScore
         );
 
@@ -5040,16 +5613,30 @@ function runEvaluationPipeline(
 
   if (snap.signal !== 'NEUTRAL / WAIT') {
     const d21Last = lastRow.emaFast !== undefined && lastAtr > 0 ? (price - lastRow.emaFast) / lastAtr : 0;
+    const d200Last = lastRow.emaSlow !== undefined && lastAtr > 0 ? (price - lastRow.emaSlow) / lastAtr : 0;
     const prevRsiLast = prevRow.rsi ?? lastRsi;
+    const isIntraday = tradeStyle === 'daytrade';
     if (snap.score > 0) {
-      if (lastRsi >= 62 && lastRsi <= 77 && d21Last <= 2.9) finalConfidence += 7;
-      else if (lastRsi < 60 && !lastRow.brkUp) finalConfidence -= 10;
-      else if (lastRsi < 62 && lastRsi < prevRsiLast && !lastRow.brkUp) finalConfidence -= 6;
-      if (probabilities.buyProbability >= 56 && weightedIndicators.compositeScore >= 0.2) finalConfidence += 5;
+      const mlBullSupport =
+        mlMetrics.enabled && mlMetrics.oosAccuracy >= 55 && probabilities.buyProbability >= probabilities.sellProbability + 10;
+      if (lastRsi >= 58 && lastRsi <= 76 && d21Last <= (isIntraday ? 1.45 : 1.95) && d200Last <= (isIntraday ? 2.8 : 3.6)) {
+        finalConfidence += 7;
+      } else if (lastRsi < 50 && !lastRow.brkUp && !mlBullSupport) {
+        finalConfidence -= 6;
+      } else if (lastRsi < 56 && lastRsi < prevRsiLast && !lastRow.brkUp && !mlBullSupport) {
+        finalConfidence -= 3;
+      }
+      if (!isIntraday && d21Last > 2.25) {
+        finalConfidence -= 6;
+      }
+      if (isIntraday && (d200Last > 3.1 || d21Last > 1.65)) {
+        finalConfidence -= 7;
+      }
+      if (probabilities.buyProbability >= 52 && weightedIndicators.compositeScore >= 0.15) finalConfidence += 5;
     } else if (snap.score < 0) {
-      if (lastAdx >= 24 && lastRsi >= 37 && lastRsi <= 56) finalConfidence += 6;
-      else if (lastAdx < 21 || lastRsi < 35) finalConfidence -= 9;
-      if (probabilities.sellProbability >= 56 && weightedIndicators.compositeScore <= -0.2) finalConfidence += 5;
+      if (lastAdx >= 18 && (isIntraday ? lastRsi <= 56 && lastRsi >= 36 : lastRsi >= 36 && lastRsi <= 58)) finalConfidence += 6;
+      else if (lastAdx < 16 || lastRsi < 34) finalConfidence -= 6;
+      if (probabilities.sellProbability >= 52 && weightedIndicators.compositeScore <= -0.15) finalConfidence += 5;
     }
   }
 
@@ -5058,22 +5645,28 @@ function runEvaluationPipeline(
     snap.warnings.push(`Elevated ML overfitting gap (${mlMetrics.overfittingGap}% IS-OOS)`);
   }
   if (mlMetrics.enabled && mlMetrics.oosSamples >= 20 && snap.signal !== 'NEUTRAL / WAIT') {
+    const rawMlDir =
+      mlMetrics.mlBuyProb > mlMetrics.mlSellProb + 5
+        ? 'BUY'
+        : mlMetrics.mlSellProb > mlMetrics.mlBuyProb + 5
+        ? 'SELL'
+        : 'NEUTRAL';
     const mlAgrees =
-      (snap.score > 0 && probabilities.predictedDirection === 'BUY') ||
-      (snap.score < 0 && probabilities.predictedDirection === 'SELL');
+      (snap.score > 0 && rawMlDir === 'BUY') ||
+      (snap.score < 0 && rawMlDir === 'SELL');
     const mlOpposes =
       (snap.score > 0 &&
-        probabilities.predictedDirection === 'SELL' &&
-        probabilities.sellProbability >= probabilities.buyProbability + 10) ||
+        rawMlDir === 'SELL' &&
+        mlMetrics.mlSellProb >= mlMetrics.mlBuyProb + 10) ||
       (snap.score < 0 &&
-        probabilities.predictedDirection === 'BUY' &&
-        probabilities.buyProbability >= probabilities.sellProbability + 10);
+        rawMlDir === 'BUY' &&
+        mlMetrics.mlBuyProb >= mlMetrics.mlSellProb + 10);
     if (mlAgrees && mlMetrics.oosAccuracy >= 55 && mlMetrics.brierScore <= 0.24) {
       finalConfidence = Math.min(95, finalConfidence + 5);
     } else if (mlOpposes && mlMetrics.oosAccuracy >= 54) {
       finalConfidence = Math.max(20, finalConfidence - 7);
       snap.warnings.push(
-        `ML Walk-Forward model leans ${probabilities.predictedDirection} (${mlMetrics.oosAccuracy}% OOS)`
+        `ML Walk-Forward model leans ${rawMlDir} (${mlMetrics.oosAccuracy}% OOS)`
       );
     }
   }
@@ -5095,13 +5688,20 @@ function runEvaluationPipeline(
         `Thin liquidity ($${Math.max(1, Math.round(avgDollarVol / 1000))}k/day avg dollar vol) — elevated slippage risk`
       );
       finalConfidence = Math.max(20, finalConfidence - 12);
+      if (snap.signal === 'STRONG BUY') {
+        snap.signal = 'BUY / BULLISH BIAS';
+        snap.score = Math.min(2, snap.score);
+      } else if (snap.signal === 'STRONG SELL') {
+        snap.signal = 'SELL / BEARISH BIAS';
+        snap.score = Math.max(-2, snap.score);
+      }
     }
   }
 
   finalConfidence = Math.round(Math.max(15, Math.min(95, finalConfidence)));
 
   const absScoreFinal = Math.abs(snap.score);
-  const confFloorForStrong = absScoreFinal >= 4 ? 54 : 58;
+  const confFloorForStrong = absScoreFinal >= 4 ? 32 : 36;
   if (
     finalConfidence < confFloorForStrong &&
     (snap.signal === 'STRONG BUY' || snap.signal === 'STRONG SELL')
@@ -5121,28 +5721,6 @@ function runEvaluationPipeline(
     lastRow.macdSig,
     lastAdx
   );
-
-  const orderExecution = computeOrderExecution({
-    price,
-    atr: lastAtr,
-    signal: snap.signal,
-    setupType,
-    tradeStyle,
-    market,
-    entryZone: plan.entryZone,
-    takeProfit: plan.takeProfit,
-    stopLoss: plan.stopLoss,
-    emaFast: lastRow.emaFast,
-    vwap: lastRow.vwap,
-    entryTimingLabel: falseSignalReport.entryTimingLabel,
-    entryConfluence,
-    relVol: Number(lastRelVol.toFixed(2)),
-    bbSqueeze,
-    volatilityRating: regimeAnalysis.volatilityRating,
-    fib,
-    vp,
-    lastCandle: lastRow,
-  });
 
   const deskSummary = buildQuantitativeDeskSummary(
     symbol,
@@ -5164,8 +5742,7 @@ function runEvaluationPipeline(
     snap.warnings,
     backtestResult,
     probabilities,
-    mlMetrics,
-    orderExecution
+    mlMetrics
   );
 
   const result: EvaluationResult = {
@@ -5196,10 +5773,9 @@ function runEvaluationPipeline(
     mtf,
     marketStructure,
     probabilities,
+    signalTally,
     mlMetrics,
-    falseSignalReport,
     dataIntegrity: validated.report,
-    orderExecution,
     framework: snap.framework,
     reversalDetails: snap.reversalDetails,
     relVol: Number(lastRelVol.toFixed(2)),

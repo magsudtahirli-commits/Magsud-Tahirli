@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, Search, LineChart, Bell, Info, Plus, X, History, Clock, Building2, Newspaper } from 'lucide-react';
+import { Activity, Search, LineChart, Info, Plus, X, History, Clock, Building2, Newspaper } from 'lucide-react';
 import { WorkspaceTab, WorkspaceTabKind } from '../types/market';
 import { getAsOfMs } from '../engine/timeTravel';
 import TimeTravelPanel, { useTimeTravel } from './TimeTravelPanel';
@@ -32,8 +32,6 @@ function normalizeTimeSec(t: string): string {
 interface HeaderProps {
   tabs: WorkspaceTab[];
   activeTabId: string;
-  watchlistCount?: number;
-  unreadNotificationsCount?: number;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onAddTab: (kind: WorkspaceTabKind) => void;
@@ -43,8 +41,6 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   tabs,
   activeTabId,
-  watchlistCount = 0,
-  unreadNotificationsCount = 0,
   onSelectTab,
   onCloseTab,
   onAddTab,
@@ -167,22 +163,6 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onAddTab('watchlist')}
-            className="flex-1 sm:flex-initial justify-center px-2 py-1 bg-[#141722] hover:bg-[#1b2130] border border-[#252d3e] hover:border-amber-500/40 rounded text-[10px] text-slate-200 font-mono inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            title="Open Watchlist & Signal Change Notifications"
-          >
-            <Bell className="w-2.5 h-2.5 text-amber-400 shrink-0" />
-            <span>
-              Watchlist
-              {unreadNotificationsCount > 0
-                ? ` (${unreadNotificationsCount} new)`
-                : watchlistCount > 0
-                ? ` (${watchlistCount})`
-                : ''}
-            </span>
-          </button>
-          <button
-            type="button"
             onClick={onOpenSpecs}
             aria-label="Engine Rules"
             className="hidden sm:flex px-2 py-1 bg-[#141722] hover:bg-[#1a1f2e] border border-[#232938] rounded text-[10px] text-slate-300 font-mono items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -212,8 +192,6 @@ export const Header: React.FC<HeaderProps> = ({
             const Icon =
               tab.kind === 'screener'
                 ? Search
-                : tab.kind === 'watchlist'
-                ? Bell
                 : tab.kind === 'fundamental_screener' || tab.kind === 'fundamental_analyzer'
                 ? Building2
                 : tab.kind === 'premarket_news'
@@ -240,7 +218,7 @@ export const Header: React.FC<HeaderProps> = ({
                       isActive
                         ? tab.kind === 'screener' || tab.kind === 'fundamental_screener'
                           ? 'text-emerald-400'
-                          : tab.kind === 'watchlist' || tab.kind === 'premarket_news'
+                          : tab.kind === 'premarket_news'
                           ? 'text-amber-400'
                           : 'text-cyan-400'
                         : 'text-slate-500'
