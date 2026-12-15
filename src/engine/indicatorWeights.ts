@@ -44,6 +44,9 @@ function finiteOr(v: number | null | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
+const round3 = (v: number): number => Math.round(v * 1000) / 1000;
+const round4 = (v: number): number => Math.round(v * 10000) / 10000;
+
 export function normalizeWeightMap(
   raw: Record<IndicatorWeightCategory, number>
 ): Record<IndicatorWeightCategory, number> {
@@ -57,7 +60,7 @@ export function normalizeWeightMap(
   const denom = sum > 0 ? sum : 1;
   const normalized = { ...positive };
   for (const cat of CATEGORIES) {
-    normalized[cat] = Number((positive[cat] / denom).toFixed(4));
+    normalized[cat] = round4(positive[cat] / denom);
   }
   return normalized;
 }
@@ -186,7 +189,7 @@ export function getAdaptiveWeightsForCondition(
     }
     const denom = sum > 0 ? sum : 1;
     for (const c of activeCats) {
-      fxNorm[c] = Number((fxNorm[c] / denom).toFixed(4));
+      fxNorm[c] = round4(fxNorm[c] / denom);
     }
     return fxNorm;
   }
@@ -446,8 +449,8 @@ export function computeCategoryScoresAt(
   return {
     scores: {
       marketStructure: {
-        raw: Number(msNorm.toFixed(3)),
-        deduplicated: Number(msDedup.toFixed(3)),
+        raw: round3(msNorm),
+        deduplicated: round3(msDedup),
         note: bothBreakoutSignals
           ? 'BOS & Donchian breakout de-duplicated'
           : msSubCount > 2
@@ -455,27 +458,27 @@ export function computeCategoryScoresAt(
           : undefined,
       },
       trendConfirmation: {
-        raw: Number(trendRaw.toFixed(3)),
-        deduplicated: Number(trendDedup.toFixed(3)),
+        raw: round3(trendRaw),
+        deduplicated: round3(trendDedup),
         note: 'EMA(9/21/50/200) + Supertrend clustered into single vote + ADX',
       },
       volumeAnalysis: {
-        raw: Number(volRaw.toFixed(3)),
-        deduplicated: Number(volDedup.toFixed(3)),
+        raw: round3(volRaw),
+        deduplicated: round3(volDedup),
         note: volNote,
       },
       momentum: {
-        raw: Number(momRaw.toFixed(3)),
-        deduplicated: Number(momDedup.toFixed(3)),
+        raw: round3(momRaw),
+        deduplicated: round3(momDedup),
         note: oscSameSign ? 'MACD & ROC10 collinearity damped' : 'RSI & StochRSI merged',
       },
       volatility: {
-        raw: Number(volaNorm.toFixed(3)),
-        deduplicated: Number(volaNorm.toFixed(3)),
+        raw: round3(volaNorm),
+        deduplicated: round3(volaNorm),
       },
       candlestickPatterns: {
-        raw: Number(candleNorm.toFixed(3)),
-        deduplicated: Number(candleDedup.toFixed(3)),
+        raw: round3(candleNorm),
+        deduplicated: round3(candleDedup),
         note: candleTags > 1 ? `${candleTags} patterns capped to single candle vote` : undefined,
       },
     },
@@ -565,15 +568,25 @@ export function estimateCausalCategoryPrior(
   let candWins = 0;
   let candTot = 0;
   for (let b = splitBar + 1; b <= maxTrainBar; b++) {
-    const bRes = evalSample(b, false, BASE_INDICATOR_WEIGHTS);
-    if (bRes.hit !== null) {
-      baseTot++;
-      if (bRes.hit) baseWins++;
+    const entry = candles[b].close;
+    const future = candles[b + horizonBars].close;
+    if (entry <= 0 || future <= 0) continue;
+    const { scores } = computeCategoryScoresAt(b, rows, candles, hasRealVolume);
+    const ret = (future - entry) / entry;
+    let baseComp = 0;
+    let candComp = 0;
+    for (const cat of CATEGORIES) {
+      const s = scores[cat].deduplicated;
+      baseComp += BASE_INDICATOR_WEIGHTS[cat] * s;
+      candComp += normalizedCand[cat] * s;
     }
-    const cRes = evalSample(b, false, normalizedCand);
-    if (cRes.hit !== null) {
+    if (Math.abs(baseComp) >= 0.12) {
+      baseTot++;
+      if (Math.sign(baseComp) === Math.sign(ret)) baseWins++;
+    }
+    if (Math.abs(candComp) >= 0.12) {
       candTot++;
-      if (cRes.hit) candWins++;
+      if (Math.sign(candComp) === Math.sign(ret)) candWins++;
     }
   }
 

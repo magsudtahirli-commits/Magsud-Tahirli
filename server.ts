@@ -233,7 +233,7 @@ async function startServer() {
   app.get('/api/universe', async (_req, res) => {
     try {
       const summary = await getUniverseSummary();
-      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.setHeader('Cache-Control', summary.totalStocks > 500 ? 'public, max-age=300' : 'no-store');
       return res.json(summary);
     } catch (err: any) {
       console.error('Error in /api/universe:', err);

@@ -792,15 +792,22 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       )}
                     </div>
                     <div className="text-[9px] text-slate-400 font-mono mt-0.5 truncate tabular-nums">
-                      {projectedMove?.direction === 'FLAT'
-                        ? projectedMove.subtext
-                        : projectedMove?.extendedPrice != null && projectedMove?.extendedMovePct != null
-                        ? `Max ${projectedMove.direction === 'UP' ? 'Target' : 'Drop'}: ${formatPrice(projectedMove.extendedPrice)} (${
-                            projectedMove.extendedMovePct > 0 ? '+' : ''
-                          }${projectedMove.extendedMovePct.toFixed(1)}%)`
-                        : projectedMove
-                        ? projectedMove.subtext
-                        : 'No directional move'}
+                      {projectedMove?.direction === 'FLAT' ? (
+                        projectedMove.subtext
+                      ) : (
+                        <>
+                          {data.probabilities?.projectedTargetSource
+                            ? `${data.probabilities.projectedTargetSource} · `
+                            : ''}
+                          {projectedMove?.extendedPrice != null && projectedMove?.extendedMovePct != null
+                            ? `Max ${projectedMove.direction === 'UP' ? 'Target' : 'Drop'}: ${formatPrice(projectedMove.extendedPrice)} (${
+                                projectedMove.extendedMovePct > 0 ? '+' : ''
+                              }${projectedMove.extendedMovePct.toFixed(1)}%)`
+                            : projectedMove
+                            ? projectedMove.subtext
+                            : 'No directional move'}
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>

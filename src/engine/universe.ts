@@ -321,8 +321,9 @@ export interface UniverseLoadResult {
   fetchedAt: number;
 }
 
-const UNIVERSE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
-let universeCache: UniverseLoadResult | null = null;
+const UNIVERSE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes for live network merge
+const SNAPSHOT_ONLY_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes when only bundled snapshot loaded
+let universeCache: (UniverseLoadResult & { expiresAt?: number }) | null = null;
 let inflightUniverseLoad: Promise<UniverseLoadResult> | null = null;
 
 async function fetchWholeUniverseFromNasdaqApi(): Promise<StockUniverseItem[] | null> {
@@ -335,7 +336,7 @@ async function fetchWholeUniverseFromNasdaqApi(): Promise<StockUniverseItem[] | 
         Origin: 'https://www.nasdaq.com',
         Referer: 'https://www.nasdaq.com/market-activity/stocks/screener',
       },
-      signal: AbortSignal.timeout(9500),
+      signal: AbortSignal.timeout(6500),
     });
     if (!res.ok) return null;
     const json: any = await res.json();
@@ -365,11 +366,11 @@ async function fetchWholeUniverseFromNasdaqTrader(): Promise<StockUniverseItem[]
     const [nasdaqRes, otherRes] = await Promise.all([
       fetch('https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt', {
         headers,
-        signal: AbortSignal.timeout(8500),
+        signal: AbortSignal.timeout(6500),
       }),
       fetch('https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt', {
         headers,
-        signal: AbortSignal.timeout(8500),
+        signal: AbortSignal.timeout(6500),
       }),
     ]);
 
@@ -426,6 +427,44 @@ async function fetchWholeUniverseFromNasdaqTrader(): Promise<StockUniverseItem[]
   }
 }
 
+async function fetchWholeUniverseFromGitHubMirror(): Promise<StockUniverseItem[] | null> {
+  try {
+    const urls = [
+      'https://raw.githubusercontent.com/rreichel3/US-Stock-Symbols/main/nasdaq/nasdaq_full_tickers.json',
+      'https://raw.githubusercontent.com/rreichel3/US-Stock-Symbols/main/nyse/nyse_full_tickers.json',
+      'https://raw.githubusercontent.com/rreichel3/US-Stock-Symbols/main/amex/amex_full_tickers.json',
+    ];
+    const settled = await Promise.allSettled(
+      urls.map(async (u) => {
+        const res = await fetch(u, { signal: AbortSignal.timeout(5500) });
+        if (!res.ok) return [];
+        const rows: any = await res.json();
+        return Array.isArray(rows) ? rows : [];
+      })
+    );
+    const parsed: StockUniverseItem[] = [];
+    for (const s of settled) {
+      if (s.status !== 'fulfilled') continue;
+      for (const r of s.value) {
+        if (!r || !r.symbol) continue;
+        parsed.push({
+          Symbol: String(r.symbol || ''),
+          Name: String(r.name || ''),
+          Sector: String(r.sector || 'Unknown') || 'Unknown',
+          Industry: String(r.industry || 'Unknown') || 'Unknown',
+          Price: parseNumberField(r.lastsale),
+          Volume: parseNumberField(r.volume),
+          MarketCap: parseNumberField(r.marketCap),
+        });
+      }
+    }
+    const cleaned = cleanUniverseItems(parsed);
+    return cleaned.length > 500 ? cleaned : null;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchWholeUniverseFromSecEdgar(): Promise<StockUniverseItem[] | null> {
   try {
     const res = await fetch('https://www.sec.gov/files/company_tickers.json', {
@@ -433,7 +472,7 @@ async function fetchWholeUniverseFromSecEdgar(): Promise<StockUniverseItem[] | n
         'User-Agent': 'MaqsudTradingAI/2.0 (market-screener@maqsudtrading.ai)',
         Accept: 'application/json',
       },
-      signal: AbortSignal.timeout(8500),
+      signal: AbortSignal.timeout(6500),
     });
     if (!res.ok) return null;
     const raw: any = await res.json();
@@ -453,9 +492,52 @@ async function fetchWholeUniverseFromSecEdgar(): Promise<StockUniverseItem[] | n
   }
 }
 
+export async function loadBundledWholeUniverseSnapshot(): Promise<StockUniverseItem[]> {
+  if (typeof window !== 'undefined') return [];
+  try {
+    const fsMod = 'node:fs';
+    const pathMod = 'node:path';
+    const urlMod = 'node:url';
+    const zlibMod = 'node:zlib';
+    const [fs, path, url, zlib] = await Promise.all([
+      import(/* @vite-ignore */ fsMod),
+      import(/* @vite-ignore */ pathMod),
+      import(/* @vite-ignore */ urlMod),
+      import(/* @vite-ignore */ zlibMod),
+    ]);
+    const currentDir = path.dirname(url.fileURLToPath(import.meta.url));
+    const candidates = [
+      path.resolve(currentDir, 'us_universe_snapshot.json.gz'),
+      path.resolve(process.cwd(), 'src/engine/us_universe_snapshot.json.gz'),
+    ];
+    const filePath = candidates.find((p: string) => fs.existsSync(p));
+    if (!filePath) return [];
+    const gz = fs.readFileSync(filePath);
+    const rows = JSON.parse(zlib.gunzipSync(gz).toString('utf8'));
+    if (!Array.isArray(rows)) return [];
+    const items: StockUniverseItem[] = [];
+    for (const r of rows) {
+      if (!Array.isArray(r) || !r[0]) continue;
+      items.push({
+        Symbol: String(r[0]),
+        Name: String(r[1] || r[0]),
+        Sector: String(r[2] || 'Unknown'),
+        Industry: String(r[3] || 'Unknown'),
+        Price: typeof r[4] === 'number' && r[4] > 0 ? r[4] : undefined,
+        Volume: typeof r[5] === 'number' && r[5] > 0 ? r[5] : undefined,
+        MarketCap: typeof r[6] === 'number' && r[6] > 0 ? r[6] : undefined,
+      });
+    }
+    return items;
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Load the ENTIRE US stock market universe (~10,000–14,000+ exchange-listed stocks, ADRs & ETFs)
- * by merging Nasdaq API (metadata/volume), NasdaqTrader (NASDAQ + NYSE/AMEX/ARCA), and SEC EDGAR.
+ * Load the ENTIRE US stock market universe (~10,000–15,600+ exchange-listed stocks, ADRs & ETFs)
+ * by merging Nasdaq API (metadata/volume), NasdaqTrader (NASDAQ + NYSE/AMEX/ARCA),
+ * GitHub CDN mirror, SEC EDGAR, and the server-side bundled 15k+ ticker snapshot.
  */
 export async function loadWholeUSStockUniverse(forceRefresh = false): Promise<UniverseLoadResult> {
   // Browser bundle falls back to static directory (server handles live cross-origin calls)
@@ -467,7 +549,11 @@ export async function loadWholeUSStockUniverse(forceRefresh = false): Promise<Un
     };
   }
 
-  if (!forceRefresh && universeCache && Date.now() - universeCache.fetchedAt < UNIVERSE_CACHE_TTL_MS) {
+  if (
+    !forceRefresh &&
+    universeCache &&
+    Date.now() < (universeCache.expiresAt ?? universeCache.fetchedAt + UNIVERSE_CACHE_TTL_MS)
+  ) {
     return universeCache;
   }
 
@@ -477,47 +563,57 @@ export async function loadWholeUSStockUniverse(forceRefresh = false): Promise<Un
 
   inflightUniverseLoad = (async (): Promise<UniverseLoadResult> => {
     try {
-      const [nasdaqRes, traderRes, secRes] = await Promise.allSettled([
+      const [nasdaqRes, traderRes, githubRes, secRes, bundledRes] = await Promise.allSettled([
         fetchWholeUniverseFromNasdaqApi(),
         fetchWholeUniverseFromNasdaqTrader(),
+        fetchWholeUniverseFromGitHubMirror(),
         fetchWholeUniverseFromSecEdgar(),
+        loadBundledWholeUniverseSnapshot(),
       ]);
 
       const nasdaqApiStocks = nasdaqRes.status === 'fulfilled' ? nasdaqRes.value : null;
       const traderStocks = traderRes.status === 'fulfilled' ? traderRes.value : null;
+      const githubStocks = githubRes.status === 'fulfilled' ? githubRes.value : null;
       const secStocks = secRes.status === 'fulfilled' ? secRes.value : null;
+      const bundledStocks = bundledRes.status === 'fulfilled' ? bundledRes.value : [];
 
-      // Priority order preserves richest Sector/Industry/Price/Volume metadata first
+      // Priority order preserves richest live Sector/Industry/Price/Volume metadata first,
+      // then fills in full 15k+ ticker coverage via bundled snapshot even if Cloud Run blocks Nasdaq/SEC
       const combined = cleanUniverseItems([
         ...(nasdaqApiStocks || []),
         ...(traderStocks || []),
+        ...(githubStocks || []),
         ...(secStocks || []),
+        ...bundledStocks,
         ...US_MARKET_DIRECTORY,
       ]);
 
-      const activeSources = [nasdaqApiStocks, traderStocks, secStocks].filter(Boolean).length;
+      const liveSourcesCount = [nasdaqApiStocks, traderStocks, githubStocks, secStocks].filter(Boolean).length;
       if (combined.length > US_MARKET_DIRECTORY.length) {
         const source: UniverseLoadResult['source'] =
-          activeSources >= 2
+          liveSourcesCount >= 2 || bundledStocks.length > 500
             ? 'whole_market_merged'
             : nasdaqApiStocks
             ? 'nasdaq_api'
             : 'nasdaq_trader';
 
+        const now = Date.now();
+        const ttl = liveSourcesCount > 0 ? UNIVERSE_CACHE_TTL_MS : SNAPSHOT_ONLY_CACHE_TTL_MS;
         universeCache = {
           source,
           stocks: combined,
-          fetchedAt: Date.now(),
+          fetchedAt: now,
+          expiresAt: now + ttl,
         };
         return universeCache;
       }
 
-      universeCache = {
+      // Never poison universeCache with the tiny 193-stock directory if network failed
+      return {
         source: 'fallback',
         stocks: US_MARKET_DIRECTORY,
         fetchedAt: Date.now(),
       };
-      return universeCache;
     } finally {
       inflightUniverseLoad = null;
     }
@@ -527,7 +623,10 @@ export async function loadWholeUSStockUniverse(forceRefresh = false): Promise<Un
 }
 
 export function getCachedUniverseIfReady(): UniverseLoadResult | null {
-  if (universeCache && Date.now() - universeCache.fetchedAt < UNIVERSE_CACHE_TTL_MS) {
+  if (
+    universeCache &&
+    Date.now() < (universeCache.expiresAt ?? universeCache.fetchedAt + UNIVERSE_CACHE_TTL_MS)
+  ) {
     return universeCache;
   }
   return universeCache;

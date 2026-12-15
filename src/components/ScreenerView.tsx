@@ -476,6 +476,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         tpPct: r.TPPct,
         tp2Pct: r.TP2Pct,
         expectedMovePct: r.ExpectedMovePct,
+        projectedPricePct: r.ProjectedPricePct,
         potentialMaxMovePct: r.PotentialMaxMovePct,
       });
       return [
@@ -1061,6 +1062,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                       tpPct: r.TPPct,
                       tp2Pct: r.TP2Pct,
                       expectedMovePct: r.ExpectedMovePct,
+                      projectedPricePct: r.ProjectedPricePct,
                       potentialMaxMovePct: r.PotentialMaxMovePct,
                     });
 
@@ -1310,6 +1312,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     tpPct: selectedRow.TPPct,
                     tp2Pct: selectedRow.TP2Pct,
                     expectedMovePct: selectedRow.ExpectedMovePct,
+                    projectedPricePct: selectedRow.ProjectedPricePct,
                     potentialMaxMovePct: selectedRow.PotentialMaxMovePct,
                   });
                   const selMaxPct = selProj.extendedMovePct ?? selProj.movePct;

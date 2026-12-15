@@ -368,7 +368,8 @@ function buildModelFeaturesAt(
   hasRealVolume: boolean,
   market: MarketType,
   candles?: OHLCV[],
-  enable52wAndMomentum12_1: boolean = true
+  enable52wAndMomentum12_1: boolean = true,
+  precomputedCostPct?: number
 ): Float64Array {
   const r = rows[i];
   const prev = i > 0 ? rows[i - 1] : r;
@@ -393,7 +394,7 @@ function buildModelFeaturesAt(
   const dm = finiteOr(r.diMinus, 20);
   const f1 = tanhClamp((dp + dm > 0 ? (dp - dm) / (dp + dm) : 0) *
     (0.4 + 0.9 * clamp((finiteOr(r.adx, 20) - 10) / 30, 0, 1)) * 1.6);
-  const rsi = finiteOr(r.rsi, 50);
+  const rsi = finiteOr(rowOrSelf(r).rsi, 50);
   const hist = finiteOr(r.macdHist, 0);
   const f2 = tanhClamp(clamp(hist / atr * 3, -1.5, 1.5) * 0.50 +
     contextualRsiSignal(rsi) * 0.25 +
@@ -429,7 +430,10 @@ function buildModelFeaturesAt(
   else if (hist < finiteOr(prev.macdHist, 0) && volOK && r.close < r.open) volRaw -= 0.3;
   const f7 = tanhClamp(volRaw);
   const f8 = entryTiming(f0, (price - e21) / atr, dist200, rsi, finiteOr(r.roc10, 0));
-  const costPct = Math.max(0, finiteOr(getRoundTripTransactionCostPct(market), 0));
+  const costPct =
+    precomputedCostPct !== undefined
+      ? precomputedCostPct
+      : Math.max(0, finiteOr(getRoundTripTransactionCostPct(market), 0));
   const atrPct = atr / Math.max(Math.abs(price), 1e-8) * 100;
   const edgeRatio = costPct > 0 ? clamp((atrPct * 1.4 - costPct) / (costPct * 5), 0, 1) : 1;
   const f9 = tanhClamp(tanhClamp(f0 * 0.4 + f2 * 0.35 + f4 * 0.25) * edgeRatio * 1.3);
@@ -450,6 +454,10 @@ function buildModelFeaturesAt(
       ? tanhClamp(longMom.momentum12_1 * 3.0)
       : 0;
   return new Float64Array([f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11]);
+}
+
+function rowOrSelf(r: IndicatorRow): IndicatorRow {
+  return r;
 }
 
 /**
@@ -475,10 +483,11 @@ function buildCausalSnapshotMatrix(
   const X: Float64Array[] = new Array(n);
   const y = new Int8Array(n);
   const labelValid = new Uint8Array(n);
-  const costFraction = Math.max(0, finiteOr(getRoundTripTransactionCostPct(market), 0)) / 100;
+  const baseCostPct = Math.max(0, finiteOr(getRoundTripTransactionCostPct(market), 0));
+  const costFraction = baseCostPct / 100;
 
   for (let i = 0; i < n; i++) {
-    X[i] = buildModelFeaturesAt(i, rows, hasRealVolume, market, candles, enable52wAndMomentum12_1);
+    X[i] = buildModelFeaturesAt(i, rows, hasRealVolume, market, candles, enable52wAndMomentum12_1, baseCostPct);
     if (i + hBars >= n) continue; // incomplete labels must not be used for training
     const row = rows[i];
     const price = finiteOr(row.close, 0);
@@ -566,19 +575,60 @@ function fitBinaryHead(X: Float64Array[], indices: number[], targets: number[], 
   if (n < 12) return { w, b, prior, stumps };
   const norm = n / totalWeight;
   for (let k = 0; k < n; k++) weights[k] *= norm;
+
+  // Flatten selected feature rows into contiguous Float64Array with absMode pre-applied
+  const featFlat = new Float64Array(n * FEATURE_COUNT);
+  for (let k = 0; k < n; k++) {
+    const x = X[indices[k]];
+    const base = k * FEATURE_COUNT;
+    if (absMode) {
+      for (let f = 0; f < FEATURE_COUNT; f++) {
+        const v = x[f];
+        featFlat[base + f] = v < 0 ? -v : v;
+      }
+    } else {
+      featFlat.set(x, base);
+    }
+  }
+
   const momentum = new Float64Array(FEATURE_COUNT);
   let biasMomentum = 0;
   const l2 = absMode ? 1.25 : 1.15;
+  const grad = new Float64Array(FEATURE_COUNT);
   for (let epoch = 0; epoch < 24; epoch++) {
-    const grad = new Float64Array(FEATURE_COUNT);
+    grad.fill(0);
     let gradB = 0;
-    for (let k = 0; k < n; k++) {
-      const x = X[indices[k]];
-      let z = b;
-      for (let f = 0; f < FEATURE_COUNT; f++) z += w[f] * (absMode ? Math.abs(x[f]) : x[f]);
-      const error = (sigmoid(z) - targets[k]) * weights[k];
+    for (let k = 0, base = 0; k < n; k++, base += FEATURE_COUNT) {
+      const z =
+        b +
+        w[0] * featFlat[base] +
+        w[1] * featFlat[base + 1] +
+        w[2] * featFlat[base + 2] +
+        w[3] * featFlat[base + 3] +
+        w[4] * featFlat[base + 4] +
+        w[5] * featFlat[base + 5] +
+        w[6] * featFlat[base + 6] +
+        w[7] * featFlat[base + 7] +
+        w[8] * featFlat[base + 8] +
+        w[9] * featFlat[base + 9] +
+        w[10] * featFlat[base + 10] +
+        w[11] * featFlat[base + 11];
+      const clampedZ = z > 20 ? 20 : z < -20 ? -20 : z;
+      const sig = 1 / (1 + Math.exp(-clampedZ));
+      const error = (sig - targets[k]) * weights[k];
       gradB += error;
-      for (let f = 0; f < FEATURE_COUNT; f++) grad[f] += error * (absMode ? Math.abs(x[f]) : x[f]);
+      grad[0] += error * featFlat[base];
+      grad[1] += error * featFlat[base + 1];
+      grad[2] += error * featFlat[base + 2];
+      grad[3] += error * featFlat[base + 3];
+      grad[4] += error * featFlat[base + 4];
+      grad[5] += error * featFlat[base + 5];
+      grad[6] += error * featFlat[base + 6];
+      grad[7] += error * featFlat[base + 7];
+      grad[8] += error * featFlat[base + 8];
+      grad[9] += error * featFlat[base + 9];
+      grad[10] += error * featFlat[base + 10];
+      grad[11] += error * featFlat[base + 11];
     }
     const step = 0.16 / (1 + epoch * 0.08);
     biasMomentum = 0.55 * biasMomentum + 0.45 * (gradB / n + 0.35 * (b - bInit));
@@ -589,57 +639,93 @@ function fitBinaryHead(X: Float64Array[], indices: number[], targets: number[], 
     }
   }
 
-  // Standalone boosted stump model, initialized at the same weighted prior.
+  // Standalone boosted stump model using single-pass 6-bin histogram over THRESHOLDS = [-0.55, -0.25, 0, 0.25, 0.55]
   if (n >= 24) {
     const scores = new Float64Array(n);
     scores.fill(bInit);
     const lambda = 28;
     const minChild = Math.max(10, Math.floor(n * 0.14));
+    const binOfFlat = new Uint8Array(n * FEATURE_COUNT);
+    for (let k = 0, base = 0; k < n; k++, base += FEATURE_COUNT) {
+      for (let f = 0; f < FEATURE_COUNT; f++) {
+        const v = featFlat[base + f];
+        binOfFlat[base + f] =
+          v < -0.55 ? 0 : v < -0.25 ? 1 : v < 0 ? 2 : v < 0.25 ? 3 : v < 0.55 ? 4 : 5;
+      }
+    }
+    const gradients = new Float64Array(n);
+    const hessians = new Float64Array(n);
+    const gBins = new Float64Array(FEATURE_COUNT * 6);
+    const hBins = new Float64Array(FEATURE_COUNT * 6);
+    const cBins = new Int32Array(FEATURE_COUNT * 6);
+
     for (let round = 0; round < 2; round++) {
-      const gradients = new Float64Array(n);
-      const hessians = new Float64Array(n);
       let totalG = 0;
       let totalH = 0;
       for (let k = 0; k < n; k++) {
-        const p = sigmoid(scores[k]);
-        gradients[k] = (targets[k] - p) * weights[k];
-        hessians[k] = Math.max(0.01, p * (1 - p)) * weights[k];
-        totalG += gradients[k];
-        totalH += hessians[k];
+        const sz = scores[k];
+        const clampedSz = sz > 20 ? 20 : sz < -20 ? -20 : sz;
+        const p = 1 / (1 + Math.exp(-clampedSz));
+        const g = (targets[k] - p) * weights[k];
+        const h = Math.max(0.01, p * (1 - p)) * weights[k];
+        gradients[k] = g;
+        hessians[k] = h;
+        totalG += g;
+        totalH += h;
       }
-      const rootGain = totalG * totalG / (totalH + lambda);
+      gBins.fill(0);
+      hBins.fill(0);
+      cBins.fill(0);
+      for (let k = 0, base = 0; k < n; k++, base += FEATURE_COUNT) {
+        const g = gradients[k];
+        const h = hessians[k];
+        for (let f = 0; f < FEATURE_COUNT; f++) {
+          const slot = f * 6 + binOfFlat[base + f];
+          gBins[slot] += g;
+          hBins[slot] += h;
+          cBins[slot]++;
+        }
+      }
+
+      const rootGain = (totalG * totalG) / (totalH + lambda);
       let bestGain = 0.62;
       let best: Stump | null = null;
       for (let f = 0; f < FEATURE_COUNT; f++) {
-        for (const threshold of THRESHOLDS) {
-          let aboveG = 0;
-          let aboveH = 0;
-          let aboveCount = 0;
-          for (let k = 0; k < n; k++) {
-            const value = absMode ? Math.abs(X[indices[k]][f]) : X[indices[k]][f];
-            if (value >= threshold) {
-              aboveG += gradients[k];
-              aboveH += hessians[k];
-              aboveCount++;
-            }
-          }
+        const fBase = f * 6;
+        let aboveG = 0;
+        let aboveH = 0;
+        let aboveCount = 0;
+        for (let tIdx = THRESHOLDS.length - 1; tIdx >= 0; tIdx--) {
+          const binSlot = fBase + tIdx + 1;
+          aboveG += gBins[binSlot];
+          aboveH += hBins[binSlot];
+          aboveCount += cBins[binSlot];
           if (aboveCount < minChild || n - aboveCount < minChild) continue;
           const belowG = totalG - aboveG;
           const belowH = totalH - aboveH;
-          const gain = aboveG * aboveG / (aboveH + lambda) + belowG * belowG / (belowH + lambda) - rootGain;
+          const gain =
+            (aboveG * aboveG) / (aboveH + lambda) +
+            (belowG * belowG) / (belowH + lambda) -
+            rootGain;
           if (gain > bestGain) {
             bestGain = gain;
-            best = { feat: f, thresh: threshold,
+            best = {
+              feat: f,
+              thresh: THRESHOLDS[tIdx],
               aboveWeight: clamp(aboveG / (aboveH + lambda), -0.55, 0.55) * 0.2,
-              belowWeight: clamp(belowG / (belowH + lambda), -0.55, 0.55) * 0.2 };
+              belowWeight: clamp(belowG / (belowH + lambda), -0.55, 0.55) * 0.2,
+            };
           }
         }
       }
       if (!best) break;
       stumps.push(best);
-      for (let k = 0; k < n; k++) {
-        const value = absMode ? Math.abs(X[indices[k]][best.feat]) : X[indices[k]][best.feat];
-        scores[k] += value >= best.thresh ? best.aboveWeight : best.belowWeight;
+      const bestFeat = best.feat;
+      const bestThresh = best.thresh;
+      const aboveW = best.aboveWeight;
+      const belowW = best.belowWeight;
+      for (let k = 0, idx = bestFeat; k < n; k++, idx += FEATURE_COUNT) {
+        scores[k] += featFlat[idx] >= bestThresh ? aboveW : belowW;
       }
     }
   }

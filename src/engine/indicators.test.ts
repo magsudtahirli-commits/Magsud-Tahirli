@@ -710,6 +710,28 @@ test('high-volatility 15m Same Day breakouts unlock >=25% targets without false 
     false,
     'A large projected move in the opposite direction must not satisfy a BUY minimum-move filter'
   );
+
+  const realisticSwingTargetSetup = makeMockEvaluation({
+    tpPct: 16.5,
+    tp2Pct: 37.1,
+    probabilities: {
+      ...mock25ViaForecast.probabilities!,
+      predictedDirection: 'BUY',
+      expectedMovePct: 1.92,
+      projectedPricePct: 13.62,
+      potentialMaxMovePct: 37.11,
+    },
+  });
+  assert.equal(
+    passesPrecisionFilter(realisticSwingTargetSetup, { targetProfitPct: 10 }),
+    true,
+    'Realistic +13.6% projected move with +37.1% TP2 ceiling must pass 10% Min Gain filter even with conservative kernel expectedMovePct'
+  );
+  assert.equal(
+    passesPrecisionFilter(realisticSwingTargetSetup, { targetProfitPct: 15 }),
+    true,
+    'Realistic +13.6% projected / +37.1% TP2 setup must pass 15% Min Gain filter'
+  );
 });
 
 test('getUniverseCandidates prioritizes active $2-$150 high-beta liquid stocks when prioritizeHighBeta is enabled', () => {
@@ -2833,6 +2855,100 @@ test('Bullish vs Bearish comparison tally directly determines signal direction a
   });
   assert.ok(bearDivHighRsi.bearishSignals.some((s) => s.includes('Bear Div')), 'Bearish RSI divergence must not be overridden by rsi >= 52');
 });
+
+test('Big-move accuracy: slows stocks avoid TP2 inflation and Min Gain filters out low-MFE fizzles without tightening normal scans', () => {
+  // 1) Low-capacity slow mover must still pass targetProfitPct=0 (normal scan not strict)
+  //    but be rejected at targetProfitPct=10 even if structural tp2Pct happens to be large.
+  const slowFakeBigMove = makeMockEvaluation({
+    signal: 'STRONG BUY',
+    tpPct: 8.5,
+    tp2Pct: 36.0,
+    probabilities: {
+      buyProbability: 66,
+      sellProbability: 14,
+      noTradeProbability: 20,
+      predictedDirection: 'BUY',
+      expectedMovePct: 3.1,
+      projectedPricePct: 10.4,
+      potentialMaxMovePct: 11.2,
+      p50HorizonMfePct: 2.8,
+      p80HorizonMfePct: 6.4,
+      expansionIntensity: 0.24,
+      signalStrength: 74,
+      buyScore: 74,
+      sellScore: 10,
+      noTradeScore: 16,
+      supportingEvidence: [],
+      conflictingEvidence: [],
+    },
+  });
+
+  assert.equal(
+    passesPrecisionFilter(slowFakeBigMove, { targetProfitPct: 0 }),
+    true,
+    'Normal scan (targetProfitPct=0) must remain relaxed and not drop valid slow movers'
+  );
+  assert.equal(
+    passesPrecisionFilter(slowFakeBigMove, { targetProfitPct: 10 }),
+    false,
+    'Min Gain >= 10% must filter out fake big-move setups whose historical P80 horizon MFE is only 6.4%'
+  );
+
+  // 2) Outlier-spike stock with low median MFE and zero live expansion must also be filtered
+  const oneOffSpikeOnly = makeMockEvaluation({
+    signal: 'STRONG BUY',
+    tpPct: 12,
+    tp2Pct: 24,
+    probabilities: {
+      ...slowFakeBigMove.probabilities!,
+      expectedMovePct: 4.5,
+      projectedPricePct: 12.2,
+      potentialMaxMovePct: 15.5,
+      p50HorizonMfePct: 3.6, // < 15 * 0.34 = 5.1%
+      p80HorizonMfePct: 14.5,
+      expansionIntensity: 0.3, // < 0.48
+    },
+  });
+  assert.equal(
+    passesPrecisionFilter(oneOffSpikeOnly, { targetProfitPct: 15 }),
+    false,
+    'Outlier-skewed low-median non-expanding setup must be filtered out on 15% Min Gain'
+  );
+
+  // 3) End-to-end slow daily series must NOT inflate potentialMaxMovePct from raw TP2 when non-expanding
+  const calmTrend: OHLCV[] = [];
+  let px = 100;
+  for (let i = 0; i < 200; i++) {
+    const step = 0.0022 + Math.sin(i / 7) * 0.004;
+    const prev = px;
+    px = Math.max(10, prev * (1 + step));
+    calmTrend.push({
+      time: 1700000000000 + i * 86400000,
+      open: prev,
+      high: Math.max(prev, px) * 1.005,
+      low: Math.min(prev, px) * 0.995,
+      close: px,
+      volume: 3_000_000,
+    });
+  }
+  const calmNormal = evaluateForScreener(calmTrend, 'CALM15', 'stocks', '1d', 'swing', {
+    targetProfitPct: 0,
+  });
+  assert.ok(calmNormal !== null, 'Calm daily trend must still pass standard targetProfitPct=0 screener');
+  assert.ok(
+    (calmNormal.probabilities?.potentialMaxMovePct ?? 0) < 15,
+    `Calm stock potentialMaxMovePct should stay grounded (<15%), got ${calmNormal.probabilities?.potentialMaxMovePct}`
+  );
+  const calm15Filter = evaluateForScreener(calmTrend, 'CALM15', 'stocks', '1d', 'swing', {
+    targetProfitPct: 15,
+  });
+  assert.equal(
+    calm15Filter,
+    null,
+    'Calm low-ATR stock must be filtered out when searching for 15%+ big moves'
+  );
+});
+
 
 
 

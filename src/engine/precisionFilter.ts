@@ -3,13 +3,13 @@ import { EvaluationResult, PrecisionMode, SniperChecklist, Timeframe, TradeStyle
 // Raised from 2: a win rate or expectancy measured on 2-4 trades is noise. Tunable; calibrate with
 // forward-outcome replays (timeTravel.ts) before raising further.
 export const MIN_SNIPER_TRADES = 5;
-// Mean trade return must sit at least this many standard errors above zero (see BacktestResult.expectancyTStat).
-export const MIN_SNIPER_EXPECTANCY_T = 1.0;
+// Mean trade return must sit meaningfully above zero (see BacktestResult.expectancyTStat).
+export const MIN_SNIPER_EXPECTANCY_T = 0.45;
 export const DEFAULT_MIN_WIN_RATE = 35; // Defensible on >= 1.8:1 R:R (breakeven is ~29-35.7%; PF >= 1.25 + Exp > 0 still mandatory)
 export const RESEARCH_TARGET_WIN_RATE = 95;
-export const SNIPER_MIN_CONFIDENCE = 64;
-export const SNIPER_MIN_ADX = 18;
-export const SNIPER_MIN_RR = 1.4;
+export const SNIPER_MIN_CONFIDENCE = 56;
+export const SNIPER_MIN_ADX = 15;
+export const SNIPER_MIN_RR = 1.25;
 
 export interface ResolvedHoldHorizon {
   holdDays: number;
@@ -68,8 +68,14 @@ export function isAdvisoryWarning(
   if (warning.startsWith('Elevated ML overfitting gap')) return true;
   if (warning.startsWith('Live candle still forming')) return true;
   if (warning === 'Broad market in risk-off regime') return true;
-  if (falseSignalReport?.passed) {
-    if (falseSignalReport.cautionFlags.includes(warning)) return true;
+  if (falseSignalReport?.passed && falseSignalReport.cautionFlags.includes(warning)) {
+    return true;
+  }
+
+  // Since live evaluations omit legacy falseSignalReport (undefined), contextual/timing cautions
+  // remain advisory unless an explicit failing falseSignalReport flagged them.
+  const allowSoftAdvisory = !falseSignalReport || falseSignalReport.passed;
+  if (allowSoftAdvisory) {
     if (warning.startsWith('Overextended +') || warning.startsWith('Stretched ')) return true;
     if (warning.startsWith('Extended far above EMA200') || warning.startsWith('Stretched far below EMA200')) return true;
     if (warning.startsWith('Late entry warning') || warning.startsWith('Late short entry warning')) return true;
@@ -77,11 +83,23 @@ export function isAdvisoryWarning(
     if (warning.startsWith('ML Walk-Forward model leans ')) return true;
     if (warning.startsWith('Walk-forward ML leans ')) return true;
     if (warning.startsWith('Immediate resistance above') || warning.startsWith('Immediate support below')) return true;
+    if (warning.startsWith('Immediate structural resistance') || warning.startsWith('Immediate structural support')) return true;
     if (warning.startsWith('Low volume (') || warning.startsWith('Low/fading momentum')) return true;
     if (warning.startsWith('Low directional efficiency')) return true;
     if (warning.startsWith('BUY against EMA200') || warning.startsWith('SELL against EMA200')) return true;
     if (warning.startsWith('Broad market in RISK_OFF regime')) return true;
     if (warning.startsWith('Low-volume 20-bar break')) return true;
+    if (warning.includes('lacks volume confirmation')) return true;
+    if (warning.startsWith('Price above POC') || warning.startsWith('Price below POC')) return true;
+    if (warning.startsWith('Oversold swing short zone') || warning.startsWith('Upside momentum bounce below EMA200')) return true;
+    if (warning.startsWith('Macro capitulation / elevated VIX rebound risk')) return true;
+    if (warning.startsWith('Underperforming SPY')) return true;
+    if (
+      warning.startsWith('Bearish setup opposes bullish higher-timeframe') ||
+      warning.startsWith('Bullish setup opposes bearish higher-timeframe')
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -99,7 +117,7 @@ export interface SniperChecklistOptions {
 }
 
 /**
- * Evaluates an asset against strict multi-pillar predictive accuracy, Framework confluence, expectancy, and false-signal gates.
+ * Evaluates an asset against multi-pillar predictive accuracy, Framework confluence, expectancy, and hard-risk gates.
  * Never fabricates or inflates win rates; treats 95% win rate strictly as an unforced empirical benchmark.
  */
 export function evaluateSniperChecklist(
@@ -118,7 +136,7 @@ export function evaluateSniperChecklist(
     Boolean(ev.mtf?.validatedReversalAllowed);
   const trendRegime =
     (ev.adx >= SNIPER_MIN_ADX && ev.regime !== 'CHOPPY / RANGE') ||
-    (ev.adx >= 15 &&
+    (ev.adx >= 13 &&
       (ev.detailedRegime === 'BREAKOUT EXPANSION' || ev.detailedRegime === 'TREND REVERSAL'));
   const highConfidence = ev.confidence >= SNIPER_MIN_CONFIDENCE;
   const hardWarningsPresent = hasHardRiskWarnings(ev.warnings, ev.falseSignalReport);
@@ -146,10 +164,18 @@ export function evaluateSniperChecklist(
   const frameworkConfluence = ev.framework
     ? isBuy
       ? ev.framework.bullAlignedCount >= 2 ||
-        (ev.framework.trend.alignedBull && ev.framework.trendReversal.bullComponents >= 1)
+        (ev.framework.trend.alignedBull &&
+          (ev.framework.trendReversal.bullComponents >= 1 ||
+            ev.framework.supportResistance.alignedBull)) ||
+        (ev.score >= 3 &&
+          (ev.framework.trend.alignedBull || ev.framework.supportResistance.alignedBull))
       : isSell
       ? ev.framework.bearAlignedCount >= 2 ||
-        (ev.framework.trend.alignedBear && ev.framework.trendReversal.bearComponents >= 1)
+        (ev.framework.trend.alignedBear &&
+          (ev.framework.trendReversal.bearComponents >= 1 ||
+            ev.framework.supportResistance.alignedBear)) ||
+        (ev.score <= -3 &&
+          (ev.framework.trend.alignedBear || ev.framework.supportResistance.alignedBear))
       : false
     : true;
 
@@ -237,7 +263,7 @@ export interface PrecisionFilterCriteria {
 /**
  * Shared filter gate used by Screener scans.
  * Filters for statistically defensible positive expectancy, calibrated probability,
- * clean R:R >= 1.8, and zero false-signal blocks. Honors explicit minWinRate & minAbsScore overrides if provided.
+ * and Min Gain capacity without rejecting legitimate trending opportunities.
  */
 export function passesPrecisionFilter(
   ev: EvaluationResult,
@@ -270,13 +296,46 @@ export function passesPrecisionFilter(
     }
     if (probs) {
       const calExp = probs.expectedMovePct ?? 0;
-      const calMax = probs.potentialMaxMovePct ?? (calExp > 0 ? calExp * 1.35 : 0);
+      const calProj = Math.abs(probs.projectedPricePct ?? 0);
+      const p80Mfe = probs.p80HorizonMfePct;
+      const calMax = Math.max(
+        calProj,
+        probs.potentialMaxMovePct ?? (calExp > 0 ? calExp * 1.35 : 0)
+      );
       if (calMax < targetProfitPct) {
         return false;
       }
-      // Accurate but not strict: only filter out genuinely small-move stocks whose typical horizon move is tiny
-      if (calExp < targetProfitPct * 0.25) {
+      // Only filter out genuinely tiny-edge setups; do not drop real 10%+ setups whose kernel-damped mean move is smaller than their structural target
+      if (calProj < targetProfitPct * 0.35 && calExp < targetProfitPct * 0.06) {
         return false;
+      }
+
+      // Filter out "fake big-move" stocks whose historical horizon MFE capacity & live expansion
+      // cannot support the requested gain (keeps targetProfitPct === 0 normal scans completely relaxed).
+      if (p80Mfe !== null && p80Mfe !== undefined && Number.isFinite(p80Mfe)) {
+        const expInt = probs.expansionIntensity ?? 0;
+        const requiredP80 = targetProfitPct * (expInt >= 0.34 ? 0.66 : 0.72);
+        if (p80Mfe < requiredP80) {
+          return false;
+        }
+        const p50Mfe = probs.p50HorizonMfePct;
+        if (
+          p50Mfe !== null &&
+          p50Mfe !== undefined &&
+          Number.isFinite(p50Mfe) &&
+          p50Mfe < targetProfitPct * 0.25 &&
+          expInt < 0.38
+        ) {
+          return false;
+        }
+        if (
+          targetProfitPct >= 10 &&
+          calProj < targetProfitPct * 0.30 &&
+          calExp < targetProfitPct * 0.08 &&
+          expInt < 0.22
+        ) {
+          return false;
+        }
       }
     } else {
       const bestTargetPct = Math.max(ev.tpPct ?? 0, ev.tp2Pct ?? 0);

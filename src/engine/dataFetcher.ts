@@ -9,10 +9,13 @@ interface CacheEntry {
 
 const memoryCache = new Map<string, CacheEntry>();
 const negativeCache = new Map<string, number>();
+const sparkDeadCache = new Map<string, number>();
+const sparkPriceCache = new Map<string, { timestamp: number; price: number }>();
 const inflightStrictRequests = new Map<string, Promise<OHLCV[] | null>>();
 const CACHE_TTL_MS = 8 * 60 * 1000; // 8 minutes
 const NEGATIVE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes for dead/404/empty symbols
-const MAX_CACHE_ENTRIES = 25000;
+const SPARK_PRICE_TTL_MS = 2 * 60 * 1000; // 2 minutes for quick last-price prefilter
+const MAX_CACHE_ENTRIES = 18000;
 let yahooHostCounter = 0;
 const yahooHostCooldowns = [0, 0]; // independent per query1 / query2 host
 
@@ -63,7 +66,8 @@ async function fetchYahooChartInternal(
   externalSignal?: AbortSignal,
   timeoutMs: number = 4500,
   market: MarketType = 'stocks',
-  rangeOverride?: string
+  rangeOverride?: string,
+  periodRangeSec?: { period1: number; period2: number }
 ): Promise<FetchResultInternal> {
   const mapped = YAHOO_TIMEFRAME_MAP[timeframe];
   const interval = mapped.interval;
@@ -92,7 +96,10 @@ async function fetchYahooChartInternal(
     const hostIdx = (startIdx + attempt) % 2;
     const host = hosts[hostIdx];
     try {
-      const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}`;
+      const rangeQuery = periodRangeSec
+        ? `period1=${Math.floor(periodRangeSec.period1)}&period2=${Math.floor(periodRangeSec.period2)}`
+        : `range=${range}`;
+      const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&${rangeQuery}`;
       const timeoutSig = AbortSignal.timeout(remaining);
       const signal = externalSignal
         ? AbortSignal.any([externalSignal, timeoutSig])
@@ -194,6 +201,87 @@ export async function fetchYahooChart(
 ): Promise<OHLCV[] | null> {
   const { candles } = await fetchYahooChartInternal(symbol, timeframe, minBars, externalSignal, timeoutMs);
   return candles;
+}
+
+/**
+ * Fetch Yahoo Finance chart candles for an explicit [startMs, endMs] window with bounded caching.
+ */
+export async function fetchYahooChartRange(
+  symbol: string,
+  timeframe: Timeframe,
+  startMs: number,
+  endMs: number,
+  minBars: number = 40,
+  externalSignal?: AbortSignal,
+  timeoutMs: number = 5500
+): Promise<OHLCV[] | null> {
+  if (externalSignal?.aborted) return null;
+
+  const period1 = Math.max(0, Math.floor(startMs / 1000));
+  const period2 = Math.max(period1 + 86400, Math.floor(endMs / 1000));
+  const startDay = Math.floor(period1 / 86400);
+  const endDay = Math.floor(period2 / 86400);
+  const cacheKey = `range:${symbol}:${timeframe}:${startDay}:${endDay}`;
+  const now = Date.now();
+
+  const cached = memoryCache.get(cacheKey);
+  if (cached && now - cached.timestamp < CACHE_TTL_MS) {
+    return cached.data.length >= minBars ? cached.data : null;
+  }
+
+  const negTs = negativeCache.get(cacheKey);
+  if (negTs && now - negTs < NEGATIVE_CACHE_TTL_MS) {
+    return null;
+  }
+
+  const existingInflight = inflightStrictRequests.get(cacheKey);
+  if (existingInflight) {
+    const shared = await existingInflight;
+    return shared && shared.length >= minBars ? shared : null;
+  }
+
+  const fetchPromise = (async (): Promise<OHLCV[] | null> => {
+    const { candles, transient } = await fetchYahooChartInternal(
+      symbol,
+      timeframe,
+      minBars,
+      externalSignal,
+      timeoutMs,
+      'stocks',
+      undefined,
+      { period1, period2 }
+    );
+
+    if (!candles || candles.length < minBars) {
+      if (!externalSignal?.aborted && !transient) {
+        if (negativeCache.size >= MAX_CACHE_ENTRIES) {
+          const oldestNegKey = negativeCache.keys().next().value;
+          if (oldestNegKey !== undefined) negativeCache.delete(oldestNegKey);
+        }
+        negativeCache.set(cacheKey, Date.now());
+      }
+      return null;
+    }
+
+    if (memoryCache.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = memoryCache.keys().next().value;
+      if (oldestKey !== undefined) memoryCache.delete(oldestKey);
+    }
+    negativeCache.delete(cacheKey);
+    memoryCache.set(cacheKey, {
+      timestamp: Date.now(),
+      data: candles,
+    });
+    return candles;
+  })();
+
+  inflightStrictRequests.set(cacheKey, fetchPromise);
+  try {
+    const result = await fetchPromise;
+    return result && result.length >= minBars ? result : null;
+  } finally {
+    inflightStrictRequests.delete(cacheKey);
+  }
 }
 
 const AV_INTRADAY_MAP: Record<Exclude<Timeframe, '1d'>, string> = {
@@ -451,6 +539,134 @@ function resolveHistoricalFetchWindow(
   };
 }
 
+export function peekYahooSparkDecision(
+  symbol: string,
+  priceFilter?: { minPrice: number; maxPrice: number }
+): 'dead' | 'out_of_range' | 'unknown' {
+  const now = Date.now();
+  const deadTs = sparkDeadCache.get(symbol);
+  if (deadTs && now - deadTs < NEGATIVE_CACHE_TTL_MS) {
+    return 'dead';
+  }
+  if (priceFilter) {
+    const sp = sparkPriceCache.get(symbol);
+    if (sp && now - sp.timestamp < SPARK_PRICE_TTL_MS && Number.isFinite(sp.price) && sp.price > 0) {
+      if (sp.price < priceFilter.minPrice * 0.85 || sp.price > priceFilter.maxPrice * 1.15) {
+        return 'out_of_range';
+      }
+    }
+  }
+  return 'unknown';
+}
+
+export async function probeYahooSparkBatch(
+  symbols: string[],
+  options: { externalSignal?: AbortSignal; timeoutMs?: number } = {}
+): Promise<void> {
+  const { externalSignal, timeoutMs = 1800 } = options;
+  if (externalSignal?.aborted || symbols.length === 0) return;
+
+  const now = Date.now();
+  const seen = new Set<string>();
+  const toFetch: string[] = [];
+  for (const rawSym of symbols) {
+    const sym = rawSym?.trim();
+    if (!sym || seen.has(sym)) continue;
+    seen.add(sym);
+    const deadTs = sparkDeadCache.get(sym);
+    if (deadTs && now - deadTs < NEGATIVE_CACHE_TTL_MS) continue;
+    const sp = sparkPriceCache.get(sym);
+    if (sp && now - sp.timestamp < SPARK_PRICE_TTL_MS) continue;
+    toFetch.push(sym);
+  }
+  if (toFetch.length === 0) return;
+
+  const CHUNK_SIZE = 20;
+  const chunks: string[][] = [];
+  for (let i = 0; i < toFetch.length; i += CHUNK_SIZE) {
+    chunks.push(toFetch.slice(i, i + CHUNK_SIZE));
+  }
+
+  const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
+  const WORKER_COUNT = Math.min(8, chunks.length);
+  let nextChunkIdx = 0;
+
+  const markDead = (sym: string, ts: number) => {
+    if (sparkDeadCache.size >= MAX_CACHE_ENTRIES) {
+      const oldest = sparkDeadCache.keys().next().value;
+      if (oldest !== undefined) sparkDeadCache.delete(oldest);
+    }
+    sparkDeadCache.set(sym, ts);
+  };
+
+  const setPrice = (sym: string, price: number, ts: number) => {
+    if (sparkPriceCache.size >= MAX_CACHE_ENTRIES) {
+      const oldest = sparkPriceCache.keys().next().value;
+      if (oldest !== undefined) sparkPriceCache.delete(oldest);
+    }
+    sparkPriceCache.set(sym, { timestamp: ts, price });
+  };
+
+  const workers = Array.from({ length: WORKER_COUNT }, async () => {
+    while (!externalSignal?.aborted) {
+      const cIdx = nextChunkIdx++;
+      if (cIdx >= chunks.length) break;
+      const chunk = chunks[cIdx];
+      const host = hosts[(yahooHostCounter++ + cIdx) % 2];
+      const url = `https://${host}/v8/finance/spark?symbols=${encodeURIComponent(chunk.join(','))}&range=1mo&interval=1d`;
+      try {
+        const timeoutSig = AbortSignal.timeout(timeoutMs);
+        const signal = externalSignal
+          ? AbortSignal.any([externalSignal, timeoutSig])
+          : timeoutSig;
+        const res = await fetch(url, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            Accept: 'application/json',
+          },
+          signal,
+        });
+        const ts = Date.now();
+        if (res.status === 404) {
+          const errJson: any = await res.json().catch(() => null);
+          if (errJson?.spark?.error?.code === 'Not Found') {
+            for (const s of chunk) markDead(s, ts);
+          }
+          continue;
+        }
+        if (!res.ok) continue;
+        const data: any = await res.json().catch(() => null);
+        if (!data || typeof data !== 'object' || Array.isArray(data) || 'spark' in data) {
+          continue;
+        }
+        const returnedKeys = Object.keys(data);
+        if (returnedKeys.length === 0) continue;
+
+        for (const sym of chunk) {
+          if (!(sym in data)) {
+            markDead(sym, ts);
+            continue;
+          }
+          const closes = data[sym]?.close;
+          if (Array.isArray(closes)) {
+            for (let k = closes.length - 1; k >= 0; k--) {
+              const v = closes[k];
+              if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+                setPrice(sym, v, ts);
+                break;
+              }
+            }
+          }
+        }
+      } catch {
+        // Transient timeout or network issue — leave symbols 'unknown' so normal /chart fallback can try
+      }
+    }
+  });
+
+  await Promise.all(workers);
+}
+
 /**
  * Synchronous read-only lookup into the market candle / negative cache so hot-path screening
  * avoids creating per-symbol timeout timers & Promises when data is already cached.
@@ -472,6 +688,12 @@ export function peekMarketCandlesCache(
   const negTs = negativeCache.get(cacheKey);
   if (negTs && now - negTs < NEGATIVE_CACHE_TTL_MS) {
     return null;
+  }
+  if (options.asOfMs == null) {
+    const deadTs = sparkDeadCache.get(symbol);
+    if (deadTs && now - deadTs < NEGATIVE_CACHE_TTL_MS) {
+      return null;
+    }
   }
   return 'miss';
 }
@@ -507,6 +729,12 @@ export async function getMarketCandlesStrict(
   const negTs = negativeCache.get(cacheKey);
   if (negTs && now - negTs < NEGATIVE_CACHE_TTL_MS) {
     return null;
+  }
+  if (options.asOfMs == null) {
+    const deadTs = sparkDeadCache.get(symbol);
+    if (deadTs && now - deadTs < NEGATIVE_CACHE_TTL_MS) {
+      return null;
+    }
   }
 
   const existingInflight = inflightStrictRequests.get(cacheKey);
@@ -556,6 +784,7 @@ export async function getMarketCandlesStrict(
       if (oldestKey !== undefined) memoryCache.delete(oldestKey);
     }
     negativeCache.delete(cacheKey);
+    sparkDeadCache.delete(symbol);
     memoryCache.set(cacheKey, {
       timestamp: Date.now(),
       data: candles,

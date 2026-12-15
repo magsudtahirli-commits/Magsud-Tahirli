@@ -12,7 +12,12 @@ import {
   loadWholeUSStockUniverse,
   StockUniverseItem,
 } from './universe';
-import { getMarketCandlesStrict, peekMarketCandlesCache } from './dataFetcher';
+import {
+  getMarketCandlesStrict,
+  peekMarketCandlesCache,
+  peekYahooSparkDecision,
+  probeYahooSparkBatch,
+} from './dataFetcher';
 import { evaluateForScreener } from './indicators';
 import {
   evaluateSniperChecklist,
@@ -296,6 +301,7 @@ export function buildScreenerRow(
     NoTradeProb: ev.probabilities?.noTradeProbability,
     PredictedDirection: ev.probabilities?.predictedDirection,
     ExpectedMovePct: ev.probabilities?.expectedMovePct,
+    ProjectedPricePct: ev.probabilities?.projectedPricePct ?? null,
     PotentialMaxMovePct: ev.probabilities?.potentialMaxMovePct ?? undefined,
     MLAccuracy: ev.mlMetrics?.oosAccuracy,
     ExpectancyPct: ev.backtest.expectancyPct,
@@ -473,8 +479,45 @@ export async function runMarketScreener(
       )
     : {};
 
-  // High-throughput sliding worker pool across query1/query2 hosts for fast whole-market scans
-  const CONCURRENCY = Math.min(120, Math.max(1, remainingCount));
+  // High-throughput sliding worker pool across query1/query2 hosts with batched spark pre-probing
+  const CONCURRENCY = Math.min(88, Math.max(1, remainingCount));
+  const useSparkPreProbe = asOfMs == null && remainingCount >= 20;
+  const SPARK_BLOCK_SIZE = 160;
+  const blockProbeMap = new Map<number, Promise<void>>();
+  const ensureBlockProbed = (blockIdx: number): Promise<void> => {
+    if (!useSparkPreProbe) return Promise.resolve();
+    const existing = blockProbeMap.get(blockIdx);
+    if (existing) return existing;
+    const bStart = initialOffset + blockIdx * SPARK_BLOCK_SIZE;
+    if (bStart >= selectedCandidates.length) return Promise.resolve();
+    const bEnd = Math.min(selectedCandidates.length, bStart + SPARK_BLOCK_SIZE);
+    const probeSyms: string[] = [];
+    for (let k = bStart; k < bEnd; k++) {
+      const cand = selectedCandidates[k];
+      if (!priceFilterEnabled && cand.Price !== undefined && cand.Price > 0) continue;
+      if (peekMarketCandlesCache(cand.Symbol, 'stocks', timeframe, minBars, { asOfMs }) !== 'miss') {
+        continue;
+      }
+      if (
+        peekYahooSparkDecision(
+          cand.Symbol,
+          priceFilterEnabled ? { minPrice, maxPrice } : undefined
+        ) !== 'unknown'
+      ) {
+        continue;
+      }
+      probeSyms.push(cand.Symbol);
+    }
+    const p =
+      probeSyms.length > 0
+        ? probeYahooSparkBatch(probeSyms, { externalSignal: abortSignal, timeoutMs: 1800 })
+        : Promise.resolve();
+    blockProbeMap.set(blockIdx, p);
+    // Clean old block handles so memory stays O(1)
+    if (blockIdx >= 3) blockProbeMap.delete(blockIdx - 3);
+    return p;
+  };
+
   let nextIndex = initialOffset;
   let pendingBatchRows: ScreenerRow[] = [];
   let lastEmitAt = Date.now();
@@ -491,19 +534,36 @@ export async function runMarketScreener(
   };
 
   const evaluateCandidate = async (
-    item: StockUniverseItem
+    item: StockUniverseItem,
+    candidateIndex: number
   ): Promise<{ row: ScreenerRow | null; wasSync: boolean }> => {
     try {
       const symbol = item.Symbol;
       const market: MarketType = 'stocks';
+
+      if (useSparkPreProbe) {
+        const blockIdx = Math.floor((candidateIndex - initialOffset) / SPARK_BLOCK_SIZE);
+        await ensureBlockProbed(blockIdx);
+        // Overlap-prefetch the next block in the background while workers analyze the current block
+        if (initialOffset + (blockIdx + 1) * SPARK_BLOCK_SIZE < selectedCandidates.length) {
+          void ensureBlockProbed(blockIdx + 1);
+        }
+        const sparkDecision = peekYahooSparkDecision(
+          symbol,
+          priceFilterEnabled ? { minPrice, maxPrice } : undefined
+        );
+        if (sparkDecision !== 'unknown') {
+          return { row: null, wasSync: true };
+        }
+      }
 
       const peeked = peekMarketCandlesCache(symbol, market, timeframe, minBars, { asOfMs });
       const wasSync = peeked !== 'miss';
       const fullCandles = wasSync
         ? peeked
         : await fetchWithHardCap(
-            getMarketCandlesStrict(symbol, market, timeframe, minBars, abortSignal, 1900, { asOfMs }),
-            2200,
+            getMarketCandlesStrict(symbol, market, timeframe, minBars, abortSignal, 2400, { asOfMs }),
+            2700,
             null
           );
       if (!fullCandles || fullCandles.length < minBars - 1) return { row: null, wasSync };
@@ -515,8 +575,8 @@ export async function runMarketScreener(
           intradayPeek !== 'miss'
             ? intradayPeek
             : await fetchWithHardCap(
-                getMarketCandlesStrict(symbol, market, '1h', 40, abortSignal, 1600, { asOfMs }),
-                1900,
+                getMarketCandlesStrict(symbol, market, '1h', 40, abortSignal, 2000, { asOfMs }),
+                2300,
                 null
               );
         if (intradayBars && intradayBars.length > 0) {
@@ -622,7 +682,7 @@ export async function runMarketScreener(
       const idx = nextIndex++;
       if (idx >= selectedCandidates.length) break;
 
-      const { row, wasSync } = await evaluateCandidate(selectedCandidates[idx]);
+      const { row, wasSync } = await evaluateCandidate(selectedCandidates[idx], idx);
       completed++;
       if (row) {
         results.push(row);

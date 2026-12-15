@@ -11,6 +11,7 @@ import {
   buildConfidenceCalibrationReport,
   predictHorizonCalibratedMove,
   predictQuantitativeTargetMove,
+  resolveStructuralProjectedTarget,
   runSelfLearningValidation,
 } from './calibrationEngine';
 import { evaluateMarketData, evaluateForScreener } from './indicators';
@@ -18,7 +19,7 @@ import { passesPrecisionFilter } from './precisionFilter';
 import { evaluateFalseSignalFilter, getRoundTripTransactionCostPct } from './falseSignalFilter';
 import { simulateLimitOrderTouch } from './backtester';
 import { computeScreenerRankScore } from './screenerEngine';
-import { EvaluationResult, IndicatorRow, OHLCV } from '../types/market';
+import { EvaluationResult, IndicatorRow, MarketStructureAnalysis, OHLCV } from '../types/market';
 
 function makeCandles(
   count: number,
@@ -354,6 +355,9 @@ test('3. Screener & PrecisionFilter accept 25% Min Gain when TP2/potential reach
       predictedDirection: 'BUY',
       expectedMovePct: 24.0,
       potentialMaxMovePct: 30.0,
+      p80HorizonMfePct: 32.0,
+      p50HorizonMfePct: 18.0,
+      expansionIntensity: 0.72,
     },
   };
 
@@ -783,6 +787,203 @@ test('10. Quantitative projectedPricePct forecast stays volatility-bounded, caus
   const ev = evaluateMarketData(steadyCandles, 'QUANTCHK', 'stocks', '1d', 'live');
   assert.ok(ev && ev.probabilities);
   assert.ok(typeof ev.probabilities.projectedPricePct === 'number' && Number.isFinite(ev.probabilities.projectedPricePct));
+  if (ev.signal === 'STRONG BUY' || ev.signal === 'BUY / BULLISH BIAS') {
+    assert.ok(ev.probabilities.projectedPricePct > 0);
+  } else if (ev.signal === 'STRONG SELL' || ev.signal === 'SELL / BEARISH BIAS') {
+    assert.ok(ev.probabilities.projectedPricePct < 0);
+  } else {
+    assert.equal(ev.probabilities.projectedPricePct, 0);
+  }
+
+  // Sharp rebound or extended selloff where mean-reversion might lean positive, signal is SELL -> projectedPricePct MUST be < 0
+  const bearCandles = makeCandles(140, (i, prev) => {
+    const base = i < 60 ? 220 - i * 0.6 : 184 - (i - 60) * 1.15;
+    return {
+      o: prev,
+      h: Math.max(prev, base) + 1.2,
+      l: Math.min(prev, base) - 1.4,
+      c: Math.max(20, base),
+      v: 3_000_000,
+    };
+  });
+  const bearEv = evaluateMarketData(bearCandles, 'BEARSYNC', 'stocks', '1d', 'live');
+  assert.ok(bearEv && bearEv.probabilities);
+  if (bearEv.signal === 'STRONG SELL' || bearEv.signal === 'SELL / BEARISH BIAS') {
+    assert.ok(
+      (bearEv.probabilities.projectedPricePct ?? 0) < 0,
+      `Expected negative projectedPricePct for ${bearEv.signal}, got ${bearEv.probabilities.projectedPricePct}`
+    );
+  }
+});
+
+test('resolveStructuralProjectedTarget anchors projected price to Swing High/Low, Volume Profile, and RSI Overbought/Oversold', () => {
+  const flatCandles = makeCandles(90, (_i) => ({ o: 100, h: 101, l: 99, c: 100, v: 2_000_000 }));
+  const baseStructure: MarketStructureAnalysis = {
+    swingTrend: 'MIXED_RANGE',
+    bos: 'NONE',
+    choch: 'NONE',
+    liquiditySweep: 'NONE',
+    falseBreakout: 'NONE',
+    nearestSupport: null,
+    nearestResistance: null,
+    distToSupportAtr: null,
+    distToResistanceAtr: null,
+    demandZones: [],
+    supplyZones: [],
+    buySideLiquidityZones: [],
+    sellSideLiquidityZones: [],
+    chartPatterns: [],
+    activeChartPattern: null,
+    inDemandZone: false,
+    inSupplyZone: false,
+    lastSwingHigh: null,
+    lastSwingLow: null,
+  };
+
+  // 1) BUY targets nearby actionable Swing High ($109 -> +9%) cleanly in the sweet spot
+  const swingHighTarget = resolveStructuralProjectedTarget({
+    candles: flatCandles,
+    endIdx: flatCandles.length - 1,
+    price: 100,
+    atr: 2.0,
+    timeframe: '1d',
+    market: 'stocks',
+    holdDays: 14,
+    signal: 'STRONG BUY',
+    rsi: 55,
+    marketStructure: { ...baseStructure, lastSwingHigh: 109, nearestResistance: 109 },
+    vp: null,
+    fib: null,
+  });
+  assert.equal(swingHighTarget.projectedPrice, 109);
+  assert.equal(swingHighTarget.signedProjectedPct, 9);
+  assert.ok(swingHighTarget.targetSource.includes('Swing High'));
+
+  // 2) SELL targets nearby actionable Swing Low ($92 -> -8%) cleanly in the sweet spot
+  const swingLowTarget = resolveStructuralProjectedTarget({
+    candles: flatCandles,
+    endIdx: flatCandles.length - 1,
+    price: 100,
+    atr: 2.0,
+    timeframe: '1d',
+    market: 'stocks',
+    holdDays: 14,
+    signal: 'STRONG SELL',
+    rsi: 45,
+    marketStructure: { ...baseStructure, lastSwingLow: 92, nearestSupport: 92 },
+    vp: null,
+    fib: null,
+  });
+  assert.equal(swingLowTarget.projectedPrice, 92);
+  assert.equal(swingLowTarget.signedProjectedPct, -8);
+  assert.ok(swingLowTarget.targetSource.includes('Swing Low'));
+
+  // 3) BUY targets Volume Profile VAH ($107) when inside value area
+  const vpTarget = resolveStructuralProjectedTarget({
+    candles: flatCandles,
+    endIdx: flatCandles.length - 1,
+    price: 100,
+    atr: 1.8,
+    timeframe: '1d',
+    market: 'stocks',
+    holdDays: 14,
+    signal: 'BUY / BULLISH BIAS',
+    rsi: 54,
+    marketStructure: baseStructure,
+    vp: { POC: 101, VAH: 107, VAL: 94, isTickEstimated: false },
+    fib: null,
+  });
+  assert.equal(vpTarget.projectedPrice, 107);
+  assert.equal(vpTarget.signedProjectedPct, 7);
+  assert.ok(vpTarget.targetSource.includes('Volume Profile VAH'));
+
+  // 4) SELL with RSI Overbought (78) targets meaningful sweet-spot reversion to POC/Swing Low
+  const rsiObSell = resolveStructuralProjectedTarget({
+    candles: flatCandles,
+    endIdx: flatCandles.length - 1,
+    price: 100,
+    atr: 2.0,
+    timeframe: '1d',
+    market: 'stocks',
+    holdDays: 14,
+    signal: 'STRONG SELL',
+    rsi: 78,
+    marketStructure: { ...baseStructure, lastSwingLow: 91 },
+    vp: { POC: 92.5, VAH: 101, VAL: 89, isTickEstimated: false },
+    fib: null,
+  });
+  assert.ok(
+    rsiObSell.signedProjectedPct <= -5 && rsiObSell.signedProjectedPct >= -12,
+    `Expected sweet-spot RSI overbought drop in [-12%, -5%], got ${rsiObSell.signedProjectedPct}%`
+  );
+  assert.ok(rsiObSell.targetSource.includes('RSI Overbought'));
+
+  // 5) BUY with RSI Oversold (22) targets meaningful sweet-spot rebound to POC/Swing High
+  const rsiOsBuy = resolveStructuralProjectedTarget({
+    candles: flatCandles,
+    endIdx: flatCandles.length - 1,
+    price: 100,
+    atr: 2.0,
+    timeframe: '1d',
+    market: 'stocks',
+    holdDays: 14,
+    signal: 'STRONG BUY',
+    rsi: 22,
+    marketStructure: { ...baseStructure, lastSwingHigh: 109.5 },
+    vp: { POC: 108, VAH: 110, VAL: 98, isTickEstimated: false },
+    fib: null,
+  });
+  assert.ok(
+    rsiOsBuy.signedProjectedPct >= 5 && rsiOsBuy.signedProjectedPct <= 12,
+    `Expected sweet-spot RSI oversold rebound in [5%, 12%], got ${rsiOsBuy.signedProjectedPct}%`
+  );
+  assert.ok(rsiOsBuy.targetSource.includes('RSI Oversold'));
+
+  // 6) Rejects distant extremes (+28% swing high) and stays in the sweet spot rather than overshooting
+  const distantSwingGuarded = resolveStructuralProjectedTarget({
+    candles: flatCandles,
+    endIdx: flatCandles.length - 1,
+    price: 100,
+    atr: 2.0,
+    timeframe: '1d',
+    market: 'stocks',
+    holdDays: 14,
+    signal: 'STRONG BUY',
+    rsi: 54,
+    marketStructure: { ...baseStructure, lastSwingHigh: 128, nearestResistance: 128 },
+    vp: null,
+    fib: null,
+  });
+  assert.ok(
+    distantSwingGuarded.signedProjectedPct >= 4 && distantSwingGuarded.signedProjectedPct <= 12,
+    `Expected sweet-spot target even with +28% extreme high, got ${distantSwingGuarded.signedProjectedPct}%`
+  );
+
+  // 7) End-to-end 1d swing evaluation stays inside the realistic sweet spot (neither <2% nor >16%)
+  const swingCandles = makeCandles(160, (i, prev) => {
+    const base = 100 + Math.sin(i / 9) * 8 + i * 0.28;
+    return {
+      o: prev,
+      h: Math.max(prev, base) + 1.4,
+      l: Math.min(prev, base) - 1.3,
+      c: base,
+      v: 3_500_000,
+    };
+  });
+  const ev = evaluateMarketData(swingCandles, 'SWINGTGT', 'stocks', '1d', 'live', 'swing');
+  assert.ok(ev && ev.probabilities);
+  if (ev.signal !== 'NEUTRAL / WAIT') {
+    const absProj = Math.abs(ev.probabilities.projectedPricePct ?? 0);
+    assert.ok(
+      absProj >= 2.0 && absProj <= 16.0,
+      `Expected 1d swing |projectedPricePct| in sweet spot [2.0%, 16.0%], got ${ev.probabilities.projectedPricePct}%`
+    );
+    assert.ok(
+      (ev.probabilities.potentialMaxMovePct ?? 0) >= absProj,
+      'potentialMaxMovePct should always be >= |projectedPricePct|'
+    );
+    assert.ok(typeof ev.probabilities.projectedTargetSource === 'string' && ev.probabilities.projectedTargetSource.length > 0);
+  }
 });
 
 

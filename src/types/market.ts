@@ -176,8 +176,12 @@ export interface SignalProbabilities {
   noTradeProbability: number; // 0-100 calibrated %
   predictedDirection: 'BUY' | 'SELL' | 'NO TRADE';
   expectedMovePct: number; // cost-adjusted expected % move
-  projectedPricePct?: number | null; // unconstrained signed multi-factor % price forecast
-  potentialMaxMovePct?: number | null; // structural ceiling / TP2 %
+  projectedPricePct?: number | null; // structural target % forecast (Swing High/Low, Volume Profile, RSI Overbought/Oversold)
+  projectedTargetSource?: string; // label explaining primary structural target driver
+  potentialMaxMovePct?: number | null; // empirically calibrated upper horizon move %
+  p50HorizonMfePct?: number | null; // causal median historical directional MFE % over hold horizon
+  p80HorizonMfePct?: number | null; // causal 80th-percentile historical directional MFE % over hold horizon
+  expansionIntensity?: number; // causal 0-1 expansion/breakout intensity score
   probabilityOfTargetPct?: number; // calibrated % probability of hitting target
   predictionMaePct?: number | null; // causal empirical MAE %
   signalStrength: number; // 0-100
@@ -359,6 +363,9 @@ export interface WeightedIndicatorBreakdown {
 export interface ProjectedMoveBreakdown {
   expectedMovePct: number;
   potentialMaxMovePct: number | null;
+  p50HorizonMfePct?: number | null;
+  p80HorizonMfePct?: number | null;
+  expansionIntensity?: number;
   tp1MovePct: number | null;
   downsideRiskPct: number | null;
   probabilityOfTargetPct: number;
@@ -710,6 +717,7 @@ export interface ScreenerRow {
   NoTradeProb?: number;
   PredictedDirection?: 'BUY' | 'SELL' | 'NO TRADE';
   ExpectedMovePct?: number;
+  ProjectedPricePct?: number | null;
   PotentialMaxMovePct?: number;
   MLAccuracy?: number;
   ExpectancyPct?: number;
@@ -766,3 +774,4 @@ export interface ScreenerFilterOptions {
   startOffset?: number;
   chunkMs?: number;
 }
+

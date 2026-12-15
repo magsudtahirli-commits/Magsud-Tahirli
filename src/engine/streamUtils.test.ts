@@ -7,7 +7,7 @@ import {
   safeParseNdjsonLine,
   safeReadJsonResponse,
 } from './streamUtils.ts';
-import { getUniverseCandidates } from './universe.ts';
+import { getUniverseCandidates, loadBundledWholeUniverseSnapshot, loadWholeUSStockUniverse } from './universe.ts';
 
 test('isHtmlContentType and looksLikeHtmlPayload identify HTML fallback responses cleanly', () => {
   assert.equal(isHtmlContentType('text/html; charset=utf-8'), true);
@@ -93,5 +93,29 @@ test('parseStreamingDeskSummary extracts incremental VERDICT, EXECUTION_PLAN, an
   assert.equal(p2.verdict, 'Strong upside momentum with institutional accumulation.');
   assert.equal(p2.executionPlan, 'Enter Limit near $182.50 with +6.5% target and stop at $174.00.');
   assert.equal(p2.riskWarning, 'Break below 21 EMA invalidates trend thesis.');
+});
+
+test('loadBundledWholeUniverseSnapshot supplies 10,000+ US tickers even when live directories are blocked', async () => {
+  const snapshot = await loadBundledWholeUniverseSnapshot();
+  assert.ok(snapshot.length >= 10000, `Expected >= 10,000 snapshot stocks, got ${snapshot.length}`);
+  const symbols = new Set(snapshot.map((s) => s.Symbol));
+  assert.equal(symbols.has('AAPL'), true);
+  assert.equal(symbols.has('NVDA'), true);
+  assert.equal(symbols.has('SPY'), true);
+});
+
+test('loadWholeUSStockUniverse still loads 10,000+ tickers when external network endpoints fail', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw new Error('Simulated datacenter block');
+  }) as typeof fetch;
+
+  try {
+    const res = await loadWholeUSStockUniverse(true);
+    assert.ok(res.stocks.length >= 10000, `Expected >= 10,000 stocks offline, got ${res.stocks.length}`);
+    assert.equal(res.source, 'whole_market_merged');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 

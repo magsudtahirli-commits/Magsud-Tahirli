@@ -94,21 +94,21 @@ test('computeProjectedMove calculates signed move %, extended %, and neutral fal
   assert.equal(flatPriceProj.projectedPrice, 150);
   assert.equal(flatPriceProj.extendedPrice, null);
 
-  // Quantitative multi-factor projectedPricePct drives projected price cleanly even when naive signal differs
-  const quantCounterProj = computeProjectedMove({
-    signal: 'BUY / BULLISH BIAS',
+  // Signal direction always governs projected price direction (e.g. STRONG SELL must stay bearish even if quant raw forecast tilted positive)
+  const strongSellCounterQuant = computeProjectedMove({
+    signal: 'STRONG SELL',
     price: 200,
     tpPct: 12.0,
     tp2Pct: 24.0,
     expectedMovePct: 6.0,
-    projectedPricePct: -3.5,
+    projectedPricePct: 3.5,
     potentialMaxMovePct: 18.0,
   });
-  assert.equal(quantCounterProj.direction, 'DOWN');
-  assert.equal(quantCounterProj.movePct, -3.5);
-  assert.equal(quantCounterProj.projectedPrice, 193);
-  assert.equal(quantCounterProj.extendedPrice, null);
-  assert.equal(quantCounterProj.subtext, 'Multi-factor downside forecast');
+  assert.equal(strongSellCounterQuant.direction, 'DOWN');
+  assert.equal(strongSellCounterQuant.movePct, -6.0);
+  assert.equal(strongSellCounterQuant.projectedPrice, 188);
+  assert.equal(strongSellCounterQuant.extendedPrice, 164);
+  assert.ok(strongSellCounterQuant.subtext.includes('TP1 -12.0%'));
 
   const quantAlignedProj = computeProjectedMove({
     signal: 'STRONG BUY',

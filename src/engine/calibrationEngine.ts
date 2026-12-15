@@ -1,6 +1,7 @@
 import {
   ConfidenceCalibrationBucket,
   ConfidenceCalibrationReport,
+  FibLevels,
   IndicatorRow,
   IndicatorWeightCategory,
   MarketStructureAnalysis,
@@ -10,8 +11,10 @@ import {
   RegimeAnalysis,
   SelfLearningIteration,
   SelfLearningReport,
+  SignalType,
   Timeframe,
   TradeStyle,
+  VolumeProfileResult,
 } from '../types/market';
 import {
   BASE_INDICATOR_WEIGHTS,
@@ -415,6 +418,7 @@ export function predictHorizonCalibratedMove(input: CalibratedMoveInput): Projec
   let empiricalDirCloseMean = stableAtrPct * Math.pow(effHorizonBars, 0.5) * 0.26;
   let empiricalP50DirClose = empiricalDirCloseMean;
   let empiricalP50AbsClose = stableAtrPct * Math.pow(effHorizonBars, 0.5) * 0.65;
+  let empiricalP50Mfe = stableAtrPct * Math.pow(effHorizonBars, 0.5) * 0.56;
   let empiricalP68Mfe = stableAtrPct * Math.pow(effHorizonBars, 0.52) * 0.76;
   let empiricalP80Mfe = empiricalP68Mfe * 1.24;
 
@@ -424,6 +428,7 @@ export function predictHorizonCalibratedMove(input: CalibratedMoveInput): Projec
       analogDirCloseSamples.reduce((acc, s) => acc + s.val * s.w, 0) / wSum;
     empiricalP50DirClose = pickWeightedQuantile(analogDirCloseSamples, 0.5);
     empiricalP50AbsClose = pickWeightedQuantile(absCloseSamples, 0.5);
+    empiricalP50Mfe = Math.max(0.1, pickWeightedQuantile(analogMfeSamples, 0.5));
     empiricalP68Mfe = pickWeightedQuantile(analogMfeSamples, 0.68);
     empiricalP80Mfe = Math.max(
       empiricalP68Mfe * 1.12,
@@ -527,27 +532,49 @@ export function predictHorizonCalibratedMove(input: CalibratedMoveInput): Projec
   const netExpected = Math.max(0.15, Math.min(absMoveCap, rawCloseBlended) - roundTripCost * 0.5);
 
   // Calibrated horizon upper-tail Potential Max Move (P68/P80 directional MFE + stabilized vol envelope)
+  const p80Weight = clamp(0.58 + 0.38 * expansionIntensity, 0.58, 0.96);
   const rawUpperHist =
-    (1 - expansionIntensity) * empiricalP68Mfe + expansionIntensity * empiricalP80Mfe;
+    (1 - p80Weight) * empiricalP68Mfe + p80Weight * empiricalP80Mfe;
   const upperVolEnv =
     stableAtrPct *
     Math.pow(horizonBars, 0.52) *
-    (isIntradayTf ? baseScale * 1.65 : 0.72 + 0.22 * expansionIntensity);
+    (isIntradayTf ? baseScale * 1.65 : 0.94 + 0.28 * expansionIntensity);
+  const blendedUpper = 0.88 * rawUpperHist + 0.12 * upperVolEnv;
+  const empiricalEnvelopeCap =
+    analogDirCloseSamples.length >= 6
+      ? Math.max(netExpected * 1.35, empiricalP80Mfe * (1.06 + 0.24 * expansionIntensity))
+      : blendedUpper * 1.18;
   const calibratedUpperRaw = Math.max(
     netExpected * 1.32,
-    0.62 * rawUpperHist + 0.38 * upperVolEnv
+    Math.min(blendedUpper, empiricalEnvelopeCap),
+    analogDirCloseSamples.length >= 6 ? empiricalP80Mfe * 0.97 : 0
   );
-  // Keep potentialMaxMovePct grounded in empirical MFE/volatility instead of disconnected giant TP2 multipliers
-  const potentialMaxRaw =
-    tp2Pct !== null && Number.isFinite(tp2Pct) && tp2Pct > 0
-      ? round(
-          Math.max(
-            netExpected * 1.25,
-            Math.min(calibratedUpperRaw * 1.12, Math.max(calibratedUpperRaw, tp2Pct * 0.85))
-          ),
-          2
-        )
-      : round(calibratedUpperRaw, 2);
+  // Allow confirmed structural TP1/TP2 headroom only within empirical MFE capacity (prevents slow-stock TP2 inflation)
+  let potentialMaxVal = calibratedUpperRaw;
+  if (
+    tp1Pct !== null &&
+    Number.isFinite(tp1Pct) &&
+    tp1Pct > potentialMaxVal &&
+    analogDirCloseSamples.length >= 6 &&
+    empiricalP80Mfe > 0
+  ) {
+    potentialMaxVal = Math.max(
+      potentialMaxVal,
+      Math.min(tp1Pct, empiricalP80Mfe * (1.04 + 0.18 * expansionIntensity))
+    );
+  }
+  if (tp2Pct !== null && Number.isFinite(tp2Pct) && tp2Pct > 0 && expansionIntensity >= 0.34) {
+    const empiricalTp2Cap =
+      analogDirCloseSamples.length >= 6 && empiricalP80Mfe > 0
+        ? empiricalP80Mfe * 1.28
+        : calibratedUpperRaw * 1.18;
+    potentialMaxVal = Math.max(
+      potentialMaxVal,
+      netExpected * 1.25,
+      Math.min(calibratedUpperRaw * 1.18, empiricalTp2Cap, Math.max(calibratedUpperRaw, tp2Pct * 0.82))
+    );
+  }
+  const potentialMaxRaw = round(potentialMaxVal, 2);
 
   const boundedExpected =
     potentialMaxRaw > 0 ? Math.min(netExpected, potentialMaxRaw * 0.9) : netExpected;
@@ -573,6 +600,9 @@ export function predictHorizonCalibratedMove(input: CalibratedMoveInput): Projec
   return {
     expectedMovePct,
     potentialMaxMovePct: direction === 'NO TRADE' ? null : potentialMaxRaw,
+    p50HorizonMfePct: direction === 'NO TRADE' ? null : round(empiricalP50Mfe, 2),
+    p80HorizonMfePct: direction === 'NO TRADE' ? null : round(empiricalP80Mfe, 2),
+    expansionIntensity: round(expansionIntensity, 3),
     tp1MovePct: direction === 'NO TRADE' || tp1Pct === null ? null : round(tp1Pct, 2),
     downsideRiskPct,
     probabilityOfTargetPct: probTarget,
@@ -707,6 +737,450 @@ export function predictQuantitativeTargetMove(
   };
 }
 
+export interface StructuralProjectedTargetInput {
+  candles: OHLCV[];
+  endIdx: number;
+  price: number;
+  atr: number;
+  timeframe: Timeframe;
+  market: MarketType;
+  holdDays: number;
+  signal: SignalType;
+  rsi: number;
+  marketStructure: MarketStructureAnalysis;
+  vp: VolumeProfileResult | null;
+  fib: FibLevels | null;
+  emaMid?: number;
+  vwap?: number;
+  bbMid?: number;
+  bbUpper?: number;
+  bbLower?: number;
+  tp1Pct?: number | null;
+  tp2Pct?: number | null;
+  calibratedAbsMove?: number;
+  empiricalP50MfePct?: number | null;
+  empiricalP80MfePct?: number | null;
+  expansionIntensity?: number;
+}
+
+export interface StructuralProjectedTargetResult {
+  signedProjectedPct: number;
+  projectedPrice: number;
+  targetSource: string;
+}
+
+interface TargetCandidate {
+  price: number;
+  pct: number;
+  source: string;
+  category: 'SWING' | 'VP' | 'RSI';
+}
+
+/**
+ * Resolves a sweet-spot structural Projected Price anchored to achievable chart magnets:
+ * 1) Swing High / Swing Low (nearest actionable pivots, supply/demand zones, liquidity pools, rolling 20/40/65 highs/lows)
+ * 2) Volume Profile (POC / VAH / VAL and modest value-area extensions)
+ * 3) RSI Overbought (>=66) / Oversold (<=34) reversion magnets or RSI 70/30 exhaustion distance
+ * Uses median-stabilized ATR% and horizon volatility sqrt(bars) to target the sweet spot:
+ * never ultra-tight near current price and never over-extended to multi-month extremes.
+ */
+export function resolveStructuralProjectedTarget(
+  input: StructuralProjectedTargetInput
+): StructuralProjectedTargetResult {
+  const {
+    candles,
+    endIdx,
+    price,
+    atr,
+    timeframe,
+    market,
+    holdDays,
+    signal,
+    rsi,
+    marketStructure,
+    vp,
+    fib,
+    emaMid,
+    vwap,
+    bbMid,
+    tp1Pct,
+    calibratedAbsMove,
+    empiricalP50MfePct,
+    empiricalP80MfePct,
+    expansionIntensity,
+  } = input;
+
+  const safePrice = Number.isFinite(price) && price > 0 ? price : 1;
+  const isBuy = signal === 'STRONG BUY' || signal === 'BUY / BULLISH BIAS';
+  const isSell = signal === 'STRONG SELL' || signal === 'SELL / BEARISH BIAS';
+  const dirSign = isBuy ? 1 : isSell ? -1 : 0;
+
+  if (dirSign === 0) {
+    return {
+      signedProjectedPct: 0,
+      projectedPrice: Number(safePrice.toFixed(safePrice >= 1 ? 4 : 6)),
+      targetSource: 'Wait for confirmation',
+    };
+  }
+
+  const validIdx = clamp(Math.floor(endIdx), 0, Math.max(0, candles.length - 1));
+  const safeAtr = Number.isFinite(atr) && atr > 0 ? atr : safePrice * 0.015;
+  const rawAtrPct = Math.max(0.15, (safeAtr / safePrice) * 100);
+
+  // Stabilize ATR% using 60-bar median true-range % so single outlier gap bars don't blow up targets
+  const trSamples: number[] = [];
+  const startTr = Math.max(0, validIdx - 59);
+  for (let i = startTr; i <= validIdx; i++) {
+    const c = candles[i];
+    if (!c || c.close <= 0) continue;
+    const prevC = i > 0 && candles[i - 1] ? candles[i - 1].close : c.open;
+    const tr = Math.max(c.high - c.low, Math.abs(c.high - prevC), Math.abs(c.low - prevC));
+    trSamples.push(Math.max(0.1, (tr / c.close) * 100));
+  }
+  trSamples.sort((a, b) => a - b);
+  const medAtrPct = trSamples.length > 0 ? trSamples[Math.floor(trSamples.length / 2)] : rawAtrPct;
+  const cappedCurAtr = Math.min(rawAtrPct, Math.max(0.15, medAtrPct * 1.38));
+  const stableAtrPct = Math.max(0.15, 0.45 * cappedCurAtr + 0.55 * medAtrPct);
+
+  const isStrong = signal === 'STRONG BUY' || signal === 'STRONG SELL';
+  const horizonBars = resolveHorizonBarsCount(holdDays, timeframe, market);
+  const horizonVolPct = stableAtrPct * Math.sqrt(Math.max(1, horizonBars));
+
+  // Sweet-spot bounds calibrated to horizon volatility AND actual empirical move capacity
+  let minSweetPct: number;
+  let maxSweetPct: number;
+  let sweetCenterPct: number;
+
+  if (holdDays >= 5 || timeframe === '1d') {
+    const horizonScale = clamp(Math.sqrt(Math.max(5, holdDays) / 14), 0.72, 1.32);
+    minSweetPct = clamp(Math.max(2.2 * horizonScale, stableAtrPct * 1.35), 2.0, 5.2);
+    maxSweetPct = clamp(
+      Math.max(7.5 * horizonScale, horizonVolPct * (isStrong ? 1.85 : 1.55)),
+      minSweetPct + 2.5,
+      16.0 * horizonScale
+    );
+    sweetCenterPct = clamp(
+      horizonVolPct * (isStrong ? 1.22 : 1.0),
+      minSweetPct * 1.15,
+      maxSweetPct * 0.76
+    );
+  } else if (holdDays >= 2 || timeframe === '4h') {
+    minSweetPct = clamp(Math.max(1.6, stableAtrPct * 1.35), 1.5, 4.0);
+    maxSweetPct = clamp(
+      Math.max(5.5, horizonVolPct * (isStrong ? 1.8 : 1.5)),
+      minSweetPct + 2.0,
+      10.5
+    );
+    sweetCenterPct = clamp(
+      horizonVolPct * (isStrong ? 1.2 : 0.98),
+      minSweetPct * 1.15,
+      maxSweetPct * 0.76
+    );
+  } else if (holdDays === 1 || timeframe === '1h') {
+    minSweetPct = clamp(Math.max(0.95, stableAtrPct * 1.35), 0.9, 2.4);
+    maxSweetPct = clamp(
+      Math.max(3.6, horizonVolPct * (isStrong ? 1.85 : 1.55)),
+      minSweetPct + 1.4,
+      7.0
+    );
+    sweetCenterPct = clamp(
+      horizonVolPct * (isStrong ? 1.2 : 1.0),
+      minSweetPct * 1.15,
+      maxSweetPct * 0.76
+    );
+  } else {
+    minSweetPct = clamp(Math.max(0.55, stableAtrPct * 1.35), 0.5, 1.4);
+    maxSweetPct = clamp(
+      Math.max(2.2, horizonVolPct * (isStrong ? 1.8 : 1.5)),
+      minSweetPct + 0.9,
+      4.2
+    );
+    sweetCenterPct = clamp(
+      horizonVolPct * (isStrong ? 1.18 : 0.98),
+      minSweetPct * 1.15,
+      maxSweetPct * 0.76
+    );
+  }
+
+  // Cap exaggerated big-move targets on slow/low-MFE stocks while elevating genuinely expanding runners
+  const expLevel =
+    typeof expansionIntensity === 'number' && Number.isFinite(expansionIntensity)
+      ? clamp(expansionIntensity, 0, 1)
+      : 0.45;
+  if (
+    typeof empiricalP80MfePct === 'number' &&
+    Number.isFinite(empiricalP80MfePct) &&
+    empiricalP80MfePct > 0
+  ) {
+    const empiricalCeil = Math.max(
+      minSweetPct * 1.08,
+      empiricalP80MfePct * (0.82 + 0.34 * expLevel)
+    );
+    maxSweetPct = Math.min(maxSweetPct, Math.max(minSweetPct + 0.4, empiricalCeil));
+    const p50Anchor =
+      typeof empiricalP50MfePct === 'number' && Number.isFinite(empiricalP50MfePct) && empiricalP50MfePct > 0
+        ? empiricalP50MfePct
+        : empiricalP80MfePct * 0.58;
+    const empiricalSweet =
+      expLevel >= 0.55
+        ? 0.62 * empiricalP80MfePct + 0.38 * p50Anchor
+        : expLevel <= 0.3
+        ? 0.28 * empiricalP80MfePct + 0.72 * p50Anchor
+        : 0.45 * empiricalP80MfePct + 0.55 * p50Anchor;
+    sweetCenterPct = clamp(
+      0.5 * sweetCenterPct + 0.5 * empiricalSweet,
+      minSweetPct * 1.05,
+      maxSweetPct * 0.85
+    );
+  }
+
+  const primaryCandidates: TargetCandidate[] = [];
+  const stretchCandidates: TargetCandidate[] = [];
+
+  const pushCandidate = (
+    targetPrice: number | null | undefined,
+    source: string,
+    category: TargetCandidate['category']
+  ) => {
+    if (typeof targetPrice !== 'number' || !Number.isFinite(targetPrice) || targetPrice <= 0) {
+      return;
+    }
+    const signedPct = ((targetPrice - safePrice) / safePrice) * 100;
+    const directionalPct = signedPct * dirSign;
+    if (directionalPct >= minSweetPct && directionalPct <= maxSweetPct) {
+      primaryCandidates.push({
+        price: targetPrice,
+        pct: directionalPct,
+        source,
+        category,
+      });
+    } else if (directionalPct > maxSweetPct && directionalPct <= maxSweetPct * 1.5) {
+      stretchCandidates.push({
+        price: targetPrice,
+        pct: directionalPct,
+        source,
+        category,
+      });
+    }
+  };
+
+  // 1) Actionable Swing High / Swing Low candidates (nearest & medium pivots, excluding stale multi-month outliers)
+  if (dirSign === 1) {
+    pushCandidate(marketStructure.lastSwingHigh, 'Swing High', 'SWING');
+    pushCandidate(marketStructure.nearestResistance, 'Swing High', 'SWING');
+    for (const z of marketStructure.supplyZones) {
+      pushCandidate(z.mid, 'Swing High', 'SWING');
+      pushCandidate(z.high, 'Swing High', 'SWING');
+    }
+    for (const liq of marketStructure.buySideLiquidityZones ?? []) {
+      pushCandidate(liq.mid, 'Swing High', 'SWING');
+      pushCandidate(liq.high, 'Swing High', 'SWING');
+    }
+    if (fib) {
+      pushCandidate(fib.high, 'Swing High', 'SWING');
+      const fibRange = Math.max(0, fib.high - fib.low);
+      if (fibRange > 0 && safePrice >= fib.high * 0.96) {
+        pushCandidate(fib.high + 0.272 * fibRange, 'Swing High Ext', 'SWING');
+      }
+    }
+    for (const win of [20, 40, 65]) {
+      const start = Math.max(0, validIdx - win + 1);
+      let hi = -Infinity;
+      for (let i = start; i <= validIdx; i++) {
+        if (candles[i] && candles[i].high > hi) hi = candles[i].high;
+      }
+      if (Number.isFinite(hi)) pushCandidate(hi, 'Swing High', 'SWING');
+    }
+  } else {
+    pushCandidate(marketStructure.lastSwingLow, 'Swing Low', 'SWING');
+    pushCandidate(marketStructure.nearestSupport, 'Swing Low', 'SWING');
+    for (const z of marketStructure.demandZones) {
+      pushCandidate(z.mid, 'Swing Low', 'SWING');
+      pushCandidate(z.low, 'Swing Low', 'SWING');
+    }
+    for (const liq of marketStructure.sellSideLiquidityZones ?? []) {
+      pushCandidate(liq.mid, 'Swing Low', 'SWING');
+      pushCandidate(liq.low, 'Swing Low', 'SWING');
+    }
+    if (fib) {
+      pushCandidate(fib.low, 'Swing Low', 'SWING');
+      const fibRange = Math.max(0, fib.high - fib.low);
+      if (fibRange > 0 && safePrice <= fib.low * 1.04) {
+        pushCandidate(Math.max(0.0001, fib.low - 0.272 * fibRange), 'Swing Low Ext', 'SWING');
+      }
+    }
+    for (const win of [20, 40, 65]) {
+      const start = Math.max(0, validIdx - win + 1);
+      let lo = Infinity;
+      for (let i = start; i <= validIdx; i++) {
+        if (candles[i] && candles[i].low < lo) lo = candles[i].low;
+      }
+      if (Number.isFinite(lo)) pushCandidate(lo, 'Swing Low', 'SWING');
+    }
+  }
+
+  // 2) Volume Profile candidates (POC / VAH / VAL + modest VA breakout extension)
+  if (vp) {
+    const vpWidth = Math.max(safeAtr * 1.6, Math.abs(vp.VAH - vp.VAL));
+    pushCandidate(vp.POC, 'Volume Profile POC', 'VP');
+    if (dirSign === 1) {
+      pushCandidate(vp.VAH, 'Volume Profile VAH', 'VP');
+      pushCandidate(vp.VAH + 0.382 * vpWidth, 'Volume Profile VAH+', 'VP');
+    } else {
+      pushCandidate(vp.VAL, 'Volume Profile VAL', 'VP');
+      pushCandidate(Math.max(0.0001, vp.VAL - 0.382 * vpWidth), 'Volume Profile VAL-', 'VP');
+    }
+  }
+
+  // 3) RSI Overbought / Oversold targets anchored to horizon volatility
+  const safeRsi = Number.isFinite(rsi) ? clamp(rsi, 1, 99) : 50;
+  const isRsiOverboughtSell = dirSign === -1 && safeRsi >= 66;
+  const isRsiOversoldBuy = dirSign === 1 && safeRsi <= 34;
+
+  let rsiPrimary: TargetCandidate;
+  if (isRsiOverboughtSell || isRsiOversoldBuy) {
+    const depth =
+      dirSign === -1 ? clamp((safeRsi - 66) / 22, 0, 1) : clamp((34 - safeRsi) / 22, 0, 1);
+    const reversionPct = clamp(
+      sweetCenterPct * (0.95 + depth * 0.3),
+      minSweetPct,
+      maxSweetPct
+    );
+    rsiPrimary = {
+      price: Math.max(0.0001, safePrice * (1 + (dirSign * reversionPct) / 100)),
+      pct: reversionPct,
+      source: dirSign === -1 ? 'RSI Overbought Reversal' : 'RSI Oversold Rebound',
+      category: 'RSI',
+    };
+    pushCandidate(emaMid, rsiPrimary.source, 'RSI');
+    pushCandidate(bbMid, rsiPrimary.source, 'RSI');
+    pushCandidate(vwap, rsiPrimary.source, 'RSI');
+  } else {
+    const rsiGap = dirSign === 1 ? Math.max(4, 72 - safeRsi) : Math.max(4, safeRsi - 28);
+    const rsiFactor = clamp(rsiGap / 24, 0.55, 1.25);
+    const rsiExhaustionPct = clamp(
+      sweetCenterPct * rsiFactor,
+      minSweetPct,
+      maxSweetPct
+    );
+    rsiPrimary = {
+      price: Math.max(0.0001, safePrice * (1 + (dirSign * rsiExhaustionPct) / 100)),
+      pct: rsiExhaustionPct,
+      source: dirSign === 1 ? 'RSI Overbought Zone' : 'RSI Oversold Zone',
+      category: 'RSI',
+    };
+  }
+
+  const dedupeSorted = (list: TargetCandidate[]): TargetCandidate[] => {
+    const sorted = [...list].sort((a, b) => a.pct - b.pct);
+    const out: TargetCandidate[] = [];
+    for (const item of sorted) {
+      const prev = out[out.length - 1];
+      if (!prev || Math.abs(item.pct - prev.pct) >= 0.35) {
+        out.push(item);
+      }
+    }
+    return out;
+  };
+
+  const swingPool = dedupeSorted(primaryCandidates.filter((c) => c.category === 'SWING'));
+  const vpPool = dedupeSorted(primaryCandidates.filter((c) => c.category === 'VP'));
+  const rsiMagnets = dedupeSorted(primaryCandidates.filter((c) => c.category === 'RSI'));
+
+  const pickSweetSpotFromPool = (pool: TargetCandidate[], idealPct: number): TargetCandidate | null => {
+    if (pool.length === 0) return null;
+    let best = pool[0];
+    let bestScore = -Infinity;
+    for (const c of pool) {
+      // Score closeness to ideal sweet-spot center + confluence with cross-category levels
+      const distPenalty = Math.abs(c.pct - idealPct) / Math.max(1, maxSweetPct - minSweetPct);
+      const hasConfluence = primaryCandidates.some(
+        (other) => other.category !== c.category && Math.abs(other.pct - c.pct) <= Math.max(0.8, stableAtrPct * 0.9)
+      );
+      const isPrimaryLabel =
+        c.source === 'Swing High' ||
+        c.source === 'Swing Low' ||
+        c.source === 'Volume Profile VAH' ||
+        c.source === 'Volume Profile VAL' ||
+        c.source === 'Volume Profile POC';
+      const score = (hasConfluence ? 0.45 : 0) + (isPrimaryLabel ? 0.12 : 0) - distPenalty;
+      if (score > bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    return best;
+  };
+
+  let chosen: TargetCandidate;
+
+  if (isRsiOverboughtSell || isRsiOversoldBuy) {
+    const structPool = [...swingPool, ...vpPool];
+    const bestStruct = pickSweetSpotFromPool(structPool, rsiPrimary.pct);
+    if (bestStruct) {
+      chosen = {
+        ...bestStruct,
+        source: `${dirSign === -1 ? 'RSI Overbought' : 'RSI Oversold'} · ${bestStruct.source}`,
+      };
+    } else {
+      const meanMagnet = pickSweetSpotFromPool(rsiMagnets, rsiPrimary.pct);
+      chosen = meanMagnet ?? rsiPrimary;
+    }
+  } else {
+    const structuralPool = [...swingPool, ...vpPool];
+    const bestStruct = pickSweetSpotFromPool(structuralPool, sweetCenterPct);
+
+    if (bestStruct) {
+      chosen = bestStruct;
+    } else if (stretchCandidates.length > 0) {
+      // Structural magnet sits slightly beyond maxSweetPct: interpolate into upper sweet spot
+      const nearestStretch = [...stretchCandidates].sort((a, b) => a.pct - b.pct)[0];
+      const blendedPct = clamp(
+        0.45 * sweetCenterPct + 0.55 * nearestStretch.pct,
+        minSweetPct,
+        maxSweetPct
+      );
+      chosen = {
+        price: Math.max(0.0001, safePrice * (1 + (dirSign * blendedPct) / 100)),
+        pct: blendedPct,
+        source: `${nearestStretch.source} (Zone)`,
+        category: nearestStretch.category,
+      };
+    } else {
+      let fallbackPct = rsiPrimary.pct;
+      if (typeof tp1Pct === 'number' && Number.isFinite(tp1Pct) && tp1Pct >= minSweetPct) {
+        fallbackPct = clamp(0.5 * rsiPrimary.pct + 0.5 * Math.min(tp1Pct, maxSweetPct), minSweetPct, maxSweetPct);
+      }
+      chosen = {
+        price: Math.max(0.0001, safePrice * (1 + (dirSign * fallbackPct) / 100)),
+        pct: fallbackPct,
+        source: rsiPrimary.source,
+        category: 'RSI',
+      };
+    }
+  }
+
+  let finalAbsPct = clamp(chosen.pct, minSweetPct, maxSweetPct);
+  if (
+    typeof calibratedAbsMove === 'number' &&
+    Number.isFinite(calibratedAbsMove) &&
+    calibratedAbsMove > finalAbsPct
+  ) {
+    finalAbsPct = clamp(Math.min(calibratedAbsMove, maxSweetPct), minSweetPct, maxSweetPct);
+  }
+
+  const signedProjectedPct = round(dirSign * finalAbsPct, 2);
+  const projectedPrice = Number(
+    Math.max(0.0001, safePrice * (1 + signedProjectedPct / 100)).toFixed(safePrice >= 1 ? 4 : 6)
+  );
+
+  return {
+    signedProjectedPct,
+    projectedPrice,
+    targetSource: chosen.source,
+  };
+}
+
 export interface SelfLearningInput {
   candles: OHLCV[];
   rows: IndicatorRow[];
@@ -805,6 +1279,63 @@ export function runSelfLearningValidation(input: SelfLearningInput): SelfLearnin
   const holdStart = valEnd + horizonBars + 1;
   const holdEnd = maxEvalBar;
 
+  // Precompute immutable per-bar metrics & O(N) sliding efficiency ratio once across Train/Val/Holdout
+  type PrecomputedBar = {
+    condition: ReturnType<typeof classifyAdaptiveMarketCondition>;
+    scores: ReturnType<typeof computeCategoryScoresAt>['scores'];
+    rawRet: number;
+    absActualPct: number;
+    atr: number;
+    dist200: number;
+    erBar: number;
+    row: IndicatorRow;
+  };
+  const precomputedBars = new Array<PrecomputedBar | null>(maxEvalBar + 1).fill(null);
+  const erByBar = new Float64Array(endIdx + 1);
+  erByBar.fill(0.4);
+  if (endIdx >= 10) {
+    let winPath = 0;
+    for (let k = 1; k <= 10; k++) {
+      winPath += Math.abs(candles[k].close - candles[k - 1].close);
+    }
+    erByBar[10] = winPath > 1e-8 ? Math.abs(candles[10].close - candles[0].close) / winPath : 0;
+    for (let b = 11; b <= maxEvalBar; b++) {
+      winPath += Math.abs(candles[b].close - candles[b - 1].close);
+      winPath -= Math.abs(candles[b - 10].close - candles[b - 11].close);
+      erByBar[b] = winPath > 1e-8 ? Math.abs(candles[b].close - candles[b - 10].close) / winPath : 0;
+    }
+  }
+
+  const getPrecomputedBar = (b: number): PrecomputedBar | null => {
+    const existing = precomputedBars[b];
+    if (existing !== null) return existing;
+    const row = rows[b];
+    const nextEntry = candles[b + 1]?.open;
+    const horizonClose = candles[b + horizonBars]?.close;
+    if (!row || !nextEntry || !horizonClose || nextEntry <= 0 || horizonClose <= 0) {
+      return null;
+    }
+    const condition = classifyAdaptiveMarketCondition(row);
+    const { scores } = computeCategoryScoresAt(b, rows, candles, hasRealVolume);
+    const rawRet = (horizonClose - nextEntry) / nextEntry;
+    const absActualPct = Math.abs(rawRet) * 100;
+    const atr = row.atr && row.atr > 0 ? row.atr : Math.max(row.high - row.low, nextEntry * 0.01);
+    const e200 = row.emaSlow ?? row.emaMid ?? row.close;
+    const dist200 = atr > 0 ? (row.close - e200) / atr : 0;
+    const rec: PrecomputedBar = {
+      condition,
+      scores,
+      rawRet,
+      absActualPct,
+      atr,
+      dist200,
+      erBar: erByBar[b],
+      row,
+    };
+    precomputedBars[b] = rec;
+    return rec;
+  };
+
   const evaluateWindow = (
     from: number,
     to: number,
@@ -838,25 +1369,27 @@ export function runSelfLearningValidation(input: SelfLearningInput): SelfLearnin
       };
     }
 
-    for (let b = from; b <= to; b++) {
-      const row = rows[b];
-      const nextEntry = candles[b + 1]?.open;
-      const horizonClose = candles[b + horizonBars]?.close;
-      if (!row || !nextEntry || !horizonClose || nextEntry <= 0 || horizonClose <= 0) continue;
+    const condWeightsCache = new Map<string, Record<IndicatorWeightCategory, number>>();
+    const horPow = Math.pow(horizonBars, 0.54);
 
-      const condition = classifyAdaptiveMarketCondition(row);
-      const weights = getAdaptiveWeightsForCondition(condition, hasRealVolume, wPrior);
-      const { scores } = computeCategoryScoresAt(b, rows, candles, hasRealVolume);
+    for (let b = from; b <= to; b++) {
+      const rec = getPrecomputedBar(b);
+      if (!rec) continue;
+      const { condition, scores, rawRet, absActualPct, atr, dist200, erBar, row } = rec;
+      const nextEntry = candles[b + 1].open;
+
+      let weights = condWeightsCache.get(condition);
+      if (!weights) {
+        weights = getAdaptiveWeightsForCondition(condition, hasRealVolume, wPrior);
+        condWeightsCache.set(condition, weights);
+      }
 
       let comp = 0;
       for (const cat of CATEGORIES) {
         comp += weights[cat] * scores[cat].deduplicated;
       }
 
-      const rawRet = (horizonClose - nextEntry) / nextEntry;
-      const absActualPct = Math.abs(rawRet) * 100;
-      const atr = row.atr && row.atr > 0 ? row.atr : Math.max(row.high - row.low, nextEntry * 0.01);
-      const projAbsPct = ((atr / nextEntry) * 100) * Math.pow(horizonBars, 0.54) * (0.72 + Math.abs(comp) * 0.35);
+      const projAbsPct = ((atr / nextEntry) * 100) * horPow * (0.72 + Math.abs(comp) * 0.35);
 
       for (const cat of CATEGORIES) {
         const s = scores[cat].deduplicated;
@@ -866,19 +1399,9 @@ export function runSelfLearningValidation(input: SelfLearningInput): SelfLearnin
         }
       }
 
-      const e200 = row.emaSlow ?? row.emaMid ?? row.close;
-      const dist200 = atr > 0 ? (row.close - e200) / atr : 0;
-      let erBar = 0.4;
-      if (b >= 10) {
-        let path = 0;
-        for (let k = b - 9; k <= b; k++) {
-          path += Math.abs(candles[k].close - candles[k - 1].close);
-        }
-        erBar = path > 1e-8 ? Math.abs(candles[b].close - candles[b - 10].close) / path : 0;
-      }
-
       if (Math.abs(comp) < minThreshold) continue;
       if (comp > 0 && dist200 > 3.2) continue;
+      const e200 = row.emaSlow ?? row.emaMid ?? row.close;
       if (comp < 0 && (dist200 < -2.9 || (row.close < e200 && (row.rsi ?? 50) > 52))) continue;
       if (erBar < 0.22 && !row.ttmSqueeze) continue;
       const isBuy = comp > 0;

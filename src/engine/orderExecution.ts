@@ -30,35 +30,27 @@ export function computeProjectedMove(input: {
       ? input.price
       : null;
 
-  const hasQuantForecast =
-    typeof input.projectedPricePct === 'number' && Number.isFinite(input.projectedPricePct);
-  const quantSigned = hasQuantForecast ? input.projectedPricePct! : 0;
-
-  const isBuy = hasQuantForecast
-    ? quantSigned > 0.05
-    : input.signal === 'STRONG BUY' || input.signal === 'BUY / BULLISH BIAS';
-  const isSell = hasQuantForecast
-    ? quantSigned < -0.05
-    : input.signal === 'STRONG SELL' || input.signal === 'SELL / BEARISH BIAS';
+  const isBuy = input.signal === 'STRONG BUY' || input.signal === 'BUY / BULLISH BIAS';
+  const isSell = input.signal === 'STRONG SELL' || input.signal === 'SELL / BEARISH BIAS';
   const sign = isBuy ? 1 : isSell ? -1 : 0;
 
+  const hasQuantForecast =
+    sign !== 0 &&
+    typeof input.projectedPricePct === 'number' &&
+    Number.isFinite(input.projectedPricePct) &&
+    Math.sign(input.projectedPricePct) === sign &&
+    Math.abs(input.projectedPricePct) > 0.05;
+  const quantSigned = hasQuantForecast ? input.projectedPricePct! : 0;
+
   const rawCalibrated = hasQuantForecast
-    ? Math.abs(quantSigned) > 0.05
-      ? Math.abs(quantSigned)
-      : null
+    ? Math.abs(quantSigned)
     : typeof input.expectedMovePct === 'number' &&
       Number.isFinite(input.expectedMovePct) &&
       input.expectedMovePct > 0
     ? input.expectedMovePct
     : null;
 
-  const signalDir =
-    input.signal === 'STRONG BUY' || input.signal === 'BUY / BULLISH BIAS'
-      ? 1
-      : input.signal === 'STRONG SELL' || input.signal === 'SELL / BEARISH BIAS'
-      ? -1
-      : 0;
-  const targetsAligned = !hasQuantForecast || signalDir === sign;
+  const targetsAligned = sign !== 0;
 
   const rawPotMax =
     targetsAligned &&
@@ -85,7 +77,7 @@ export function computeProjectedMove(input: {
       : null;
 
   const maxTargetRef = rawPotMax ?? rawTp2;
-  const rawBase = rawCalibrated ?? (hasQuantForecast ? 0 : rawTp1 ?? 0);
+  const rawBase = rawCalibrated ?? rawTp1 ?? 0;
 
   const rawExt =
     rawCalibrated !== null
