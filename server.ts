@@ -57,6 +57,223 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+const XPL_CHAT_COMPLETIONS_URL = 'https://api.experientiallabs.ai/v1/chat/completions';
+const XPL_DEFAULT_MODELS = ['gemma-4-31b-it'] as const;
+
+function getXplApiKey(): string {
+  return process.env.XPL_API_KEY?.trim() || '';
+}
+
+function isXplConfigured(): boolean {
+  const key = getXplApiKey();
+  return key.length >= 12 && !key.includes('MY_XPL_API_KEY');
+}
+
+function getXplCandidateModels(): string[] {
+  const envModel = process.env.XPL_MODEL?.trim();
+  const list = envModel ? [envModel, ...XPL_DEFAULT_MODELS] : [...XPL_DEFAULT_MODELS];
+  return Array.from(new Set(list));
+}
+
+function sanitizeGatewayErrorText(text: string): string {
+  return text.replace(/xpl_[A-Za-z0-9_-]+/g, 'xpl_[REDACTED]').slice(0, 320);
+}
+
+function buildCompactEvaluationContext(ev: EvaluationResult, holdDays?: number): Record<string, unknown> {
+  const latestInd = ev.indicators?.[ev.indicators.length - 1];
+  return {
+    symbol: ev.symbol,
+    name: ev.name,
+    sector: ev.sector,
+    industry: ev.industry,
+    dataSource: ev.dataSource,
+    holdDays: holdDays ?? null,
+    timeframe: ev.timeframe,
+    tradeStyle: ev.tradeStyle,
+    asOfLabel: ev.asOfLabel ?? null,
+    price: ev.price,
+    signal: ev.signal,
+    score: ev.score,
+    rawScore: ev.rawScore,
+    confidence: ev.confidence,
+    grade: ev.grade,
+    setupType: ev.setupType,
+    regime: ev.regime,
+    detailedRegime: ev.detailedRegime,
+    adx: ev.adx,
+    htfBias: ev.htfBias,
+    htfAligned: ev.htfAligned,
+    rsi: Number.isFinite(ev.rsi) ? Number(ev.rsi.toFixed(2)) : ev.rsi,
+    atr: ev.atr,
+    relVol: ev.relVol,
+    vwap: ev.vwap,
+    buyerVwap: ev.buyerVwap,
+    sellerVwap: ev.sellerVwap,
+    buyVolPct: ev.buyVolPct,
+    emaMid: ev.emaMid,
+    bbSqueeze: ev.bbSqueeze,
+    divergence: ev.divergence,
+    volatilityRating: ev.volatilityRating ?? ev.regimeAnalysis?.volatilityRating,
+    volatilityLabel: ev.volatilityLabel ?? ev.regimeAnalysis?.volatilityLabel,
+    entryZone: ev.entryZone,
+    takeProfit: ev.takeProfit,
+    takeProfit2: ev.takeProfit2,
+    tpPct: ev.tpPct,
+    tp2Pct: ev.tp2Pct,
+    stopLoss: ev.stopLoss,
+    slPct: ev.slPct,
+    riskReward: ev.riskReward,
+    estHigh: ev.estHigh,
+    entryConfluence: ev.entryConfluence,
+    inFib: ev.inFib,
+    inVa: ev.inVa,
+    fib: ev.fib ? { high: ev.fib.high, low: ev.fib.low, upswing: ev.fib.upswing, levels: ev.fib.levels } : null,
+    vp: ev.vp ? { POC: ev.vp.POC, VAH: ev.vp.VAH, VAL: ev.vp.VAL } : null,
+    probabilities: ev.probabilities
+      ? {
+          buyProbability: ev.probabilities.buyProbability,
+          sellProbability: ev.probabilities.sellProbability,
+          noTradeProbability: ev.probabilities.noTradeProbability,
+          predictedDirection: ev.probabilities.predictedDirection,
+          expectedMovePct: ev.probabilities.expectedMovePct,
+          projectedPricePct: ev.probabilities.projectedPricePct,
+          projectedTargetSource: ev.probabilities.projectedTargetSource,
+          potentialMaxMovePct: ev.probabilities.potentialMaxMovePct,
+          probabilityOfTargetPct: ev.probabilities.probabilityOfTargetPct,
+          predictionMaePct: ev.probabilities.predictionMaePct,
+          signalStrength: ev.probabilities.signalStrength,
+          supportingEvidence: ev.probabilities.supportingEvidence?.slice(0, 6),
+          conflictingEvidence: ev.probabilities.conflictingEvidence?.slice(0, 6),
+        }
+      : null,
+    signalTally: ev.signalTally
+      ? {
+          bullishCount: ev.signalTally.bullishCount,
+          bearishCount: ev.signalTally.bearishCount,
+          neutralCount: ev.signalTally.neutralCount,
+          winner: ev.signalTally.winner,
+          bullishSignals: ev.signalTally.bullishSignals?.slice(0, 8),
+          bearishSignals: ev.signalTally.bearishSignals?.slice(0, 8),
+        }
+      : null,
+    framework: ev.framework
+      ? {
+          bullAlignedCount: ev.framework.bullAlignedCount,
+          bearAlignedCount: ev.framework.bearAlignedCount,
+          entry: ev.framework.entry?.summary,
+          trend: ev.framework.trend?.summary,
+          supportResistance: ev.framework.supportResistance?.summary,
+          trendReversal: ev.framework.trendReversal?.summary,
+        }
+      : null,
+    marketStructure: ev.marketStructure
+      ? {
+          swingTrend: ev.marketStructure.swingTrend,
+          bos: ev.marketStructure.bos,
+          choch: ev.marketStructure.choch,
+          liquiditySweep: ev.marketStructure.liquiditySweep,
+          falseBreakout: ev.marketStructure.falseBreakout,
+          nearestSupport: ev.marketStructure.nearestSupport,
+          nearestResistance: ev.marketStructure.nearestResistance,
+          inDemandZone: ev.marketStructure.inDemandZone,
+          inSupplyZone: ev.marketStructure.inSupplyZone,
+          activeChartPattern: ev.marketStructure.activeChartPattern,
+        }
+      : null,
+    mtf: ev.mtf
+      ? {
+          macroBias: ev.mtf.macroBias,
+          agreementScore: ev.mtf.agreementScore,
+          conflictDetected: ev.mtf.conflictDetected,
+          summary: ev.mtf.summary,
+          timeframes: ev.mtf.timeframes?.map((t) => `${t.timeframe}:${t.bias}(${t.trendStrength}%)`),
+        }
+      : null,
+    falseSignalReport: ev.falseSignalReport
+      ? {
+          passed: ev.falseSignalReport.passed,
+          entryQualityScore: ev.falseSignalReport.entryQualityScore,
+          entryTimingLabel: ev.falseSignalReport.entryTimingLabel,
+          rejectionReasons: ev.falseSignalReport.rejectionReasons?.slice(0, 5),
+          cautionFlags: ev.falseSignalReport.cautionFlags?.slice(0, 5),
+          netEdgePct: ev.falseSignalReport.netEdgePct,
+        }
+      : null,
+    backtest: ev.backtest
+      ? {
+          tradesCount: ev.backtest.tradesCount,
+          winRate: ev.backtest.winRate,
+          profitFactor: ev.backtest.profitFactor,
+          avgRR: ev.backtest.avgRR,
+          expectancyPct: ev.backtest.expectancyPct,
+          sharpeRatio: ev.backtest.sharpeRatio,
+          maxDrawdown: ev.backtest.maxDrawdown,
+          strategyReturn: ev.backtest.strategyReturn,
+          buyHoldReturn: ev.backtest.buyHoldReturn,
+        }
+      : null,
+    mlMetrics: ev.mlMetrics
+      ? {
+          enabled: ev.mlMetrics.enabled,
+          oosAccuracy: ev.mlMetrics.oosAccuracy,
+          overfitRisk: ev.mlMetrics.overfitRisk,
+          topFeatures: ev.mlMetrics.topFeatures?.slice(0, 5),
+        }
+      : null,
+    latestIndicators: latestInd
+      ? {
+          macd: latestInd.macd,
+          macdSig: latestInd.macdSig,
+          macdHist: latestInd.macdHist,
+          supertrendBull: latestInd.supertrendBull,
+          diPlus: latestInd.diPlus,
+          diMinus: latestInd.diMinus,
+          stochRsiK: latestInd.stochRsiK,
+          bbZ: latestInd.bbZ,
+        }
+      : null,
+    deskSummary: ev.deskSummary,
+    reasons: ev.reasons?.slice(0, 14),
+    warnings: ev.warnings?.slice(0, 10),
+  };
+}
+
+function sanitizeClientSignalContext(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const {
+    forwardOutcome: _f,
+    ActualReturnPct: _ar,
+    ActualPeakPct: _ap,
+    ActualPeakPrice: _app,
+    ActualHit: _ah,
+    candles: _candles,
+    indicators: _indicators,
+    ...rest
+  } = obj;
+  try {
+    const serialized = JSON.stringify(rest);
+    if (!serialized || serialized.length > 14000) {
+      return {
+        symbol: typeof rest.symbol === 'string' ? rest.symbol : typeof rest.Ticker === 'string' ? rest.Ticker : undefined,
+        price: rest.price ?? rest.Price,
+        signal: rest.signal ?? rest.Signal,
+        score: rest.score ?? rest.Score,
+        confidence: rest.confidence ?? rest.Confidence,
+        grade: rest.grade ?? rest.Grade,
+        regime: rest.detailedRegime ?? rest.regime ?? rest.Regime,
+        adx: rest.adx ?? rest.ADX,
+        rsi: rest.rsi ?? rest.RSI,
+        reasons: Array.isArray(rest.reasons) ? rest.reasons.slice(0, 10) : rest.Reasons,
+        warnings: Array.isArray(rest.warnings) ? rest.warnings.slice(0, 8) : undefined,
+      };
+    }
+    return rest;
+  } catch {
+    return null;
+  }
+}
+
 function parseAsOfInput(rawAsOf: unknown, rawTimezone: unknown): {
   asOfMs: number | null;
   asOfTimezone: string;
@@ -496,6 +713,468 @@ async function startServer() {
       return res.json({ deskSummary: null });
     } catch {
       return res.json({ deskSummary: null });
+    }
+  });
+
+  // API Route: Experiential AI Chat status, streaming & non-streaming chat
+  app.get('/api/ai/status', (_req, res) => {
+    return res.json({
+      configured: isXplConfigured(),
+      model: getXplCandidateModels()[0],
+    });
+  });
+
+  async function prepareAiChatRequest(req: express.Request): Promise<{
+    error?: { status: number; message: string };
+    sanitizedMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    systemPrompt?: string;
+    contextObject?: Record<string, unknown> | null;
+    contextEvaluation?: EvaluationResult | null;
+  }> {
+    if (!isXplConfigured()) {
+      return {
+        error: {
+          status: 503,
+          message:
+            'AI chat is not configured on the server. Add XPL_API_KEY in Settings -> Secrets (or .env.local) and restart.',
+        },
+      };
+    }
+
+    const rawMessages = req.body?.messages;
+    if (!Array.isArray(rawMessages) || rawMessages.length === 0 || rawMessages.length > 20) {
+      return {
+        error: { status: 400, message: 'Provide between 1 and 20 conversation messages.' },
+      };
+    }
+
+    const sanitizedMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    let totalChars = 0;
+    for (const item of rawMessages) {
+      if (!item || typeof item !== 'object') {
+        return { error: { status: 400, message: 'Invalid message format.' } };
+      }
+      const role = item.role === 'assistant' ? 'assistant' : item.role === 'user' ? 'user' : null;
+      const content = typeof item.content === 'string' ? item.content.trim() : '';
+      if (!role || !content) {
+        return {
+          error: {
+            status: 400,
+            message: 'Each message must have role "user" or "assistant" and non-empty text.',
+          },
+        };
+      }
+      if (content.length > 3500) {
+        return {
+          error: { status: 400, message: 'Individual messages cannot exceed 3,500 characters.' },
+        };
+      }
+      totalChars += content.length;
+      if (totalChars > 18000) {
+        return {
+          error: {
+            status: 400,
+            message: 'Conversation history is too long; start a new chat to continue.',
+          },
+        };
+      }
+      sanitizedMessages.push({ role, content });
+    }
+
+    if (!sanitizedMessages.some((m) => m.role === 'user')) {
+      return { error: { status: 400, message: 'At least one user message is required.' } };
+    }
+
+    const parsedAsOf = parseAsOfInput(req.body?.asOf ?? req.body?.asOfMs, req.body?.asOfTimezone);
+    if (parsedAsOf.error) {
+      return { error: { status: 400, message: parsedAsOf.error } };
+    }
+
+    const rawSymbol = typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : '';
+    let resolvedSymbol = /^[A-Z0-9.-]{1,16}$/.test(rawSymbol) ? rawSymbol : '';
+    const rawHoldDays = req.body?.holdDays;
+    const holdDays =
+      rawHoldDays !== undefined && rawHoldDays !== null && rawHoldDays !== '' && isFinite(Number(rawHoldDays))
+        ? Math.max(0, Math.min(365, Math.round(Number(rawHoldDays))))
+        : 14;
+
+    let contextObject = sanitizeClientSignalContext(req.body?.signalContext);
+    let contextEvaluation: EvaluationResult | null = null;
+
+    // Optional lightweight lookup ONLY if explicitly requested via signalContext/symbol or explicit $TICKER mention
+    if (!resolvedSymbol && !contextObject) {
+      const latestUserText =
+        [...sanitizedMessages].reverse().find((m) => m.role === 'user')?.content || '';
+      const dollarMatch = latestUserText.match(/\$([A-Za-z]{1,5})\b/);
+      if (dollarMatch?.[1]) {
+        const candidate = dollarMatch[1].toUpperCase();
+        if (findUniverseItem(candidate)) {
+          resolvedSymbol = candidate;
+        }
+      }
+    }
+
+    if (resolvedSymbol && (!contextObject || req.body?.refreshContext === true)) {
+      try {
+        contextEvaluation = await evaluateAssetCached(
+          resolvedSymbol,
+          'stocks',
+          holdDays,
+          undefined,
+          undefined,
+          parsedAsOf.asOfMs,
+          parsedAsOf.asOfTimezone
+        );
+        if (contextEvaluation) {
+          contextObject = buildCompactEvaluationContext(contextEvaluation, holdDays);
+        }
+      } catch {
+        // Non-fatal: continue chatting normally even if telemetry lookup fails
+      }
+    }
+
+    // Keep attached context crisp & compact so the model answers fast without token bloat
+    let compactTelemetryText = '';
+    if (contextObject) {
+      const compactPayload = {
+        symbol: contextObject.symbol,
+        name: contextObject.name,
+        holdDays: contextObject.holdDays,
+        price: contextObject.price,
+        signal: contextObject.signal,
+        score: contextObject.score,
+        confidence: contextObject.confidence,
+        grade: contextObject.grade,
+        regime: contextObject.detailedRegime || contextObject.regime,
+        adx: contextObject.adx,
+        rsi: contextObject.rsi,
+        relVol: contextObject.relVol,
+        htfBias: contextObject.htfBias,
+        entryZone: contextObject.entryZone,
+        takeProfit: contextObject.takeProfit,
+        stopLoss: contextObject.stopLoss,
+        riskReward: contextObject.riskReward,
+        probabilities: contextObject.probabilities,
+        marketStructure: contextObject.marketStructure,
+        backtest: contextObject.backtest,
+        reasons: Array.isArray(contextObject.reasons) ? contextObject.reasons.slice(0, 8) : undefined,
+        warnings: Array.isArray(contextObject.warnings) ? contextObject.warnings.slice(0, 5) : undefined,
+      };
+      compactTelemetryText = JSON.stringify(compactPayload);
+    }
+
+    const asOfBlock = buildAsOfPromptBlock(parsedAsOf.asOfMs, parsedAsOf.asOfTimezone);
+    const systemPromptParts = [
+      asOfBlock ? asOfBlock.trim() : '',
+      'You are Maqsud AI, a helpful, intelligent, general-purpose AI assistant (like ChatGPT).',
+      'You can answer ANY question on ANY topic—coding, math, science, writing, history, business, everyday questions, or stocks and trading.',
+      'Guidelines:',
+      '1. Answer every user question directly, thoroughly, and naturally—never refuse general non-trading topics and never claim you only handle trading.',
+      '2. NEVER ask the user to fill out a ticker box or ask what stock or how many days they want to hold unless they explicitly ask for a trade plan that depends on timeframe.',
+      '3. When live Signal Telemetry JSON is attached below, ground any claims about that stock in those exact numbers without inventing prices or stats.',
+      '4. Match the length and formatting to the question: crisp and conversational for quick questions, clear Markdown headings/bullets/code blocks for deeper explanations.',
+      compactTelemetryText ? `\nAttached Signal Telemetry:\n${compactTelemetryText}` : '',
+    ].filter(Boolean);
+
+    return {
+      sanitizedMessages,
+      systemPrompt: systemPromptParts.join('\n'),
+      contextObject,
+      contextEvaluation,
+    };
+  }
+
+  app.post('/api/ai/explain/stream', async (req, res) => {
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    let lastWriteAt = Date.now();
+    const writeChunk = (obj: unknown) => {
+      if (!res.writableEnded) {
+        lastWriteAt = Date.now();
+        res.write(`${JSON.stringify(obj)}\n`);
+      }
+    };
+
+    const prepared = await prepareAiChatRequest(req);
+    if (prepared.error || !prepared.sanitizedMessages || !prepared.systemPrompt) {
+      res.status(prepared.error?.status || 400);
+      writeChunk({ type: 'error', error: prepared.error?.message || 'Invalid AI chat request.' });
+      return res.end();
+    }
+
+    const requestAbort = new AbortController();
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      requestAbort.abort();
+    }, 150_000);
+    const onClientClose = () => {
+      if (!res.writableEnded) {
+        requestAbort.abort();
+      }
+    };
+    res.on('close', onClientClose);
+
+    // Immediately inform client & keep reverse proxies alive while upstream reasons
+    writeChunk({ type: 'thinking' });
+    const heartbeatTimer = setInterval(() => {
+      if (!res.writableEnded && Date.now() - lastWriteAt >= 1600) {
+        writeChunk({ type: 'thinking' });
+      }
+    }, 1800);
+
+    try {
+      const apiKey = getXplApiKey();
+      const models = getXplCandidateModels();
+      let lastErrMsg = 'Upstream AI gateway request failed.';
+
+      for (const model of models) {
+        const upstreamRes = await fetch(XPL_CHAT_COMPLETIONS_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          signal: requestAbort.signal,
+          body: JSON.stringify({
+            model,
+            stream: true,
+            messages: [
+              { role: 'system', content: prepared.systemPrompt },
+              ...prepared.sanitizedMessages,
+            ],
+            max_tokens: 8192,
+            temperature: 0.5,
+          }),
+        });
+
+        if (!upstreamRes.ok || !upstreamRes.body) {
+          const rawText = await upstreamRes.text().catch(() => '');
+          let parsed: any = null;
+          try {
+            parsed = JSON.parse(rawText);
+          } catch {
+            parsed = null;
+          }
+          const upstreamMsg = parsed?.error?.message || rawText || `Gateway error (${upstreamRes.status})`;
+          lastErrMsg = sanitizeGatewayErrorText(String(upstreamMsg));
+          const retryable =
+            upstreamRes.status === 402 ||
+            upstreamRes.status === 404 ||
+            upstreamRes.status === 429 ||
+            upstreamRes.status >= 500;
+          if (!retryable) break;
+          continue;
+        }
+
+        writeChunk({
+          type: 'meta',
+          model,
+          contextLoaded: Boolean(prepared.contextObject),
+          evaluation: req.body?.includeEvaluation ? prepared.contextEvaluation : undefined,
+        });
+
+        const reader = upstreamRes.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let fullContent = '';
+        let resolvedModel = model;
+
+        const processSseLine = (rawLine: string) => {
+          const trimmed = rawLine.trim();
+          if (!trimmed || !trimmed.startsWith('data:')) return;
+          const payload = trimmed.slice(5).trim();
+          if (payload === '[DONE]') return;
+          let parsedChunk: any = null;
+          try {
+            parsedChunk = JSON.parse(payload);
+          } catch {
+            return;
+          }
+          if (parsedChunk?.model) {
+            resolvedModel = String(parsedChunk.model);
+          }
+          const choice = parsedChunk?.choices?.[0];
+          const delta = choice?.delta;
+          const textPiece =
+            typeof delta?.content === 'string' && delta.content.length > 0
+              ? delta.content
+              : typeof choice?.message?.content === 'string' && choice.message.content.length > 0
+              ? choice.message.content
+              : '';
+          if (textPiece) {
+            fullContent += textPiece;
+            writeChunk({ type: 'delta', content: textPiece });
+          }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+          for (const line of lines) {
+            processSseLine(line);
+          }
+        }
+
+        if (buffer.trim()) {
+          processSseLine(buffer);
+        }
+
+        // Fallback non-streaming retry if SSE completed with empty text
+        if (!fullContent.trim()) {
+          const fallbackRes = await fetch(XPL_CHAT_COMPLETIONS_URL, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${apiKey}`,
+            },
+            signal: requestAbort.signal,
+            body: JSON.stringify({
+              model,
+              messages: [
+                { role: 'system', content: prepared.systemPrompt },
+                ...prepared.sanitizedMessages,
+              ],
+              max_tokens: 8192,
+              temperature: 0.5,
+            }),
+          });
+          if (fallbackRes.ok) {
+            const fallbackJson: any = await fallbackRes.json().catch(() => null);
+            const fallbackReply = String(fallbackJson?.choices?.[0]?.message?.content || '').trim();
+            if (fallbackReply) {
+              fullContent = fallbackReply;
+              writeChunk({ type: 'delta', content: fallbackReply });
+            }
+          }
+        }
+
+        if (fullContent.trim()) {
+          writeChunk({ type: 'done', model: resolvedModel, content: fullContent.trim() });
+          return res.end();
+        }
+        lastErrMsg = 'AI model did not return text for that prompt. Please try again.';
+      }
+
+      writeChunk({ type: 'error', error: lastErrMsg });
+      return res.end();
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        if (timedOut) {
+          writeChunk({
+            type: 'error',
+            error: 'AI response timed out. Please try again.',
+          });
+        }
+        return res.end();
+      }
+      writeChunk({ type: 'error', error: 'Failed to reach AI chat service.' });
+      return res.end();
+    } finally {
+      clearInterval(heartbeatTimer);
+      clearTimeout(timeoutId);
+      res.off('close', onClientClose);
+    }
+  });
+
+  app.post('/api/ai/explain', async (req, res) => {
+    const prepared = await prepareAiChatRequest(req);
+    if (prepared.error || !prepared.sanitizedMessages || !prepared.systemPrompt) {
+      return res.status(prepared.error?.status || 400).json({
+        error: prepared.error?.message || 'Invalid AI chat request.',
+      });
+    }
+
+    const requestAbort = new AbortController();
+    const timeoutId = setTimeout(() => requestAbort.abort(), 150_000);
+    const onClientClose = () => {
+      if (!res.writableEnded) {
+        requestAbort.abort();
+      }
+    };
+    res.on('close', onClientClose);
+
+    try {
+      const apiKey = getXplApiKey();
+      const models = getXplCandidateModels();
+      let lastStatus = 502;
+      let lastErrMsg = 'Upstream AI gateway request failed.';
+
+      for (let i = 0; i < models.length; i++) {
+        const model = models[i];
+        const upstreamRes = await fetch(XPL_CHAT_COMPLETIONS_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          signal: requestAbort.signal,
+          body: JSON.stringify({
+            model,
+            messages: [
+              { role: 'system', content: prepared.systemPrompt },
+              ...prepared.sanitizedMessages,
+            ],
+            max_tokens: 8192,
+            temperature: 0.5,
+          }),
+        });
+
+        const rawText = await upstreamRes.text();
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          parsed = null;
+        }
+
+        if (upstreamRes.ok) {
+          const reply = String(parsed?.choices?.[0]?.message?.content || '').trim();
+          if (reply) {
+            return res.json({
+              reply,
+              model: String(parsed?.model || model),
+              contextLoaded: Boolean(prepared.contextObject),
+              evaluation: req.body?.includeEvaluation ? prepared.contextEvaluation : undefined,
+            });
+          }
+          lastStatus = 502;
+          lastErrMsg = 'AI model did not return text for that prompt. Please try again.';
+        } else {
+          lastStatus = upstreamRes.status === 401 || upstreamRes.status === 403 ? 502 : upstreamRes.status;
+          const upstreamMsg = parsed?.error?.message || rawText || `Gateway error (${upstreamRes.status})`;
+          lastErrMsg = sanitizeGatewayErrorText(String(upstreamMsg));
+          const retryable =
+            upstreamRes.status === 402 ||
+            upstreamRes.status === 404 ||
+            upstreamRes.status === 429 ||
+            upstreamRes.status >= 500;
+          if (!retryable) {
+            break;
+          }
+        }
+      }
+
+      return res.status(lastStatus >= 400 && lastStatus < 600 ? lastStatus : 502).json({
+        error: lastErrMsg,
+      });
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return res.status(504).json({ error: 'AI response timed out. Please try again.' });
+      }
+      return res.status(502).json({ error: 'Failed to reach AI chat service.' });
+    } finally {
+      clearTimeout(timeoutId);
+      res.off('close', onClientClose);
     }
   });
 

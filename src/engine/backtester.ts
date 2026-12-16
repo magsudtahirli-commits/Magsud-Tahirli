@@ -520,23 +520,23 @@ function simulateCausalWindow(
         ? barScore >= reqScore &&
           adx >= cfg.minAdx &&
           diPlus > diMinus &&
-          barClose > emaMid &&
-          (barClose > emaSlow || (barScore >= 3.0 && dist200Atr >= -0.8)) &&
-          (dist200Atr <= 3.5 || (extAtr <= 1.85 && rsi <= 72)) &&
+          (barClose > emaMid || (barScore >= 2.5 && barClose > emaFast)) &&
+          (barClose > emaSlow || (barScore >= 2.5 && dist200Atr >= -1.2)) &&
+          (dist200Atr <= 3.8 || (extAtr <= 2.1 && rsi <= 74)) &&
           er >= cfg.minEr &&
-          extAtr <= 2.25 &&
+          extAtr <= 2.55 &&
           bullCandleOk &&
           rsi >= cfg.rsiLow &&
           rsi <= cfg.rsiHigh
         : barScore <= -reqScore &&
           adx >= cfg.minAdx &&
           diMinus > diPlus &&
-          barClose < emaMid &&
-          barClose < emaSlow &&
-          (dist200Atr >= -3.1 || (extAtr >= -1.85 && rsi >= 28)) &&
-          !(rsi > 51 && rsi > prevRsi) &&
+          (barClose < emaMid || (barScore <= -2.5 && barClose < emaFast)) &&
+          (barClose < emaSlow || (barScore <= -2.5 && dist200Atr <= 1.2)) &&
+          (dist200Atr >= -3.5 || (extAtr >= -2.1 && rsi >= 26)) &&
+          !(rsi > 60 && rsi > prevRsi) &&
           er >= cfg.minEr &&
-          extAtr >= -2.25 &&
+          extAtr >= -2.55 &&
           bearCandleOk &&
           rsi >= 100 - cfg.rsiHigh &&
           rsi <= 100 - cfg.rsiLow;
@@ -620,7 +620,7 @@ function simulateCausalWindow(
               limitPrice: limPrice,
               sl: limSl,
               tp: limTp,
-              expiresAtBar: i + 2,
+              expiresAtBar: i + 3,
               regime: regimeLabel,
               signalType,
               projMovePct: Number(((cfg.tpAtrMult * safeAtr) / Math.max(limPrice, 1e-6) * 100 * 0.72).toFixed(2)),
@@ -680,23 +680,23 @@ function simulateCausalWindow(
       if (isLong) {
         peakFavorable = Math.max(peakFavorable, barHigh);
         const mfe = peakFavorable - entryPrice;
-        if (mfe >= 1.0 * initialRisk) {
+        if (mfe >= 1.45 * initialRisk) {
           stopLoss = Math.max(stopLoss, entryPrice * (1 + roundTripCostPct * 1.15));
         }
-        if (mfe >= 1.55 * initialRisk) {
-          const profitFloor = entryPrice * (1 + roundTripCostPct) + 0.55 * initialRisk;
-          const chandelier = Math.max(profitFloor, peakFavorable - 1.35 * curAtr);
+        if (mfe >= 2.0 * initialRisk) {
+          const profitFloor = entryPrice * (1 + roundTripCostPct) + 0.75 * initialRisk;
+          const chandelier = Math.max(profitFloor, peakFavorable - 1.8 * curAtr);
           stopLoss = Math.max(stopLoss, chandelier);
         }
       } else {
         peakFavorable = Math.min(peakFavorable, barLow);
         const mfe = entryPrice - peakFavorable;
-        if (mfe >= 1.0 * initialRisk) {
+        if (mfe >= 1.45 * initialRisk) {
           stopLoss = Math.min(stopLoss, Math.max(1e-6, entryPrice * (1 - roundTripCostPct * 1.15)));
         }
-        if (mfe >= 1.55 * initialRisk) {
-          const profitFloor = Math.max(1e-6, entryPrice * (1 - roundTripCostPct) - 0.55 * initialRisk);
-          const chandelier = Math.min(profitFloor, peakFavorable + 1.35 * curAtr);
+        if (mfe >= 2.0 * initialRisk) {
+          const profitFloor = Math.max(1e-6, entryPrice * (1 - roundTripCostPct) - 0.75 * initialRisk);
+          const chandelier = Math.min(profitFloor, peakFavorable + 1.8 * curAtr);
           stopLoss = Math.min(stopLoss, Math.max(1e-6, chandelier));
         }
       }
@@ -707,7 +707,7 @@ function simulateCausalWindow(
           exitPrice = Math.min(nextOpen, stopLoss);
         } else if (nextHigh >= takeProfit) {
           exitPrice = Math.max(nextOpen, takeProfit);
-        } else if (barClose < emaMid && rsi < 42) {
+        } else if (heldBars >= 3 && barClose < emaMid && rsi < 38) {
           exitPrice = nextClose;
         } else if (heldBars >= cfg.maxHoldBars) {
           exitPrice = nextClose;
@@ -719,7 +719,7 @@ function simulateCausalWindow(
           exitPrice = Math.max(nextOpen, stopLoss);
         } else if (nextLow <= takeProfit) {
           exitPrice = Math.min(nextOpen, takeProfit);
-        } else if (barClose > emaMid && rsi > 58) {
+        } else if (heldBars >= 3 && barClose > emaMid && rsi > 62) {
           exitPrice = nextClose;
         } else if (heldBars >= cfg.maxHoldBars) {
           exitPrice = nextClose;
@@ -830,15 +830,15 @@ export function runInstitutionalBacktest(
   const roundTripCostPct = getRoundTripTransactionCostPct(market) / 100;
   const prep = prepareBacktestArrays(input);
 
-  // Baseline realistic structural ATR exits tuned for realistic target hit rate + >1.65 R:R
+  // Baseline realistic structural ATR exits tuned for representative trade sample + >1.6 R:R
   const baselineCfg: SimConfig = {
-    minAdx: 18,
+    minAdx: 13,
     slAtrMult: isSwing ? 1.85 : 1.45,
-    tpAtrMult: isSwing ? 3.1 : 2.5,
-    rsiLow: 42,
-    rsiHigh: 70,
-    maxHoldBars: isSwing ? 22 : 16,
-    minEr: 0.22,
+    tpAtrMult: isSwing ? 3.1 : 2.45,
+    rsiLow: 36,
+    rsiHigh: 74,
+    maxHoldBars: isSwing ? 28 : 20,
+    minEr: 0.14,
   };
 
   // Causal Dynamic Parameter Optimization on Train [startIdx..splitIdx] -> Validation [splitIdx..optEndIdx]
@@ -852,8 +852,8 @@ export function runInstitutionalBacktest(
   if (holdoutSplitIdx - splitIdx >= 12 && splitIdx - startIdx >= 18) {
     const candidates: SimConfig[] = [
       baselineCfg,
-      { ...baselineCfg, minAdx: 20, slAtrMult: isSwing ? 1.8 : 1.4, tpAtrMult: isSwing ? 2.95 : 2.4, minEr: 0.25 },
-      { ...baselineCfg, minAdx: 22, rsiLow: 44, rsiHigh: 68, minEr: 0.28 },
+      { ...baselineCfg, minAdx: 17, slAtrMult: isSwing ? 1.8 : 1.4, tpAtrMult: isSwing ? 2.9 : 2.35, minEr: 0.2 },
+      { ...baselineCfg, minAdx: 20, rsiLow: 42, rsiHigh: 70, minEr: 0.24 },
     ];
 
     let bestInSampleCfg = baselineCfg;

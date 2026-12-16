@@ -63,6 +63,7 @@ import {
   extractOrthogonalFeaturesAt,
 } from './mlPredictor';
 import { buildScreenerRow, matchesVolatilityFilter, resolveForecastHorizonBars, SIGNAL_CHOICES_MAP } from './screenerEngine';
+import { computeProjectedMove } from './orderExecution';
 import { EvaluationResult, OHLCV } from '../types/market';
 
 test('formatPrice matches precision rules', () => {
@@ -2948,6 +2949,186 @@ test('Big-move accuracy: slows stocks avoid TP2 inflation and Min Gain filters o
     'Calm low-ATR stock must be filtered out when searching for 15%+ big moves'
   );
 });
+
+test('Accuracy & looseness calibration: low-OOS ML neutralization, mild ADX/tally Sniper confluence, and exhausted big-move parity', () => {
+  // 1) Low-OOS ML (< 52% accuracy over >=15 OOS samples) becomes Neutral in tally and RSI 35 sits in Oversold Watch (not bearish)
+  const watchedTally = computeSignalComparisonTally({
+    row: {
+      close: 100,
+      emaSlow: 98,
+      vwap: 99,
+      rsi: 35,
+    } as any,
+    prevRow: {} as any,
+    price: 100,
+    htfBias: 'NEUTRAL',
+    hasRealVolume: false,
+    mlMetrics: { enabled: true, oosSamples: 25, oosAccuracy: 47.5, mlBuyProb: 20, mlSellProb: 72 } as any,
+    divergence: 'none',
+  });
+  assert.ok(
+    watchedTally.neutralSignals.some((s) => s.includes('Oversold Watch')),
+    'RSI 35 should sit in Oversold Watch rather than pushing a bearish short-squeeze vote'
+  );
+  assert.ok(
+    watchedTally.neutralSignals.some((s) => s.includes('ML Ensemble Neutral')),
+    'Sub-52% OOS ML should withhold directional vote'
+  );
+  assert.equal(watchedTally.bearishCount, 0);
+
+  // 2) Mild Low ADX (13.4) does not fail cleanRisk, and 1 aligned Framework pillar + tally lead >= +2 meets frameworkConfluence
+  const evBase = makeMockEvaluation({
+    signal: 'BUY / BULLISH BIAS',
+    score: 2,
+    adx: 13.4,
+    confidence: 65,
+    riskReward: 1.9,
+    htfAligned: true,
+    htfBias: 'BULLISH',
+    warnings: ['Low ADX (13.4) choppy regime — trend reliability degraded'],
+    signalTally: {
+      bullishCount: 6,
+      bearishCount: 3,
+      neutralCount: 2,
+      totalSignals: 11,
+      bullishSignals: [],
+      bearishSignals: [],
+      neutralSignals: [],
+      winner: 'BULLISH',
+    },
+    backtest: {
+      ...makeMockEvaluation().backtest,
+      tradesCount: 7,
+      winRate: 57,
+      profitFactor: 1.65,
+      expectancyPct: 1.4,
+      expectancyTStat: 0.72,
+    },
+  });
+  evBase.framework = {
+    bullAlignedCount: 1,
+    bearAlignedCount: 0,
+    trend: { alignedBull: false, alignedBear: false, scoreDelta: 0, summary: 'Neutral' },
+    entry: { alignedBull: true, alignedBear: false, scoreDelta: 0.4, summary: 'Fib entry' },
+    supportResistance: { alignedBull: false, alignedBear: false, scoreDelta: 0, summary: 'Neutral' },
+    trendReversal: { alignedBull: false, alignedBear: false, scoreDelta: 0, summary: 'Neutral', bullComponents: 0, bearComponents: 0 },
+  };
+  const sn = evaluateSniperChecklist(evBase);
+  assert.equal(sn.checks.cleanRisk, true, 'Mild Low ADX (13.4) should remain advisory when trendRegime handles ADX');
+  assert.equal(sn.checks.frameworkConfluence, true, '1 Framework pillar + >=2 signal tally lead satisfies confluence');
+  assert.equal(sn.sniperQualified, true);
+
+  // 3) Overextended chase (>5 ATR above EMA200 with realistic expectedMove < 65% of target) passes targetProfitPct=0 but is filtered on Min Gain >= 10%
+  const overextendedChase = makeMockEvaluation({
+    signal: 'STRONG BUY',
+    score: 4,
+    price: 160,
+    atr: 2,
+    rsi: 68,
+    tpPct: 12,
+    tp2Pct: 22,
+    probabilities: {
+      buyProbability: 72,
+      sellProbability: 12,
+      noTradeProbability: 16,
+      predictedDirection: 'BUY',
+      expectedMovePct: 4.5,
+      projectedPricePct: 11.0,
+      potentialMaxMovePct: 13.5,
+      p50HorizonMfePct: 5.5,
+      p80HorizonMfePct: 11.5,
+      expansionIntensity: 0.52,
+      signalStrength: 78,
+      buyScore: 78,
+      sellScore: 10,
+      noTradeScore: 12,
+      supportingEvidence: [],
+      conflictingEvidence: [],
+    },
+    indicators: [{ close: 160, emaSlow: 145, roc10: 11.2 } as any],
+  });
+  assert.equal(passesPrecisionFilter(overextendedChase, { targetProfitPct: 0 }), true);
+  assert.equal(passesPrecisionFilter(overextendedChase, { targetProfitPct: 10 }), false);
+});
+
+test('Projected move matches expectedMovePct, expanding breakouts forecast larger moves than calm trends, and Screener parity holds', () => {
+  // 1. Calm steady trend vs expanding volatile breakout trend
+  const calmBars = makeDailyTrendSeries(260, 0.0022, 100);
+  const expandingBars: OHLCV[] = [];
+  let px = 100;
+  for (let i = 0; i < 260; i++) {
+    const isExpansionWindow = i >= 242;
+    const step = isExpansionWindow ? 0.011 + ((i % 3 === 0) ? 0.008 : 0.003) : 0.0015 + Math.sin(i / 4) * 0.018;
+    const prev = px;
+    px = Math.max(10, prev * (1 + step));
+    const spread = isExpansionWindow ? 0.032 : 0.021;
+    expandingBars.push({
+      time: 1700000000000 + i * 86400000,
+      open: prev,
+      high: Math.max(prev, px) * (1 + spread),
+      low: Math.min(prev, px) * (1 - spread * 0.6),
+      close: px,
+      volume: isExpansionWindow ? 6_500_000 : 2_800_000,
+    });
+  }
+
+  const evCalm = evaluateMarketData(calmBars, 'CALMMATCH', 'stocks', '1d', 'live', 'swing');
+  const evExp = evaluateMarketData(expandingBars, 'EXPMATCH', 'stocks', '1d', 'live', 'swing');
+  assert.ok(evCalm && evCalm.probabilities);
+  assert.ok(evExp && evExp.probabilities);
+
+  // Unified expectedMovePct === |projectedPricePct| === |computeProjectedMove().movePct|
+  for (const [label, ev] of [['calm', evCalm], ['expanding', evExp]] as const) {
+    assert.ok(ev.probabilities!.expectedMovePct > 0, `${label} should carry positive estimate % move`);
+    assert.equal(
+      Math.abs(ev.probabilities!.projectedPricePct ?? 0),
+      ev.probabilities!.expectedMovePct,
+      `${label}: projectedPricePct magnitude must match expectedMovePct`
+    );
+    const proj = computeProjectedMove({
+      signal: ev.signal,
+      price: ev.price,
+      tpPct: ev.tpPct,
+      tp2Pct: ev.tp2Pct,
+      expectedMovePct: ev.probabilities!.expectedMovePct,
+      projectedPricePct: ev.probabilities!.projectedPricePct,
+      potentialMaxMovePct: ev.probabilities!.potentialMaxMovePct,
+    });
+    assert.equal(
+      Math.abs(proj.movePct),
+      ev.probabilities!.expectedMovePct,
+      `${label}: computeProjectedMove().movePct must match expectedMovePct`
+    );
+  }
+
+  // Expanding breakout predicts a materially larger move than calm compounder and qualifies bullishly
+  assert.ok(evExp.score > 0, `Expanding breakout should score bullish, got ${evExp.score} (${evExp.signal})`);
+  assert.ok(
+    evExp.probabilities!.expectedMovePct > evCalm.probabilities!.expectedMovePct,
+    `Expanding breakout forecast (${evExp.probabilities!.expectedMovePct}%) should exceed calm stock (${evCalm.probabilities!.expectedMovePct}%)`
+  );
+
+  // Exact evaluateForScreener parity on both series across signal presets & Min-Gain thresholds
+  for (const choice of ['1', '2', '3', '6'] as const) {
+    const wantedCalls = SIGNAL_CHOICES_MAP[choice].calls;
+    for (const minGain of [0, 5, 10]) {
+      const fast = evaluateForScreener(expandingBars, 'EXPMATCH', 'stocks', '1d', 'swing', {
+        wantedCalls,
+        targetProfitPct: minGain,
+      });
+      const fullPass: boolean =
+        wantedCalls.has(evExp.signal) &&
+        passesPrecisionFilter(evExp, { targetProfitPct: minGain });
+      assert.equal(
+        fast !== null,
+        fullPass,
+        `Screener parity mismatch for choice=${choice}, minGain=${minGain} (fast=${fast?.signal ?? 'null'}, full=${evExp.signal}, pass=${String(fullPass)})`
+      );
+    }
+  }
+});
+
+
 
 
 

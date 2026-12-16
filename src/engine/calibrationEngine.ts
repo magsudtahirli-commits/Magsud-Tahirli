@@ -469,7 +469,21 @@ export function predictHorizonCalibratedMove(input: CalibratedMoveInput): Projec
   const barThrustRatio = safeAtr > 0 ? curRange / safeAtr : 1;
 
   const c10Ago = candles[Math.max(0, endIdx - 10)]?.close ?? safePrice;
-  const roc10Abs = c10Ago > 0 ? Math.abs(((safePrice - c10Ago) / c10Ago) * 100) : 0;
+  const roc10Signed = c10Ago > 0 ? ((safePrice - c10Ago) / c10Ago) * 100 : 0;
+  const roc10Abs = Math.abs(roc10Signed);
+
+  // Causal EMA200 distance in ATR for exhaustion damping
+  let ema200Approx = candles[Math.max(0, endIdx - 199)]?.close ?? safePrice;
+  const emaAlpha = 2 / 201;
+  for (let i = Math.max(1, endIdx - 240); i <= endIdx; i++) {
+    ema200Approx = candles[i].close * emaAlpha + ema200Approx * (1 - emaAlpha);
+  }
+  const dist200AtrApprox = safeAtr > 0 ? (safePrice - ema200Approx) / safeAtr : 0;
+  const dirRoc10 = direction === 'SELL' ? -roc10Signed : direction === 'BUY' ? roc10Signed : 0;
+  const dirDist200 = direction === 'SELL' ? -dist200AtrApprox : direction === 'BUY' ? dist200AtrApprox : 0;
+  const exhaustedChase =
+    !(relVol >= 1.3 && dirDist200 <= 5.2 && dirRoc10 <= 12.5) &&
+    (dirDist200 > 5.4 || (dirDist200 > 4.6 && dirRoc10 > 3.5) || dirRoc10 > 12.5);
 
   let prev15High = -Infinity;
   let prev15Low = Infinity;
@@ -487,26 +501,42 @@ export function predictHorizonCalibratedMove(input: CalibratedMoveInput): Projec
     ? clamp((stableAtrPct - 0.8) / 1.25, 0, 1)
     : timeframe === '4h'
     ? clamp((stableAtrPct - 1.65) / 2.35, 0, 1)
-    : clamp((stableAtrPct - 2.3) / 3.4, 0, 1);
+    : clamp((stableAtrPct - 2.05) / 3.15, 0, 1);
 
   const atrExpandScore = clamp((atrExpandRatio - 0.92) / 0.42, 0, 1);
   const thrustScore = clamp((barThrustRatio - 0.85) / 1.05, 0, 1);
-  const relVolScore = clamp((relVol - 1.0) / 1.0, 0, 1);
+  const relVolScore = clamp((relVol - 0.95) / 0.95, 0, 1);
   const squeezeOrBrk = regime?.ttmSqueeze || dirBreakout ? 1 : 0;
   const velocityScore = clamp(roc10Abs / Math.max(stableAtrPct * 2.2, 0.8), 0, 1);
 
-  const expansionIntensity = clamp(
+  const lowVolDead =
+    relVol < 0.7 && !regime?.ttmSqueeze && !dirBreakout && atrExpandRatio < 1.1;
+  const breakoutVolumeCatalyst =
+    !lowVolDead &&
+    !exhaustedChase &&
+    (Boolean(regime?.ttmSqueeze) || dirBreakout || relVol >= 1.18 || atrExpandRatio >= 1.1) &&
+    (isIntradayTf ? atr5Pct >= 0.45 : stableAtrPct >= 1.65);
+
+  const baseExpansionIntensity =
     0.24 * highBetaScore +
-      0.22 * atrExpandScore +
-      0.2 * thrustScore +
-      0.14 * relVolScore +
-      0.1 * squeezeOrBrk +
-      0.1 * velocityScore,
+    0.22 * atrExpandScore +
+    0.2 * thrustScore +
+    0.14 * relVolScore +
+    0.1 * squeezeOrBrk +
+    0.1 * velocityScore;
+  const expansionBoost =
+    breakoutVolumeCatalyst
+      ? 0.12 + (atrExpandRatio >= 1.18 && relVol >= 1.35 ? 0.05 : 0)
+      : 0;
+  const expansionIntensity = clamp(
+    lowVolDead || exhaustedChase
+      ? baseExpansionIntensity * 0.74
+      : baseExpansionIntensity + expansionBoost,
     0,
     1
   );
 
-  // Shrinkage-calibrated expected horizon close move (reduces MAE & RMSE on out-of-sample price targets)
+  // Shrinkage-calibrated expected horizon close move (scales cleanly for genuine volatility expansion while grounding slow names)
   const horVolScaled =
     (isIntradayTf ? Math.min(atr5Pct, stableAtrPct * 1.25) * 0.5 + stableAtrPct * 0.5 : stableAtrPct) *
     Math.pow(horizonBars, 0.5);
@@ -518,17 +548,48 @@ export function predictHorizonCalibratedMove(input: CalibratedMoveInput): Projec
     typeof mlEdgeSignedPct === 'number' && Number.isFinite(mlEdgeSignedPct)
       ? clamp(mlEdgeSignedPct / 100, -1, 1)
       : 0.1;
-  const mlFactor = clamp(0.72 + mlEdgeFrac * 1.15, 0.28, 1.24);
+  const mlFactor = clamp(0.74 + mlEdgeFrac * 1.12, 0.32, 1.25);
   const htfBoost = htfAligned === false ? 0.88 : htfAligned === true ? 1.05 : 1.0;
   const choppyDamp = regime?.coarseRegime === 'CHOPPY / RANGE' && expansionIntensity < 0.32 ? 0.86 : 1.0;
+  const dryVolDamp = lowVolDead ? 0.78 : exhaustedChase ? 0.82 : breakoutVolumeCatalyst ? 1.1 : 1.0;
   const compBoost = 1 + 0.08 * clamp(Math.abs(weightedCompositeScore), 0, 1);
 
-  const theoExpected =
-    horVolScaled * (0.14 + 0.24 * confFrac + 0.06 * erVal) * mlFactor * htfBoost * choppyDamp * compBoost;
+  const expDrive =
+    !lowVolDead && !exhaustedChase ? clamp((expansionIntensity - 0.32) / 0.58, 0, 1) : 0;
+  const theoExpBonus =
+    expDrive > 0 ? (breakoutVolumeCatalyst ? 0.2 : 0.14) * expDrive : 0;
 
-  const rawCloseBlended = 0.55 * shrunkAnalog + 0.45 * theoExpected;
-  // Cap noisy overshoot below typical absolute move unless sustained analog trend strongly supports it
-  const absMoveCap = Math.max(empiricalP50AbsClose * 0.88, shrunkAnalog * 0.92, horVolScaled * 0.22);
+  const theoExpected =
+    horVolScaled *
+    (0.15 + 0.24 * confFrac + 0.06 * erVal + theoExpBonus) *
+    mlFactor *
+    htfBoost *
+    choppyDamp *
+    dryVolDamp *
+    compBoost;
+
+  const mfeExpectedDrive =
+    expDrive > 0 && empiricalP50Mfe > 0
+      ? (0.58 * empiricalP50Mfe + 0.42 * empiricalP68Mfe) * (0.45 + 0.42 * expDrive)
+      : 0;
+  const rawCloseBlended = Math.max(
+    0.52 * shrunkAnalog + 0.48 * theoExpected,
+    expDrive > 0 ? 0.5 * theoExpected + 0.5 * mfeExpectedDrive : 0
+  );
+  // Allow expanding catalysts to unlock calibrated horizon MFE while keeping calm/dry setups grounded
+  const expCapMult = isIntradayTf
+    ? lowVolDead || exhaustedChase
+      ? 0.18
+      : 0.22 + 0.12 * expDrive
+    : lowVolDead || exhaustedChase
+    ? 0.18
+    : 0.24 + 0.32 * expDrive + (breakoutVolumeCatalyst ? 0.1 : 0);
+  const absMoveCap = Math.max(
+    empiricalP50AbsClose * (lowVolDead || exhaustedChase ? 0.76 : 0.88 + 0.24 * expDrive),
+    shrunkAnalog * (0.92 + 0.18 * expDrive),
+    mfeExpectedDrive * 1.12,
+    horVolScaled * expCapMult
+  );
   const netExpected = Math.max(0.15, Math.min(absMoveCap, rawCloseBlended) - roundTripCost * 0.5);
 
   // Calibrated horizon upper-tail Potential Max Move (P68/P80 directional MFE + stabilized vol envelope)
@@ -542,14 +603,22 @@ export function predictHorizonCalibratedMove(input: CalibratedMoveInput): Projec
   const blendedUpper = 0.88 * rawUpperHist + 0.12 * upperVolEnv;
   const empiricalEnvelopeCap =
     analogDirCloseSamples.length >= 6
-      ? Math.max(netExpected * 1.35, empiricalP80Mfe * (1.06 + 0.24 * expansionIntensity))
-      : blendedUpper * 1.18;
+      ? Math.max(
+          netExpected * 1.35,
+          empiricalP80Mfe *
+            (lowVolDead || exhaustedChase
+              ? 0.92
+              : breakoutVolumeCatalyst
+              ? 1.24 + 0.26 * expansionIntensity
+              : 1.02 + 0.18 * expansionIntensity)
+        )
+      : blendedUpper * (lowVolDead || exhaustedChase ? 0.95 : 1.18);
   const calibratedUpperRaw = Math.max(
     netExpected * 1.32,
     Math.min(blendedUpper, empiricalEnvelopeCap),
-    analogDirCloseSamples.length >= 6 ? empiricalP80Mfe * 0.97 : 0
+    analogDirCloseSamples.length >= 6 ? empiricalP80Mfe * (lowVolDead || exhaustedChase ? 0.86 : 0.97) : 0
   );
-  // Allow confirmed structural TP1/TP2 headroom only within empirical MFE capacity (prevents slow-stock TP2 inflation)
+  // Allow confirmed structural TP1/TP2 headroom when volatility & catalyst confirm (prevents slow-stock TP2 inflation while catching real breakouts)
   let potentialMaxVal = calibratedUpperRaw;
   if (
     tp1Pct !== null &&
@@ -558,26 +627,42 @@ export function predictHorizonCalibratedMove(input: CalibratedMoveInput): Projec
     analogDirCloseSamples.length >= 6 &&
     empiricalP80Mfe > 0
   ) {
+    const tp1CapMult =
+      lowVolDead || exhaustedChase
+        ? 0.94
+        : breakoutVolumeCatalyst
+        ? 1.26 + 0.28 * expansionIntensity
+        : 1.04 + 0.18 * expansionIntensity;
     potentialMaxVal = Math.max(
       potentialMaxVal,
-      Math.min(tp1Pct, empiricalP80Mfe * (1.04 + 0.18 * expansionIntensity))
+      Math.min(tp1Pct, empiricalP80Mfe * tp1CapMult)
     );
   }
-  if (tp2Pct !== null && Number.isFinite(tp2Pct) && tp2Pct > 0 && expansionIntensity >= 0.34) {
+  if (
+    tp2Pct !== null &&
+    Number.isFinite(tp2Pct) &&
+    tp2Pct > 0 &&
+    !lowVolDead &&
+    !exhaustedChase &&
+    expansionIntensity >= 0.42
+  ) {
     const empiricalTp2Cap =
       analogDirCloseSamples.length >= 6 && empiricalP80Mfe > 0
-        ? empiricalP80Mfe * 1.28
+        ? empiricalP80Mfe * (breakoutVolumeCatalyst ? 1.38 : 1.18)
         : calibratedUpperRaw * 1.18;
     potentialMaxVal = Math.max(
       potentialMaxVal,
       netExpected * 1.25,
-      Math.min(calibratedUpperRaw * 1.18, empiricalTp2Cap, Math.max(calibratedUpperRaw, tp2Pct * 0.82))
+      Math.min(calibratedUpperRaw * (breakoutVolumeCatalyst ? 1.26 : 1.16), empiricalTp2Cap, Math.max(calibratedUpperRaw, tp2Pct * 0.82))
     );
   }
   const potentialMaxRaw = round(potentialMaxVal, 2);
 
-  const boundedExpected =
+  let boundedExpected =
     potentialMaxRaw > 0 ? Math.min(netExpected, potentialMaxRaw * 0.9) : netExpected;
+  if (tp1Pct !== null && Number.isFinite(tp1Pct) && tp1Pct > 0) {
+    boundedExpected = Math.min(boundedExpected, tp1Pct);
+  }
 
   const expectedMovePct = direction === 'NO TRADE' ? 0 : round(Math.max(0.15, boundedExpected), 2);
   const downsideRiskPct =
@@ -914,7 +999,7 @@ export function resolveStructuralProjectedTarget(
   ) {
     const empiricalCeil = Math.max(
       minSweetPct * 1.08,
-      empiricalP80MfePct * (0.82 + 0.34 * expLevel)
+      empiricalP80MfePct * (0.78 + 0.48 * expLevel)
     );
     maxSweetPct = Math.min(maxSweetPct, Math.max(minSweetPct + 0.4, empiricalCeil));
     const p50Anchor =

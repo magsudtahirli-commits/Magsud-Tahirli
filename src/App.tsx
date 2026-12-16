@@ -5,9 +5,12 @@ import { AnalyzerView } from './components/AnalyzerView';
 import { FundamentalScreenerView } from './components/FundamentalScreenerView';
 import { FundamentalAnalyzerView } from './components/FundamentalAnalyzerView';
 import { PreMarketNewsView } from './components/PreMarketNewsView';
+import { AiExplainerView } from './components/AiExplainerView';
 import { SpecsModal } from './components/SpecsModal';
 import { TimeTravelBanner } from './components/TimeTravelPanel';
 import {
+  AiLaunchRequest,
+  EvaluationResult,
   MarketType,
   WorkspaceTab,
   WorkspaceTabKind,
@@ -15,13 +18,17 @@ import {
 import { resolveHoldingDuration } from './engine/precisionFilter';
 
 export default function App() {
-  const nextIdRef = useRef(3);
+  const nextIdRef = useRef(4);
+  const launchNonceRef = useRef(1);
   const [tabs, setTabs] = useState<WorkspaceTab[]>([
     { id: 'screener-1', kind: 'screener', title: 'Screener 1' },
     { id: 'analyzer-2', kind: 'analyzer', title: 'AAPL · 14d Hold', symbol: 'AAPL', market: 'stocks', holdDays: 14 },
+    { id: 'ai-3', kind: 'ai', title: 'AI Chat' },
   ]);
   const [activeTabId, setActiveTabId] = useState<string>('screener-1');
   const [isSpecsOpen, setIsSpecsOpen] = useState(false);
+  const [availableEvaluations, setAvailableEvaluations] = useState<EvaluationResult[]>([]);
+  const [aiLaunchRequest, setAiLaunchRequest] = useState<AiLaunchRequest | null>(null);
 
   useEffect(() => {
     const currentUrl = window.location.origin + window.location.pathname;
@@ -38,6 +45,10 @@ export default function App() {
       ogImage.setAttribute('content', `${window.location.origin}/favicon.ico`);
     }
   }, [activeTabId]);
+
+  const registerEvaluation = (ev: EvaluationResult) => {
+    setAvailableEvaluations((prev) => [ev, ...prev.filter((item) => item.symbol !== ev.symbol)].slice(0, 12));
+  };
 
   const handleAddTab = (kind: WorkspaceTabKind) => {
     if (kind === 'premarket_news') {
@@ -80,6 +91,15 @@ export default function App() {
         id: `premarket-news-${num}`,
         kind: 'premarket_news',
         title: 'Pre-Market News',
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(newTab.id);
+    } else if (kind === 'ai') {
+      const aiNum = tabs.filter((t) => t.kind === 'ai').length + 1;
+      const newTab: WorkspaceTab = {
+        id: `ai-${num}`,
+        kind: 'ai',
+        title: aiNum > 1 ? `AI Chat ${aiNum}` : 'AI Chat',
       };
       setTabs((prev) => [...prev, newTab]);
       setActiveTabId(newTab.id);
@@ -140,6 +160,41 @@ export default function App() {
     };
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(newTab.id);
+  };
+
+  const handleOpenAiExplainer = (
+    symbol: string,
+    holdDays: number = 14,
+    evaluation?: EvaluationResult,
+    initialPrompt?: string
+  ) => {
+    const cleanSym = symbol.trim().toUpperCase();
+    const horizon = resolveHoldingDuration(holdDays);
+    if (evaluation) {
+      registerEvaluation(evaluation);
+    }
+    const existingAiTab = tabs.find((t) => t.kind === 'ai');
+    if (existingAiTab) {
+      setActiveTabId(existingAiTab.id);
+    } else {
+      const num = nextIdRef.current++;
+      const newTab: WorkspaceTab = {
+        id: `ai-${num}`,
+        kind: 'ai',
+        title: `AI · ${cleanSym}`,
+        symbol: cleanSym,
+        holdDays: horizon.holdDays,
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(newTab.id);
+    }
+    setAiLaunchRequest({
+      nonce: launchNonceRef.current++,
+      symbol: cleanSym,
+      holdDays: horizon.holdDays,
+      evaluation,
+      initialPrompt,
+    });
   };
 
   const handleOpenFundamentalAnalyzerInNewTab = (symbol: string) => {
@@ -204,6 +259,7 @@ export default function App() {
               <ScreenerView
                 defaultTitle={tab.title.split(' · ')[0].split(' (')[0]}
                 onAnalyzeTicker={handleAnalyzeTickerInNewTab}
+                onAskAiTicker={(sym, days) => handleOpenAiExplainer(sym, days)}
                 onUpdateTabTitle={(title) => updateTabTitle(tab.id, title)}
               />
             ) : tab.kind === 'fundamental_screener' ? (
@@ -227,11 +283,27 @@ export default function App() {
                 onOpenTechnicalAnalyzer={(sym) => handleAnalyzeTickerInNewTab(sym, 'stocks', 0)}
                 onOpenFundamentalAnalyzer={handleOpenFundamentalAnalyzerInNewTab}
               />
+            ) : tab.kind === 'ai' ? (
+              <AiExplainerView
+                initialSymbol={tab.symbol}
+                initialHoldDays={tab.holdDays}
+                availableEvaluations={availableEvaluations}
+                launchRequest={aiLaunchRequest}
+                onOpenAnalyzer={(sym, days) => handleAnalyzeTickerInNewTab(sym, 'stocks', days)}
+                onEvaluationLoaded={(ev) => registerEvaluation(ev)}
+                onUpdateTabMeta={(title, sym, days) =>
+                  setTabs((prev) =>
+                    prev.map((t) => (t.id === tab.id ? { ...t, title, symbol: sym, holdDays: days } : t))
+                  )
+                }
+              />
             ) : (
               <AnalyzerView
                 initialSymbol={tab.symbol || 'AAPL'}
                 initialMarket={tab.market || 'stocks'}
                 initialHoldDays={tab.holdDays ?? 14}
+                onEvaluationReady={registerEvaluation}
+                onAskAi={(ev, days) => handleOpenAiExplainer(ev.symbol, days, ev)}
                 onUpdateTabMeta={(title, sym, mkt, days) =>
                   updateAnalyzerMeta(tab.id, title, sym, mkt, days)
                 }
@@ -248,7 +320,7 @@ export default function App() {
           <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[9.5px] text-slate-600">
             <span>US Stocks &amp; Equities</span>
             <span className="hidden sm:inline">·</span>
-            <span>Technical Signals · Fundamental Analysis · Pre-Market News Catalysts</span>
+            <span>Technical Signals · Fundamental Analysis · AI Signal Explainer</span>
           </div>
         </div>
       </footer>

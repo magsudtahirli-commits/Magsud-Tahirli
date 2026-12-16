@@ -680,7 +680,8 @@ export type WorkspaceTabKind =
   | 'analyzer'
   | 'fundamental_screener'
   | 'fundamental_analyzer'
-  | 'premarket_news';
+  | 'premarket_news'
+  | 'ai';
 
 export interface WorkspaceTab {
   id: string;
@@ -689,6 +690,22 @@ export interface WorkspaceTab {
   symbol?: string;
   market?: MarketType;
   holdDays?: number;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  model?: string;
+  timestamp: number;
+}
+
+export interface AiLaunchRequest {
+  nonce: number;
+  symbol: string;
+  holdDays: number;
+  evaluation?: EvaluationResult;
+  initialPrompt?: string;
 }
 
 export interface ScreenerRow {

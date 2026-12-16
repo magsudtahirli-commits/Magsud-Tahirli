@@ -4,11 +4,11 @@ import { EvaluationResult, PrecisionMode, SniperChecklist, Timeframe, TradeStyle
 // forward-outcome replays (timeTravel.ts) before raising further.
 export const MIN_SNIPER_TRADES = 5;
 // Mean trade return must sit meaningfully above zero (see BacktestResult.expectancyTStat).
-export const MIN_SNIPER_EXPECTANCY_T = 0.45;
+export const MIN_SNIPER_EXPECTANCY_T = 0.2;
 export const DEFAULT_MIN_WIN_RATE = 35; // Defensible on >= 1.8:1 R:R (breakeven is ~29-35.7%; PF >= 1.25 + Exp > 0 still mandatory)
 export const RESEARCH_TARGET_WIN_RATE = 95;
-export const SNIPER_MIN_CONFIDENCE = 56;
-export const SNIPER_MIN_ADX = 15;
+export const SNIPER_MIN_CONFIDENCE = 52;
+export const SNIPER_MIN_ADX = 13;
 export const SNIPER_MIN_RR = 1.25;
 
 export interface ResolvedHoldHorizon {
@@ -94,6 +94,9 @@ export function isAdvisoryWarning(
     if (warning.startsWith('Oversold swing short zone') || warning.startsWith('Upside momentum bounce below EMA200')) return true;
     if (warning.startsWith('Macro capitulation / elevated VIX rebound risk')) return true;
     if (warning.startsWith('Underperforming SPY')) return true;
+    if (warning.startsWith('Low ADX (12.') || warning.startsWith('Low ADX (13.')) {
+      return true;
+    }
     if (
       warning.startsWith('Bearish setup opposes bullish higher-timeframe') ||
       warning.startsWith('Bullish setup opposes bearish higher-timeframe')
@@ -136,7 +139,7 @@ export function evaluateSniperChecklist(
     Boolean(ev.mtf?.validatedReversalAllowed);
   const trendRegime =
     (ev.adx >= SNIPER_MIN_ADX && ev.regime !== 'CHOPPY / RANGE') ||
-    (ev.adx >= 13 &&
+    (ev.adx >= 11 &&
       (ev.detailedRegime === 'BREAKOUT EXPANSION' || ev.detailedRegime === 'TREND REVERSAL'));
   const highConfidence = ev.confidence >= SNIPER_MIN_CONFIDENCE;
   const hardWarningsPresent = hasHardRiskWarnings(ev.warnings, ev.falseSignalReport);
@@ -149,21 +152,26 @@ export function evaluateSniperChecklist(
   const dist21Atr = lastRow?.emaFast !== undefined ? (ev.price - lastRow.emaFast) / safeAtr : null;
   const volRating = ev.volatilityRating ?? 4;
   const calmCompounderTrend =
-    volRating <= 5 &&
+    volRating <= 6 &&
     dist21Atr !== null &&
-    (isBuy ? dist21Atr <= 2.6 : dist21Atr >= -2.6);
+    (isBuy ? dist21Atr <= 2.8 : dist21Atr >= -3.2);
   const cleanSwingQuality =
     ev.tradeStyle !== 'swing' ||
     ev.market !== 'stocks' ||
-    ((!isBuy || volRating <= 7) &&
+    ((!isBuy || volRating <= 8 || dist200Atr === null || dist200Atr <= 4.5) &&
       (dist200Atr === null ||
-        (isBuy ? dist200Atr <= 6.5 : dist200Atr >= -6.5) ||
+        (isBuy ? dist200Atr <= 6.8 : dist200Atr >= -8.0) ||
         calmCompounderTrend));
 
-  // 4-Pillar Framework alignment check (Trend / Entry / S-R / Reversal)
+  // 4-Pillar Framework alignment check (Trend / Entry / S-R / Reversal, or strong multi-indicator tally confluence)
+  const tallyBullLead =
+    ev.signalTally !== undefined && ev.signalTally.bullishCount >= ev.signalTally.bearishCount + 2;
+  const tallyBearLead =
+    ev.signalTally !== undefined && ev.signalTally.bearishCount >= ev.signalTally.bullishCount + 2;
   const frameworkConfluence = ev.framework
     ? isBuy
       ? ev.framework.bullAlignedCount >= 2 ||
+        (ev.framework.bullAlignedCount >= 1 && tallyBullLead) ||
         (ev.framework.trend.alignedBull &&
           (ev.framework.trendReversal.bullComponents >= 1 ||
             ev.framework.supportResistance.alignedBull)) ||
@@ -171,6 +179,7 @@ export function evaluateSniperChecklist(
           (ev.framework.trend.alignedBull || ev.framework.supportResistance.alignedBull))
       : isSell
       ? ev.framework.bearAlignedCount >= 2 ||
+        (ev.framework.bearAlignedCount >= 1 && tallyBearLead) ||
         (ev.framework.trend.alignedBear &&
           (ev.framework.trendReversal.bearComponents >= 1 ||
             ev.framework.supportResistance.alignedBear)) ||
@@ -190,8 +199,8 @@ export function evaluateSniperChecklist(
   const strictExpectancyOk =
     sufficientTrades &&
     edgeStatisticallyDistinct &&
-    (ev.backtest.expectancyPct !== undefined ? ev.backtest.expectancyPct > 0 : ev.backtest.profitFactor >= 1.1) &&
-    ev.backtest.profitFactor >= 1.1;
+    (ev.backtest.expectancyPct !== undefined ? ev.backtest.expectancyPct > 0 : ev.backtest.profitFactor >= 1.05) &&
+    ev.backtest.profitFactor >= 1.05;
   const emergingFrameworkBreakoutOk =
     sufficientTrades &&
     edgeStatisticallyDistinct &&
@@ -314,7 +323,8 @@ export function passesPrecisionFilter(
       // cannot support the requested gain (keeps targetProfitPct === 0 normal scans completely relaxed).
       if (p80Mfe !== null && p80Mfe !== undefined && Number.isFinite(p80Mfe)) {
         const expInt = probs.expansionIntensity ?? 0;
-        const requiredP80 = targetProfitPct * (expInt >= 0.34 ? 0.66 : 0.72);
+        const requiredP80 =
+          targetProfitPct * (expInt >= 0.46 ? 0.62 : expInt >= 0.34 ? 0.72 : 0.78);
         if (p80Mfe < requiredP80) {
           return false;
         }
@@ -323,18 +333,47 @@ export function passesPrecisionFilter(
           p50Mfe !== null &&
           p50Mfe !== undefined &&
           Number.isFinite(p50Mfe) &&
-          p50Mfe < targetProfitPct * 0.25 &&
+          p50Mfe < targetProfitPct * 0.28 &&
           expInt < 0.38
         ) {
           return false;
         }
         if (
           targetProfitPct >= 10 &&
-          calProj < targetProfitPct * 0.30 &&
-          calExp < targetProfitPct * 0.08 &&
-          expInt < 0.22
+          (expInt < 0.22 ||
+            (calProj < targetProfitPct * 0.30 &&
+              calExp < targetProfitPct * 0.08 &&
+              expInt < 0.25))
         ) {
           return false;
+        }
+      }
+
+      // Filter out already-exhausted vertical blowoffs when hunting specifically for >= 8% forward big moves
+      if (targetProfitPct >= 8 && ruleDir !== 'NO TRADE' && calExp < targetProfitPct * 0.65) {
+        const lastInd = ev.indicators?.[ev.indicators.length - 1];
+        const safeAtr = ev.atr > 0 ? ev.atr : Math.max(ev.price * 0.015, 1e-6);
+        const dist200Atr =
+          lastInd?.emaSlow !== undefined ? (ev.price - lastInd.emaSlow) / safeAtr : null;
+        const roc10 = lastInd?.roc10 ?? 0;
+        const rsi = ev.rsi ?? 50;
+        const relVol = ev.relVol ?? 1;
+        if (ruleDir === 'BUY') {
+          const freshBreakoutAllowance = relVol >= 1.45 && dist200Atr !== null && dist200Atr <= 3.8;
+          if (
+            (dist200Atr !== null && (dist200Atr > 5.2 || (dist200Atr > 4.4 && rsi > 62))) ||
+            roc10 > (freshBreakoutAllowance ? 14.5 : 11.5)
+          ) {
+            return false;
+          }
+        } else if (ruleDir === 'SELL') {
+          if (
+            (dist200Atr !== null && (dist200Atr < -4.2 || dist200Atr > 0.8)) ||
+            (rsi < 33 && dist200Atr !== null && dist200Atr < -1.5) ||
+            (roc10 > 3.5 && dist200Atr !== null && dist200Atr < -1.5)
+          ) {
+            return false;
+          }
         }
       }
     } else {

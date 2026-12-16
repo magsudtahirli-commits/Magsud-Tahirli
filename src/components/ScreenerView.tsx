@@ -24,6 +24,7 @@ import {
   AlertTriangle,
   Clock,
   History,
+  Sparkles,
 } from 'lucide-react';
 
 interface ScreenerViewProps {
@@ -32,6 +33,7 @@ interface ScreenerViewProps {
     market: MarketType,
     holdDays: number
   ) => void;
+  onAskAiTicker?: (symbol: string, holdDays: number) => void;
   onUpdateTabTitle?: (title: string) => void;
   defaultTitle?: string;
 }
@@ -61,6 +63,7 @@ function sortScreenerRows(rows: ScreenerRow[]): ScreenerRow[] {
 
 export const ScreenerView: React.FC<ScreenerViewProps> = ({
   onAnalyzeTicker,
+  onAskAiTicker,
   onUpdateTabTitle,
   defaultTitle = 'Screener',
 }) => {
@@ -1154,27 +1157,27 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                             {r.VolatilityRating ?? 5}/10
                           </span>
                         </td>
-                        <td className="py-1.5 px-2 text-right tabular-nums">
-                          {(() => {
-                            const maxMovePct = proj.extendedMovePct ?? proj.movePct;
-                            const maxHeadline =
-                              maxMovePct === 0
-                                ? '0.0%'
-                                : `${maxMovePct > 0 ? '+' : ''}${maxMovePct.toFixed(1)}%`;
-                            return (
-                              <div
-                                className={`font-bold ${
-                                  proj.direction === 'UP'
-                                    ? 'text-emerald-400'
-                                    : proj.direction === 'DOWN'
-                                    ? 'text-rose-400'
-                                    : 'text-amber-300'
-                                }`}
-                              >
-                                {maxHeadline}
-                              </div>
-                            );
-                          })()}
+                        <td
+                          className="py-1.5 px-2 text-right tabular-nums"
+                          title={
+                            proj.extendedMovePct !== null
+                              ? `Projected: ${proj.headline} · Max Target: ${
+                                  proj.extendedMovePct > 0 ? '+' : ''
+                                }${proj.extendedMovePct.toFixed(1)}%`
+                              : undefined
+                          }
+                        >
+                          <div
+                            className={`font-bold ${
+                              proj.direction === 'UP'
+                                ? 'text-emerald-400'
+                                : proj.direction === 'DOWN'
+                                ? 'text-rose-400'
+                                : 'text-amber-300'
+                            }`}
+                          >
+                            {proj.headline}
+                          </div>
                         </td>
                         {(activeAsOfMs != null || results.some((row) => row.AsOfTime != null)) && (
                           <td
@@ -1288,13 +1291,23 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                 </span>
               </span>
               <div className="flex items-center gap-3">
+                {onAskAiTicker && (
+                  <button
+                    type="button"
+                    onClick={() => onAskAiTicker(selectedRow.Ticker, parsedHoldDays)}
+                    className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-[10px] inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Sparkles className="w-2.5 h-2.5 text-cyan-300 shrink-0" />
+                    <span>Ask AI</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     const mkt = (selectedRow.Market.toLowerCase() || 'stocks') as MarketType;
                     onAnalyzeTicker(selectedRow.Ticker, mkt, parsedHoldDays);
                   }}
-                  className="text-cyan-400 hover:text-cyan-300 underline text-[10px] flex items-center gap-1 cursor-pointer"
+                  className="text-cyan-400 hover:text-cyan-300 underline text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Open in New Analyzer Tab →
                 </button>
@@ -1315,11 +1328,6 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                     projectedPricePct: selectedRow.ProjectedPricePct,
                     potentialMaxMovePct: selectedRow.PotentialMaxMovePct,
                   });
-                  const selMaxPct = selProj.extendedMovePct ?? selProj.movePct;
-                  const selMaxHeadline =
-                    selMaxPct === 0
-                      ? '0.0%'
-                      : `${selMaxPct > 0 ? '+' : ''}${selMaxPct.toFixed(1)}%`;
                   return (
                     <strong
                       className={`tabular-nums ${
@@ -1330,7 +1338,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                           : 'text-amber-300'
                       }`}
                     >
-                      {selMaxHeadline}
+                      {selProj.headline}
                     </strong>
                   );
                 })()}

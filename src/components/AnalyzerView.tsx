@@ -43,6 +43,7 @@ import {
   Cpu,
   GitBranch,
   History,
+  Sparkles,
 } from 'lucide-react';
 
 interface AnalyzerViewProps {
@@ -50,6 +51,8 @@ interface AnalyzerViewProps {
   initialMarket?: MarketType;
   initialHoldDays?: number;
   onUpdateTabMeta?: (title: string, symbol: string, market: MarketType, holdDays: number) => void;
+  onEvaluationReady?: (ev: EvaluationResult) => void;
+  onAskAi?: (ev: EvaluationResult, holdDays: number) => void;
 }
 
 const POPULAR_TICKERS: Record<MarketType, string[]> = {
@@ -73,6 +76,8 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
   initialMarket = 'stocks',
   initialHoldDays = 14,
   onUpdateTabMeta,
+  onEvaluationReady,
+  onAskAi,
 }) => {
   const [market, setMarket] = useState<MarketType>(initialMarket);
   const [holdDaysInput, setHoldDaysInput] = useState<string>(String(initialHoldDays));
@@ -202,6 +207,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
       setCurrentSymbol(normalized);
       setAiThesis(cached.data.deskSummary);
       setLoading(false);
+      onEvaluationReady?.(cached.data);
       onUpdateTabMeta?.(`${normalized} · ${horizon.shortLabel}`, normalized, inferredMarket, horizon.holdDays);
       return;
     }
@@ -315,6 +321,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
         clientAnalysisCache.set(cacheKey, { ts: Date.now(), data: evalResult });
         setData(evalResult);
         setCurrentSymbol(normalized);
+        onEvaluationReady?.(evalResult);
         enrichWithAiThesis(evalResult, aiConfigured, asOfMs, asOfTz, reqSeq);
         onUpdateTabMeta?.(`${normalized} · ${horizon.shortLabel}`, normalized, evalResult.market, horizon.holdDays);
         if (evalResult.market !== mkt) {
@@ -554,6 +561,17 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       <BadgeIcon className="w-3 h-3" />
                       {badge?.label}
                     </span>
+                    {onAskAi && (
+                      <button
+                        type="button"
+                        onClick={() => onAskAi(data, parsedHoldDays)}
+                        className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold border bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/40 text-cyan-200 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        title={`Ask AI to explain ${data.symbol}'s ${data.signal} signal`}
+                      >
+                        <Sparkles className="w-2.5 h-2.5 text-cyan-300 shrink-0" />
+                        <span>Ask AI</span>
+                      </button>
+                    )}
                   </div>
 
                   <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider leading-snug">

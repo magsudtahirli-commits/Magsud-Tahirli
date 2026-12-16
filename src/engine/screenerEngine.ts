@@ -246,7 +246,7 @@ export function computeScreenerRankScore(
     accuracyCalAdj -= 18;
   }
 
-  const penalty = ev.warnings.length * 2.5 + slRiskPenalty;
+  const penalty = Math.min(8, ev.warnings.length * 1.25) + slRiskPenalty;
   return Number(
     (
       dirScore +
