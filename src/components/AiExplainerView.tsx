@@ -645,6 +645,7 @@ export const AiExplainerView: React.FC<AiExplainerViewProps> = ({
         'Write a clean Python function to sort a list of items',
         'How do I spot a real stock breakout vs a fakeout?',
         'How should I size a position and set stop-losses?',
+        'Explain recent fundamental news for $AAPL',
       ];
     }
     const sym = attachedEvaluation.symbol;
@@ -657,6 +658,7 @@ export const AiExplainerView: React.FC<AiExplainerViewProps> = ({
       `Break down ${sym}'s target ${projText} and stop-loss`,
       `What are the biggest risks or warnings on ${sym}?`,
       `Compare the bullish vs bearish evidence for ${sym}`,
+      `Explain recent fundamental news for ${sym}`,
     ];
   }, [attachedEvaluation, projectedMove]);
 

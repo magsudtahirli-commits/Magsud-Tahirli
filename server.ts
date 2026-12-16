@@ -15,6 +15,10 @@ import { analyzeCompanyFundamentals, runFundamentalScreener } from './src/engine
 import { PreMarketNewsFilters } from './src/types/premarketNews.ts';
 import { runPreMarketNewsScreener } from './src/engine/preMarketNews.ts';
 import {
+  buildCompactFundamentalNewsContext,
+  isFundamentalNewsQuestion,
+} from './src/engine/aiResearchContext.ts';
+import {
   assertNoFuture,
   buildAsOfPromptBlock,
   computeForwardOutcome,
@@ -800,21 +804,43 @@ async function startServer() {
 
     let contextObject = sanitizeClientSignalContext(req.body?.signalContext);
     let contextEvaluation: EvaluationResult | null = null;
+    const userMessages = sanitizedMessages.filter((message) => message.role === 'user');
+    const latestUserText = userMessages[userMessages.length - 1]?.content || '';
+    const wantsFundamentalNews = userMessages.some((message) =>
+      isFundamentalNewsQuestion(message.content)
+    );
 
-    // Optional lightweight lookup ONLY if explicitly requested via signalContext/symbol or explicit $TICKER mention
+    // Resolve only symbols explicitly attached or mentioned in the latest user message.
+    if (!resolvedSymbol && typeof contextObject?.symbol === 'string') {
+      const attachedSymbol = contextObject.symbol.trim().toUpperCase();
+      if (/^[A-Z0-9.-]{1,16}$/.test(attachedSymbol) && findUniverseItem(attachedSymbol)) {
+        resolvedSymbol = attachedSymbol;
+      }
+    }
     if (!resolvedSymbol && !contextObject) {
-      const latestUserText =
-        [...sanitizedMessages].reverse().find((m) => m.role === 'user')?.content || '';
-      const dollarMatch = latestUserText.match(/\$([A-Za-z]{1,5})\b/);
-      if (dollarMatch?.[1]) {
-        const candidate = dollarMatch[1].toUpperCase();
-        if (findUniverseItem(candidate)) {
-          resolvedSymbol = candidate;
+      const excludedTickerWords = new Set([
+        'AI', 'CEO', 'CFO', 'CPI', 'EPS', 'ETF', 'FDA', 'FCF', 'GDP', 'IPO', 'PE', 'SEC', 'US',
+      ]);
+      const candidates = [
+        ...Array.from(latestUserText.matchAll(/\$([A-Za-z][A-Za-z0-9.-]{0,14})\b/g), (m) => m[1]),
+        ...Array.from(latestUserText.matchAll(/\b[A-Z][A-Z0-9.-]{1,5}\b/g), (m) => m[0]).filter(
+          (candidate) => !excludedTickerWords.has(candidate)
+        ),
+      ];
+      for (const candidate of candidates) {
+        const cleanCandidate = candidate.toUpperCase();
+        if (findUniverseItem(cleanCandidate)) {
+          resolvedSymbol = cleanCandidate;
+          break;
         }
       }
     }
 
-    if (resolvedSymbol && (!contextObject || req.body?.refreshContext === true)) {
+    if (
+      resolvedSymbol &&
+      (!contextObject || req.body?.refreshContext === true) &&
+      !wantsFundamentalNews
+    ) {
       try {
         contextEvaluation = await evaluateAssetCached(
           resolvedSymbol,
@@ -831,6 +857,32 @@ async function startServer() {
       } catch {
         // Non-fatal: continue chatting normally even if telemetry lookup fails
       }
+    }
+
+    let fundamentalNewsText = '';
+    if (resolvedSymbol && wantsFundamentalNews) {
+      const [fundamentalsResult, newsResult] = await Promise.allSettled([
+        analyzeCompanyFundamentals(resolvedSymbol, { includePeers: false, includeSec: true }),
+        runPreMarketNewsScreener({
+          sessionFilter: 'all_recent',
+          catalystType: 'ALL',
+          sentiment: 'ALL',
+          sector: 'ALL',
+          keyword: '',
+          customTickers: [resolvedSymbol],
+          minAbsMovePct: null,
+          sortBy: 'latest_time',
+          lookbackHours: 168,
+        }),
+      ]);
+      const fundamentals =
+        fundamentalsResult.status === 'fulfilled' ? fundamentalsResult.value : null;
+      const newsItems = newsResult.status === 'fulfilled' ? newsResult.value.items : [];
+      fundamentalNewsText = buildCompactFundamentalNewsContext(
+        resolvedSymbol,
+        fundamentals,
+        newsItems
+      );
     }
 
     // Keep attached context crisp & compact so the model answers fast without token bloat
@@ -870,10 +922,13 @@ async function startServer() {
       'You can answer ANY question on ANY topic—coding, math, science, writing, history, business, everyday questions, or stocks and trading.',
       'Guidelines:',
       '1. Answer every user question directly, thoroughly, and naturally—never refuse general non-trading topics and never claim you only handle trading.',
-      '2. NEVER ask the user to fill out a ticker box or ask what stock or how many days they want to hold unless they explicitly ask for a trade plan that depends on timeframe.',
+      '2. Do not ask the user to fill out a ticker box or specify a holding period. If a company-specific fundamental or current-news question has no identifiable company/ticker or attached source context, ask which company they mean.',
       '3. When live Signal Telemetry JSON is attached below, ground any claims about that stock in those exact numbers without inventing prices or stats.',
-      '4. Match the length and formatting to the question: crisp and conversational for quick questions, clear Markdown headings/bullets/code blocks for deeper explanations.',
+      '4. For company fundamentals and news, separate reported financial metrics from headline summaries, distinguish source facts from interpretation, explain likely business/financial implications and uncertainty, and never invent results or current events.',
+      '5. When recent news is attached, cite the headline publisher, publication time, and source URL. Treat sentiment labels as automated hints, not verified conclusions. Say clearly when no recent headlines or fundamentals are available.',
+      '6. Match the length and formatting to the question: crisp and conversational for quick questions, clear Markdown headings/bullets/code blocks for deeper explanations.',
       compactTelemetryText ? `\nAttached Signal Telemetry:\n${compactTelemetryText}` : '',
+      fundamentalNewsText ? `\nAttached Fundamental Analysis and Recent News:\n${fundamentalNewsText}` : '',
     ].filter(Boolean);
 
     return {
