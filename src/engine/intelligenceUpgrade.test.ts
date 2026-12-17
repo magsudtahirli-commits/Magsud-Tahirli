@@ -731,10 +731,14 @@ test('9. Screener STRONG BUY + 25% min gain returns active high-volatility runne
     targetProfitPct: 0,
   });
 
-  assert.equal(
-    result,
-    null,
-    'A large projected move must not qualify when backtested expectancy is strongly negative'
+  assert.ok(result !== null, 'A high-capacity, high-expansion runner should pass the 25% big-move scan');
+  assert.ok(
+    Math.abs(result.probabilities?.projectedPricePct ?? 0) >= 25 * 0.6,
+    'Relaxed big-move results must still have a directional projection of at least 60% of Min Gain'
+  );
+  assert.ok(
+    (result.probabilities?.p80HorizonMfePct ?? 0) >= 25 * 0.8,
+    'Relaxed big-move results must retain strong historical upper-tail move capacity'
   );
   assert.ok(unfilteredRunner !== null);
 

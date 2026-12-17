@@ -334,6 +334,11 @@ export function passesPrecisionFilter(
       p50Mfe >= targetProfitPct * 0.4 &&
       expansionIntensity >= 0.34 &&
       calExp >= targetProfitPct * 0.65;
+    const backtestNotMateriallyNegative =
+      ev.backtest.tradesCount < 10 ||
+      (ev.backtest.profitFactor >= 0.5 &&
+        (ev.backtest.expectancyPct === undefined ||
+          ev.backtest.expectancyPct >= -targetProfitPct * 0.2));
     const hasBigMoveEvidence =
       targetProfitPct >= 10 &&
       typeof p80Mfe === 'number' &&
@@ -344,11 +349,7 @@ export function passesPrecisionFilter(
       p50Mfe >= targetProfitPct * 0.3 &&
       expansionIntensity >= 0.25 &&
       calExp >= targetProfitPct * 0.5 &&
-      ev.backtest.tradesCount >= MIN_SNIPER_TRADES &&
-      ev.backtest.profitFactor >= 1.02 &&
-      (ev.backtest.expectancyPct !== undefined
-        ? ev.backtest.expectancyPct > 0
-        : ev.backtest.avgRR > 0);
+      backtestNotMateriallyNegative;
     const minimumProjectedMovePct = hasBigMoveEvidence
       ? targetProfitPct * 0.6
       : hasStrongMoveEvidence
