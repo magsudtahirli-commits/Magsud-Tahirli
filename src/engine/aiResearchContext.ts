@@ -5,6 +5,12 @@ export function isFundamentalNewsQuestion(text: string): boolean {
   return /\b(fundamental|fundamentals|financial statement|earnings|revenue|profit|cash flow|valuation|news|headline|filing|guidance|clinical trial|fda|acquisition|merger|analyst rating|business update)\b/i.test(text);
 }
 
+export function isTechnicalAnalysisQuestion(text: string): boolean {
+  return /\b(technical(?:s| analysis)?|indicator|indicators|rsi|macd|adx|vwap|support|resistance|chart pattern|price action|trend|entry|stop[- ]loss|take[- ]profit|breakout|signal|setup)\b/i.test(
+    text
+  );
+}
+
 export function buildCompactFundamentalNewsContext(
   symbol: string,
   analysis: FundamentalAnalysisResult | null,

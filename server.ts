@@ -17,6 +17,7 @@ import { runPreMarketNewsScreener } from './src/engine/preMarketNews.ts';
 import {
   buildCompactFundamentalNewsContext,
   isFundamentalNewsQuestion,
+  isTechnicalAnalysisQuestion,
 } from './src/engine/aiResearchContext.ts';
 import {
   assertNoFuture,
@@ -809,6 +810,9 @@ async function startServer() {
     const wantsFundamentalNews = userMessages.some((message) =>
       isFundamentalNewsQuestion(message.content)
     );
+    const wantsTechnicalAnalysis = userMessages.some((message) =>
+      isTechnicalAnalysisQuestion(message.content)
+    );
 
     // Resolve only symbols explicitly attached or mentioned in the latest user message.
     if (!resolvedSymbol && typeof contextObject?.symbol === 'string') {
@@ -821,12 +825,15 @@ async function startServer() {
       const excludedTickerWords = new Set([
         'AI', 'CEO', 'CFO', 'CPI', 'EPS', 'ETF', 'FDA', 'FCF', 'GDP', 'IPO', 'PE', 'SEC', 'US',
       ]);
-      const candidates = [
-        ...Array.from(latestUserText.matchAll(/\$([A-Za-z][A-Za-z0-9.-]{0,14})\b/g), (m) => m[1]),
-        ...Array.from(latestUserText.matchAll(/\b[A-Z][A-Z0-9.-]{1,5}\b/g), (m) => m[0]).filter(
-          (candidate) => !excludedTickerWords.has(candidate)
-        ),
-      ];
+      const candidates = userMessages
+        .slice()
+        .reverse()
+        .flatMap(({ content }) => [
+          ...Array.from(content.matchAll(/\$([A-Za-z][A-Za-z0-9.-]{0,14})\b/g), (m) => m[1]),
+          ...Array.from(content.matchAll(/\b[A-Z][A-Z0-9.-]{1,5}\b/g), (m) => m[0]).filter(
+            (candidate) => !excludedTickerWords.has(candidate)
+          ),
+        ]);
       for (const candidate of candidates) {
         const cleanCandidate = candidate.toUpperCase();
         if (findUniverseItem(cleanCandidate)) {
@@ -838,8 +845,7 @@ async function startServer() {
 
     if (
       resolvedSymbol &&
-      (!contextObject || req.body?.refreshContext === true) &&
-      !wantsFundamentalNews
+      (!contextObject || req.body?.refreshContext === true || wantsTechnicalAnalysis)
     ) {
       try {
         contextEvaluation = await evaluateAssetCached(
@@ -891,7 +897,11 @@ async function startServer() {
       const compactPayload = {
         symbol: contextObject.symbol,
         name: contextObject.name,
+        dataSource: contextObject.dataSource || 'Maqsud Trading AI technical-analysis engine',
         holdDays: contextObject.holdDays,
+        timeframe: contextObject.timeframe,
+        tradeStyle: contextObject.tradeStyle,
+        asOfLabel: contextObject.asOfLabel,
         price: contextObject.price,
         signal: contextObject.signal,
         score: contextObject.score,
@@ -924,9 +934,10 @@ async function startServer() {
       '1. Answer every user question directly, thoroughly, and naturally—never refuse general non-trading topics and never claim you only handle trading.',
       '2. Do not ask the user to fill out a ticker box or specify a holding period. If a company-specific fundamental or current-news question has no identifiable company/ticker or attached source context, ask which company they mean.',
       '3. When live Signal Telemetry JSON is attached below, ground any claims about that stock in those exact numbers without inventing prices or stats.',
-      '4. For company fundamentals and news, separate reported financial metrics from headline summaries, distinguish source facts from interpretation, explain likely business/financial implications and uncertainty, and never invent results or current events.',
-      '5. When recent news is attached, cite the headline publisher, publication time, and source URL. Treat sentiment labels as automated hints, not verified conclusions. Say clearly when no recent headlines or fundamentals are available.',
-      '6. Match the length and formatting to the question: crisp and conversational for quick questions, clear Markdown headings/bullets/code blocks for deeper explanations.',
+      '4. Use the attached Maqsud Trading AI technical-analysis telemetry as the source of truth for technical indicators, prices, signals, levels, and setups. Do not substitute outside estimates or invent technical readings.',
+      '5. For company news and fundamental data, use the attached public-source Yahoo Finance and SEC EDGAR results. Separate reported facts from interpretation and never invent results or current events.',
+      '6. When recent news is attached, cite the headline publisher, publication time, and source URL. Treat sentiment labels as automated hints, not verified conclusions. Say clearly when no recent headlines or fundamentals are available.',
+      '7. Match the length and formatting to the question: crisp and conversational for quick questions, clear Markdown headings/bullets/code blocks for deeper explanations.',
       compactTelemetryText ? `\nAttached Signal Telemetry:\n${compactTelemetryText}` : '',
       fundamentalNewsText ? `\nAttached Fundamental Analysis and Recent News:\n${fundamentalNewsText}` : '',
     ].filter(Boolean);

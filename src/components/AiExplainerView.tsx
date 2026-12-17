@@ -41,6 +41,7 @@ function buildCompactClientContext(ev: EvaluationResult, holdDays: number): Reco
     name: ev.name,
     sector: ev.sector,
     industry: ev.industry,
+    dataSource: ev.dataSource,
     holdDays,
     timeframe: ev.timeframe,
     tradeStyle: ev.tradeStyle,
