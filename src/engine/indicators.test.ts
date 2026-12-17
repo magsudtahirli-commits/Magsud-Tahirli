@@ -720,9 +720,12 @@ test('high-volatility 15m Same Day breakouts unlock >=25% targets without false 
     probabilities: {
       ...mock25ViaForecast.probabilities!,
       predictedDirection: 'BUY',
-      expectedMovePct: 1.92,
-      projectedPricePct: 15.0,
+      expectedMovePct: 10.0,
+      projectedPricePct: 12.0,
       potentialMaxMovePct: 37.11,
+      p50HorizonMfePct: 8.0,
+      p80HorizonMfePct: 18.0,
+      expansionIntensity: 0.6,
     },
   });
   assert.equal(
@@ -733,18 +736,33 @@ test('high-volatility 15m Same Day breakouts unlock >=25% targets without false 
   assert.equal(
     passesPrecisionFilter(realisticSwingTargetSetup, { targetProfitPct: 15 }),
     true,
-    'A projected move equal to 15% Min Gain must pass'
+    'A projected move at 80% of Min Gain may pass when median and upper-tail historical moves support the full target'
   );
   assert.equal(
     passesPrecisionFilter(
       {
         ...realisticSwingTargetSetup,
-        probabilities: { ...realisticSwingTargetSetup.probabilities!, projectedPricePct: 14.99 },
+        probabilities: { ...realisticSwingTargetSetup.probabilities!, projectedPricePct: 11.99 },
       },
       { targetProfitPct: 15 }
     ),
     false,
-    'A projected move below Min Gain must fail even when TP2 is much larger'
+    'A projected move below 80% of Min Gain must fail even when TP2 is much larger'
+  );
+  assert.equal(
+    passesPrecisionFilter(
+      {
+        ...realisticSwingTargetSetup,
+        probabilities: {
+          ...realisticSwingTargetSetup.probabilities!,
+          projectedPricePct: 12.0,
+          p80HorizonMfePct: 14.99,
+        },
+      },
+      { targetProfitPct: 15 }
+    ),
+    false,
+    'The relaxed projection threshold must still require historical capacity for the full target'
   );
 });
 

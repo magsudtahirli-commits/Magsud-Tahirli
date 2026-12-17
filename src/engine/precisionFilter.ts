@@ -322,14 +322,28 @@ export function passesPrecisionFilter(
       ? Math.abs(probs.projectedPricePct!)
       : Math.max(0, calExp);
     const expectedSign = ruleDir === 'BUY' ? 1 : -1;
+    const p80Mfe = probs.p80HorizonMfePct;
+    const p50Mfe = probs.p50HorizonMfePct;
+    const expansionIntensity = probs.expansionIntensity ?? 0;
+    const hasStrongMoveEvidence =
+      typeof p80Mfe === 'number' &&
+      Number.isFinite(p80Mfe) &&
+      p80Mfe >= targetProfitPct &&
+      typeof p50Mfe === 'number' &&
+      Number.isFinite(p50Mfe) &&
+      p50Mfe >= targetProfitPct * 0.4 &&
+      expansionIntensity >= 0.34 &&
+      calExp >= targetProfitPct * 0.65;
+    const minimumProjectedMovePct = hasStrongMoveEvidence
+      ? targetProfitPct * 0.8
+      : targetProfitPct;
     if (
       (hasProjectedPricePct && Math.sign(probs.projectedPricePct!) !== expectedSign) ||
       !Number.isFinite(calProj) ||
-      calProj < targetProfitPct
+      calProj < minimumProjectedMovePct
     ) {
       return false;
     }
-    const p80Mfe = probs.p80HorizonMfePct;
     const calMax = Math.max(
       calProj,
       probs.potentialMaxMovePct ?? (calExp > 0 ? calExp * 1.35 : 0)
@@ -340,28 +354,27 @@ export function passesPrecisionFilter(
 
     // Historical horizon capacity and live expansion must also support the requested gain.
     if (p80Mfe !== null && p80Mfe !== undefined && Number.isFinite(p80Mfe)) {
-      const expInt = probs.expansionIntensity ?? 0;
       const requiredP80 =
-        targetProfitPct * (expInt >= 0.44 ? 0.56 : expInt >= 0.3 ? 0.65 : 0.72);
+        targetProfitPct *
+        (expansionIntensity >= 0.44 ? 0.56 : expansionIntensity >= 0.3 ? 0.65 : 0.72);
       if (p80Mfe < requiredP80) {
         return false;
       }
-      const p50Mfe = probs.p50HorizonMfePct;
       if (
         p50Mfe !== null &&
         p50Mfe !== undefined &&
         Number.isFinite(p50Mfe) &&
         p50Mfe < targetProfitPct * 0.26 &&
-        expInt < 0.36
+        expansionIntensity < 0.36
       ) {
         return false;
       }
       if (
         targetProfitPct >= 10 &&
-        ((expInt < 0.16 && p80Mfe < targetProfitPct * 0.85) ||
+        ((expansionIntensity < 0.16 && p80Mfe < targetProfitPct * 0.85) ||
           (calProj < targetProfitPct * 0.25 &&
             calExp < targetProfitPct * 0.06 &&
-            expInt < 0.22))
+            expansionIntensity < 0.22))
       ) {
         return false;
       }

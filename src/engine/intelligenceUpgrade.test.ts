@@ -325,8 +325,8 @@ test('2. Calibrated projected move separates expectedMovePct < potentialMaxMoveP
   assert.ok(mlAgree.expectedMovePct > mlOppose.expectedMovePct, 'Aligned ML edge & HTF should yield larger expected move than opposing ML');
 });
 
-// 3. Target-Profit Enforcement (matches best structural TP2 / potentialMaxMovePct >= targetProfitPct, rejects targets above ceiling)
-test('3. Screener & PrecisionFilter accept 25% Min Gain when TP2/potential reaches >= 25% and reject targets above ceiling', () => {
+// 3. Min Gain accepts evidence-backed projected moves and rejects targets above the forecast ceiling.
+test('3. Screener & PrecisionFilter balance 25% Min Gain with historical move evidence', () => {
   const candles = makeCandles(200, (i, prev) => {
     const c = 50 + i * 0.3 + Math.sin(i / 5) * 1.6;
     return { o: prev, c, v: 2_500_000 };
@@ -373,22 +373,22 @@ test('3. Screener & PrecisionFilter accept 25% Min Gain when TP2/potential reach
     '35% Min Gain must reject setups capped at 30% potential max move'
   );
 
-  const belowMinimumProjectedMove: EvaluationResult = {
+  const supportedLowerProjectedMove: EvaluationResult = {
     ...customEv,
     probabilities: {
       ...customEv.probabilities!,
-      expectedMovePct: 24.99,
-      projectedPricePct: 24.99,
+      expectedMovePct: 20.0,
+      projectedPricePct: 20.0,
     },
   };
   assert.equal(
-    passesPrecisionFilter(belowMinimumProjectedMove, {
+    passesPrecisionFilter(supportedLowerProjectedMove, {
       precisionMode: 'standard',
       minWinRate: 0,
       targetProfitPct: 25,
     }),
-    false,
-    'A projected move below Min Gain must be rejected even when structural TP2 exceeds it'
+    true,
+    'A projected move at 80% of Min Gain may pass when historical median and upper-tail moves support the full target'
   );
 
   const smallMoveWithLargeTp2: EvaluationResult = {
@@ -396,6 +396,7 @@ test('3. Screener & PrecisionFilter accept 25% Min Gain when TP2/potential reach
     probabilities: {
       ...customEv.probabilities!,
       expectedMovePct: 6.5,
+      projectedPricePct: 6.5,
       potentialMaxMovePct: 14.0,
     },
   };
