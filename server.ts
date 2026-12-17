@@ -20,6 +20,10 @@ import {
   isTechnicalAnalysisQuestion,
 } from './src/engine/aiResearchContext.ts';
 import {
+  formatXplGatewayError,
+  shouldRetryXplGatewayRequest,
+} from './src/engine/xplGateway.ts';
+import {
   assertNoFuture,
   buildAsOfPromptBlock,
   computeForwardOutcome,
@@ -82,6 +86,65 @@ function getXplCandidateModels(): string[] {
 
 function sanitizeGatewayErrorText(text: string): string {
   return text.replace(/xpl_[A-Za-z0-9_-]+/g, 'xpl_[REDACTED]').slice(0, 320);
+}
+
+const XPL_RETRY_DELAYS_MS = [500, 1500] as const;
+
+async function waitForXplRetry(delayMs: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    const onAbort = () => {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', onAbort);
+      reject(signal.reason || new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function fetchXplChatCompletion(
+  body: Record<string, unknown>,
+  apiKey: string,
+  signal: AbortSignal
+): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(XPL_CHAT_COMPLETIONS_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      signal,
+      body: JSON.stringify(body),
+    });
+
+    if (response.ok) return response;
+
+    const responseText = await response.clone().text().catch(() => '');
+    let errorMessage = responseText;
+    try {
+      const parsed = JSON.parse(responseText);
+      errorMessage = String(parsed?.error?.message || responseText);
+    } catch {
+      // Keep the gateway's plain-text error for retry classification.
+    }
+
+    if (
+      attempt >= XPL_RETRY_DELAYS_MS.length ||
+      !shouldRetryXplGatewayRequest(response.status, errorMessage)
+    ) {
+      return response;
+    }
+
+    await waitForXplRetry(XPL_RETRY_DELAYS_MS[attempt], signal);
+  }
 }
 
 function buildCompactEvaluationContext(ev: EvaluationResult, holdDays?: number): Record<string, unknown> {
@@ -1001,14 +1064,8 @@ async function startServer() {
       let lastErrMsg = 'Upstream AI gateway request failed.';
 
       for (const model of models) {
-        const upstreamRes = await fetch(XPL_CHAT_COMPLETIONS_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
-          },
-          signal: requestAbort.signal,
-          body: JSON.stringify({
+        const upstreamRes = await fetchXplChatCompletion(
+          {
             model,
             stream: true,
             messages: [
@@ -1017,8 +1074,10 @@ async function startServer() {
             ],
             max_tokens: 8192,
             temperature: 0.5,
-          }),
-        });
+          },
+          apiKey,
+          requestAbort.signal
+        );
 
         if (!upstreamRes.ok || !upstreamRes.body) {
           const rawText = await upstreamRes.text().catch(() => '');
@@ -1029,12 +1088,11 @@ async function startServer() {
             parsed = null;
           }
           const upstreamMsg = parsed?.error?.message || rawText || `Gateway error (${upstreamRes.status})`;
-          lastErrMsg = sanitizeGatewayErrorText(String(upstreamMsg));
+          lastErrMsg = sanitizeGatewayErrorText(formatXplGatewayError(String(upstreamMsg)));
           const retryable =
             upstreamRes.status === 402 ||
             upstreamRes.status === 404 ||
-            upstreamRes.status === 429 ||
-            upstreamRes.status >= 500;
+            shouldRetryXplGatewayRequest(upstreamRes.status, String(upstreamMsg));
           if (!retryable) break;
           continue;
         }
@@ -1097,14 +1155,8 @@ async function startServer() {
 
         // Fallback non-streaming retry if SSE completed with empty text
         if (!fullContent.trim()) {
-          const fallbackRes = await fetch(XPL_CHAT_COMPLETIONS_URL, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${apiKey}`,
-            },
-            signal: requestAbort.signal,
-            body: JSON.stringify({
+          const fallbackRes = await fetchXplChatCompletion(
+            {
               model,
               messages: [
                 { role: 'system', content: prepared.systemPrompt },
@@ -1112,14 +1164,30 @@ async function startServer() {
               ],
               max_tokens: 8192,
               temperature: 0.5,
-            }),
-          });
+            },
+            apiKey,
+            requestAbort.signal
+          );
           if (fallbackRes.ok) {
             const fallbackJson: any = await fallbackRes.json().catch(() => null);
             const fallbackReply = String(fallbackJson?.choices?.[0]?.message?.content || '').trim();
             if (fallbackReply) {
               fullContent = fallbackReply;
               writeChunk({ type: 'delta', content: fallbackReply });
+            }
+          } else {
+            const fallbackText = await fallbackRes.text().catch(() => '');
+            let fallbackMessage = fallbackText;
+            try {
+              const parsedError = JSON.parse(fallbackText);
+              fallbackMessage = String(parsedError?.error?.message || fallbackText);
+            } catch {
+              // Keep a plain-text gateway error.
+            }
+            if (fallbackMessage) {
+              lastErrMsg = sanitizeGatewayErrorText(
+                formatXplGatewayError(fallbackMessage)
+              );
             }
           }
         }
@@ -1177,14 +1245,8 @@ async function startServer() {
 
       for (let i = 0; i < models.length; i++) {
         const model = models[i];
-        const upstreamRes = await fetch(XPL_CHAT_COMPLETIONS_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
-          },
-          signal: requestAbort.signal,
-          body: JSON.stringify({
+        const upstreamRes = await fetchXplChatCompletion(
+          {
             model,
             messages: [
               { role: 'system', content: prepared.systemPrompt },
@@ -1192,8 +1254,10 @@ async function startServer() {
             ],
             max_tokens: 8192,
             temperature: 0.5,
-          }),
-        });
+          },
+          apiKey,
+          requestAbort.signal
+        );
 
         const rawText = await upstreamRes.text();
         let parsed: any = null;
@@ -1218,12 +1282,11 @@ async function startServer() {
         } else {
           lastStatus = upstreamRes.status === 401 || upstreamRes.status === 403 ? 502 : upstreamRes.status;
           const upstreamMsg = parsed?.error?.message || rawText || `Gateway error (${upstreamRes.status})`;
-          lastErrMsg = sanitizeGatewayErrorText(String(upstreamMsg));
+          lastErrMsg = sanitizeGatewayErrorText(formatXplGatewayError(String(upstreamMsg)));
           const retryable =
             upstreamRes.status === 402 ||
             upstreamRes.status === 404 ||
-            upstreamRes.status === 429 ||
-            upstreamRes.status >= 500;
+            shouldRetryXplGatewayRequest(upstreamRes.status, String(upstreamMsg));
           if (!retryable) {
             break;
           }
