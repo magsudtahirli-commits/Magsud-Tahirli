@@ -681,6 +681,7 @@ test('high-volatility 15m Same Day breakouts unlock >=25% targets without false 
       noTradeProbability: 20,
       predictedDirection: 'BUY',
       expectedMovePct: 25.5,
+      projectedPricePct: 25.5,
       signalStrength: 80,
       buyScore: 80,
       sellScore: 5,
@@ -698,6 +699,7 @@ test('high-volatility 15m Same Day breakouts unlock >=25% targets without false 
     probabilities: {
       ...mock25ViaForecast.probabilities!,
       expectedMovePct: 3.5,
+      projectedPricePct: 3.5,
       potentialMaxMovePct: 9.0,
     },
   });
@@ -719,19 +721,30 @@ test('high-volatility 15m Same Day breakouts unlock >=25% targets without false 
       ...mock25ViaForecast.probabilities!,
       predictedDirection: 'BUY',
       expectedMovePct: 1.92,
-      projectedPricePct: 13.62,
+      projectedPricePct: 15.0,
       potentialMaxMovePct: 37.11,
     },
   });
   assert.equal(
     passesPrecisionFilter(realisticSwingTargetSetup, { targetProfitPct: 10 }),
     true,
-    'Realistic +13.6% projected move with +37.1% TP2 ceiling must pass 10% Min Gain filter even with conservative kernel expectedMovePct'
+    'A projected move equal to Min Gain must pass even with conservative kernel expectedMovePct'
   );
   assert.equal(
     passesPrecisionFilter(realisticSwingTargetSetup, { targetProfitPct: 15 }),
     true,
-    'Realistic +13.6% projected / +37.1% TP2 setup must pass 15% Min Gain filter'
+    'A projected move equal to 15% Min Gain must pass'
+  );
+  assert.equal(
+    passesPrecisionFilter(
+      {
+        ...realisticSwingTargetSetup,
+        probabilities: { ...realisticSwingTargetSetup.probabilities!, projectedPricePct: 14.99 },
+      },
+      { targetProfitPct: 15 }
+    ),
+    false,
+    'A projected move below Min Gain must fail even when TP2 is much larger'
   );
 });
 

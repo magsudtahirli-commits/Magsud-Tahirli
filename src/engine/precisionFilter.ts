@@ -303,90 +303,92 @@ export function passesPrecisionFilter(
         : ev.signal === 'STRONG SELL' || ev.signal === 'SELL / BEARISH BIAS'
         ? 'SELL'
         : 'NO TRADE';
+    if (!probs || ruleDir === 'NO TRADE') {
+      return false;
+    }
     if (
-      probs &&
-      ruleDir !== 'NO TRADE' &&
       probs.predictedDirection !== 'NO TRADE' &&
       probs.predictedDirection !== ruleDir
     ) {
       return false;
     }
-    if (probs) {
-      const calExp = probs.expectedMovePct ?? 0;
-      const calProj = Math.abs(probs.projectedPricePct ?? 0);
-      const p80Mfe = probs.p80HorizonMfePct;
-      const calMax = Math.max(
-        calProj,
-        probs.potentialMaxMovePct ?? (calExp > 0 ? calExp * 1.35 : 0)
-      );
-      if (calMax < targetProfitPct) {
-        return false;
-      }
-      // Only filter out genuinely tiny-edge setups; do not drop real 10%+ setups whose kernel-damped mean move is smaller than their structural target
-      if (calProj < targetProfitPct * 0.35 && calExp < targetProfitPct * 0.06) {
-        return false;
-      }
+    const calExp =
+      typeof probs.expectedMovePct === 'number' && Number.isFinite(probs.expectedMovePct)
+        ? probs.expectedMovePct
+        : 0;
+    const hasProjectedPricePct =
+      typeof probs.projectedPricePct === 'number' && Number.isFinite(probs.projectedPricePct);
+    const calProj = hasProjectedPricePct
+      ? Math.abs(probs.projectedPricePct!)
+      : Math.max(0, calExp);
+    const expectedSign = ruleDir === 'BUY' ? 1 : -1;
+    if (
+      (hasProjectedPricePct && Math.sign(probs.projectedPricePct!) !== expectedSign) ||
+      !Number.isFinite(calProj) ||
+      calProj < targetProfitPct
+    ) {
+      return false;
+    }
+    const p80Mfe = probs.p80HorizonMfePct;
+    const calMax = Math.max(
+      calProj,
+      probs.potentialMaxMovePct ?? (calExp > 0 ? calExp * 1.35 : 0)
+    );
+    if (calMax < targetProfitPct) {
+      return false;
+    }
 
-      // Filter out "fake big-move" stocks whose historical horizon MFE capacity & live expansion
-      // cannot support the requested gain (keeps targetProfitPct === 0 normal scans completely relaxed).
-      if (p80Mfe !== null && p80Mfe !== undefined && Number.isFinite(p80Mfe)) {
-        const expInt = probs.expansionIntensity ?? 0;
-        const requiredP80 =
-          targetProfitPct * (expInt >= 0.44 ? 0.56 : expInt >= 0.30 ? 0.65 : 0.72);
-        if (p80Mfe < requiredP80) {
-          return false;
-        }
-        const p50Mfe = probs.p50HorizonMfePct;
+    // Historical horizon capacity and live expansion must also support the requested gain.
+    if (p80Mfe !== null && p80Mfe !== undefined && Number.isFinite(p80Mfe)) {
+      const expInt = probs.expansionIntensity ?? 0;
+      const requiredP80 =
+        targetProfitPct * (expInt >= 0.44 ? 0.56 : expInt >= 0.3 ? 0.65 : 0.72);
+      if (p80Mfe < requiredP80) {
+        return false;
+      }
+      const p50Mfe = probs.p50HorizonMfePct;
+      if (
+        p50Mfe !== null &&
+        p50Mfe !== undefined &&
+        Number.isFinite(p50Mfe) &&
+        p50Mfe < targetProfitPct * 0.26 &&
+        expInt < 0.36
+      ) {
+        return false;
+      }
+      if (
+        targetProfitPct >= 10 &&
+        ((expInt < 0.16 && p80Mfe < targetProfitPct * 0.85) ||
+          (calProj < targetProfitPct * 0.25 &&
+            calExp < targetProfitPct * 0.06 &&
+            expInt < 0.22))
+      ) {
+        return false;
+      }
+    }
+
+    // Filter out already-exhausted vertical blowoffs when hunting specifically for >= 8% forward big moves.
+    if (targetProfitPct >= 8 && calExp < targetProfitPct * 0.65) {
+      const lastInd = ev.indicators?.[ev.indicators.length - 1];
+      const safeAtr = ev.atr > 0 ? ev.atr : Math.max(ev.price * 0.015, 1e-6);
+      const dist200Atr =
+        lastInd?.emaSlow !== undefined ? (ev.price - lastInd.emaSlow) / safeAtr : null;
+      const roc10 = lastInd?.roc10 ?? 0;
+      const rsi = ev.rsi ?? 50;
+      const relVol = ev.relVol ?? 1;
+      if (ruleDir === 'BUY') {
+        const freshBreakoutAllowance = relVol >= 1.4 && dist200Atr !== null && dist200Atr <= 4.1;
         if (
-          p50Mfe !== null &&
-          p50Mfe !== undefined &&
-          Number.isFinite(p50Mfe) &&
-          p50Mfe < targetProfitPct * 0.26 &&
-          expInt < 0.36
+          (dist200Atr !== null && (dist200Atr > 5.0 || (dist200Atr > 4.65 && rsi > 67))) ||
+          roc10 > (freshBreakoutAllowance ? 16.0 : 12.5)
         ) {
           return false;
         }
-        if (
-          targetProfitPct >= 10 &&
-          ((expInt < 0.16 && p80Mfe < targetProfitPct * 0.85) ||
-            (calProj < targetProfitPct * 0.25 &&
-              calExp < targetProfitPct * 0.06 &&
-              expInt < 0.22))
-        ) {
-          return false;
-        }
-      }
-
-      // Filter out already-exhausted vertical blowoffs when hunting specifically for >= 8% forward big moves
-      if (targetProfitPct >= 8 && ruleDir !== 'NO TRADE' && calExp < targetProfitPct * 0.65) {
-        const lastInd = ev.indicators?.[ev.indicators.length - 1];
-        const safeAtr = ev.atr > 0 ? ev.atr : Math.max(ev.price * 0.015, 1e-6);
-        const dist200Atr =
-          lastInd?.emaSlow !== undefined ? (ev.price - lastInd.emaSlow) / safeAtr : null;
-        const roc10 = lastInd?.roc10 ?? 0;
-        const rsi = ev.rsi ?? 50;
-        const relVol = ev.relVol ?? 1;
-        if (ruleDir === 'BUY') {
-          const freshBreakoutAllowance = relVol >= 1.4 && dist200Atr !== null && dist200Atr <= 4.1;
-          if (
-            (dist200Atr !== null && (dist200Atr > 5.0 || (dist200Atr > 4.65 && rsi > 67))) ||
-            roc10 > (freshBreakoutAllowance ? 16.0 : 12.5)
-          ) {
-            return false;
-          }
-        } else if (ruleDir === 'SELL') {
-          if (
-            (dist200Atr !== null && (dist200Atr < -4.2 || dist200Atr > 0.8)) ||
-            (rsi < 33 && dist200Atr !== null && dist200Atr < -1.5) ||
-            (roc10 > 3.5 && dist200Atr !== null && dist200Atr < -1.5)
-          ) {
-            return false;
-          }
-        }
-      }
-    } else {
-      const bestTargetPct = Math.max(ev.tpPct ?? 0, ev.tp2Pct ?? 0);
-      if (bestTargetPct < targetProfitPct) {
+      } else if (
+        (dist200Atr !== null && (dist200Atr < -4.2 || dist200Atr > 0.8)) ||
+        (rsi < 33 && dist200Atr !== null && dist200Atr < -1.5) ||
+        (roc10 > 3.5 && dist200Atr !== null && dist200Atr < -1.5)
+      ) {
         return false;
       }
     }

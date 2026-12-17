@@ -353,7 +353,8 @@ test('3. Screener & PrecisionFilter accept 25% Min Gain when TP2/potential reach
     probabilities: {
       ...baseEv.probabilities!,
       predictedDirection: 'BUY',
-      expectedMovePct: 24.0,
+      expectedMovePct: 25.0,
+      projectedPricePct: 25.0,
       potentialMaxMovePct: 30.0,
       p80HorizonMfePct: 32.0,
       p50HorizonMfePct: 18.0,
@@ -364,12 +365,30 @@ test('3. Screener & PrecisionFilter accept 25% Min Gain when TP2/potential reach
   assert.equal(
     passesPrecisionFilter(customEv, { precisionMode: 'standard', minWinRate: 0, targetProfitPct: 25 }),
     true,
-    '25% Min Gain must accept STRONG BUY setups with >= 24% calibrated expected move and 30% max potential'
+    '25% Min Gain must accept STRONG BUY setups with a 25% projected move and 30% max potential'
   );
   assert.equal(
     passesPrecisionFilter(customEv, { precisionMode: 'standard', minWinRate: 0, targetProfitPct: 35 }),
     false,
     '35% Min Gain must reject setups capped at 30% potential max move'
+  );
+
+  const belowMinimumProjectedMove: EvaluationResult = {
+    ...customEv,
+    probabilities: {
+      ...customEv.probabilities!,
+      expectedMovePct: 24.99,
+      projectedPricePct: 24.99,
+    },
+  };
+  assert.equal(
+    passesPrecisionFilter(belowMinimumProjectedMove, {
+      precisionMode: 'standard',
+      minWinRate: 0,
+      targetProfitPct: 25,
+    }),
+    false,
+    'A projected move below Min Gain must be rejected even when structural TP2 exceeds it'
   );
 
   const smallMoveWithLargeTp2: EvaluationResult = {
@@ -695,10 +714,21 @@ test('9. Screener STRONG BUY + 25% min gain returns active high-volatility runne
     precisionMode: 'standard',
     targetProfitPct: 25,
   });
+  const unfilteredRunner = evaluateForScreener(candles, 'MOMO25', 'stocks', '1d', 'swing', {
+    wantedCalls: new Set(['STRONG BUY']),
+    minConfidence: 0,
+    minWinRate: 0,
+    minAbsScore: 3,
+    precisionMode: 'standard',
+    targetProfitPct: 0,
+  });
 
-  assert.ok(result !== null, 'Expected genuinely volatile high-ATR momentum runner to pass STRONG BUY + 25% gate');
-  assert.equal(result.signal, 'STRONG BUY');
-  assert.ok((result.probabilities?.potentialMaxMovePct ?? 0) >= 25, 'Calibrated max move should reach >= 25%');
+  assert.equal(
+    result,
+    null,
+    'A large structural ceiling must not qualify a setup when its projected move is below the 25% Min Gain'
+  );
+  assert.ok(unfilteredRunner !== null);
 
   // Slow low-volatility steady grind (typical blue chip ~1.1% daily bars) must pass Min Gain = 0
   // yet be rejected when filtering for big >= 15% moves
@@ -732,7 +762,8 @@ test('9. Screener STRONG BUY + 25% min gain returns active high-volatility runne
 
   // Verify ranker prioritizes high-momentum big movers when targetProfitPct > 0
   assert.ok(
-    computeScreenerRankScore(result, '2', 15) > computeScreenerRankScore(slowUnfiltered, '2', 15),
+    computeScreenerRankScore(unfilteredRunner, '2', 15) >
+      computeScreenerRankScore(slowUnfiltered, '2', 15),
     'Screener ranker should rank volatile big-move breakout above slow blue chip under Min Gain hunting'
   );
 });
