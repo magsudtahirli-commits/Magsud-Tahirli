@@ -5754,7 +5754,20 @@ function runEvaluationPipeline(
         !skipScreenerBacktest &&
         targetProfitPct >= 8 &&
         reconciledDirection !== 'NO TRADE' &&
-        (probabilities.expectedMovePct ?? 0) < targetProfitPct * 0.65
+        (probabilities.expectedMovePct ?? 0) < targetProfitPct * 0.65 &&
+        !(
+          targetProfitPct >= 10 &&
+          p80Mfe !== null &&
+          p80Mfe !== undefined &&
+          Number.isFinite(p80Mfe) &&
+          p80Mfe >= targetProfitPct * 0.8 &&
+          probabilities.p50HorizonMfePct !== null &&
+          probabilities.p50HorizonMfePct !== undefined &&
+          Number.isFinite(probabilities.p50HorizonMfePct) &&
+          probabilities.p50HorizonMfePct >= targetProfitPct * 0.3 &&
+          (probabilities.expansionIntensity ?? 0) >= 0.25 &&
+          (probabilities.expectedMovePct ?? 0) >= targetProfitPct * 0.5
+        )
       ) {
         const safeAtrEx = lastAtr > 0 ? lastAtr : Math.max(price * 0.015, 1e-6);
         const dist200Ex = lastRow.emaSlow !== undefined ? (price - lastRow.emaSlow) / safeAtrEx : null;

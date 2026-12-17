@@ -346,6 +346,13 @@ test('3. Screener & PrecisionFilter balance 25% Min Gain with historical move ev
     tp2Pct: 30,
     slPct: 4,
     riskReward: 3.5,
+    backtest: {
+      ...baseEv.backtest,
+      tradesCount: 8,
+      winRate: 62.5,
+      profitFactor: 1.4,
+      expectancyPct: 1.5,
+    },
     warnings: [],
     falseSignalReport: baseEv.falseSignalReport
       ? { ...baseEv.falseSignalReport, passed: true, rejectionReasons: [], cautionFlags: [], entryTimingLabel: 'OPTIMAL PULLBACK' }
@@ -377,8 +384,8 @@ test('3. Screener & PrecisionFilter balance 25% Min Gain with historical move ev
     ...customEv,
     probabilities: {
       ...customEv.probabilities!,
-      expectedMovePct: 20.0,
-      projectedPricePct: 20.0,
+      expectedMovePct: 12.5,
+      projectedPricePct: 15.0,
     },
   };
   assert.equal(
@@ -388,7 +395,7 @@ test('3. Screener & PrecisionFilter balance 25% Min Gain with historical move ev
       targetProfitPct: 25,
     }),
     true,
-    'A projected move at 80% of Min Gain may pass when historical median and upper-tail moves support the full target'
+    'A projected move at 60% of a big-move target may pass with near-target moves and positive backtest expectancy'
   );
 
   const smallMoveWithLargeTp2: EvaluationResult = {
@@ -727,7 +734,7 @@ test('9. Screener STRONG BUY + 25% min gain returns active high-volatility runne
   assert.equal(
     result,
     null,
-    'A large structural ceiling must not qualify a setup when its projected move is below the 25% Min Gain'
+    'A large projected move must not qualify when backtested expectancy is strongly negative'
   );
   assert.ok(unfilteredRunner !== null);
 
