@@ -33,7 +33,7 @@ export interface PreMarketNewsItem {
   title: string;
   summary: string;
   publisher: string;
-  sourceFeed: 'Yahoo News' | 'Yahoo RSS' | 'SEC EDGAR 8-K';
+  sourceFeed: 'Yahoo News' | 'Yahoo RSS' | 'Google News' | 'SEC EDGAR 8-K';
   link: string;
   publishedMs: number;
   publishedAtEt: string; // YYYY-MM-DD HH:MM:SS ET

@@ -575,6 +575,60 @@ export interface MarketContext {
   asOfTime?: number;
 }
 
+export type SignalMode = 'COMBINED_TECHNICAL_NEWS' | 'REGULAR_REGIME';
+
+export interface NewsCatalystItem {
+  id: string;
+  title: string;
+  summary: string;
+  publisher: string;
+  sourceFeed: string;
+  link: string;
+  publishedMs: number;
+  publishedAtEt: string;
+  session: string;
+  catalystType: string;
+  sentiment: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  catalystScore: number;
+  directMention: boolean;
+  preMarketChangePct: number | null;
+}
+
+export interface NewsCombinedSignalReport {
+  mode: SignalMode;
+  hasNews: boolean;
+  lookbackHours: number;
+  newsCount: number;
+  directNewsCount: number;
+  catalystStrength: number;
+  newsBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  newsScoreDelta: number;
+  confidenceDelta: number;
+  technicalSignal: SignalType;
+  technicalScore: number;
+  technicalConfidence: number;
+  technicalGrade: ConvictionGrade;
+  technicalBuyProb?: number;
+  technicalSellProb?: number;
+  technicalNoTradeProb?: number;
+  combinedSignal: SignalType;
+  combinedScore: number;
+  combinedConfidence: number;
+  combinedGrade: ConvictionGrade;
+  newsImpactLevel?: 'HIGH' | 'MODERATE' | 'LOW' | 'NONE';
+  reactionLabel?: string;
+  priceReactionPct?: number | null;
+  alignment:
+    | 'CONFIRMS_TECHNICAL'
+    | 'DIVERGES_FROM_TECHNICAL'
+    | 'BREAKS_NEUTRAL_TIE'
+    | 'NEWS_CATALYST_OVERRIDE'
+    | 'NEUTRAL_CATALYST'
+    | 'NO_NEWS_REGULAR_REGIME';
+  summary: string;
+  catalysts: NewsCatalystItem[];
+}
+
 export interface EvaluationResult {
   symbol: string;
   name?: string;
@@ -646,6 +700,7 @@ export interface EvaluationResult {
   weightedIndicators?: WeightedIndicatorBreakdown;
   confidenceCalibration?: ConfidenceCalibrationReport;
   selfLearning?: SelfLearningReport;
+  newsSignal?: NewsCombinedSignalReport;
   deskSummary: DeskSummary;
   backtest: BacktestResult;
   candles: OHLCV[];

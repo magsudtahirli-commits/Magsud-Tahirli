@@ -139,6 +139,7 @@ export function evaluateSniperChecklist(
     Boolean(ev.mtf?.validatedReversalAllowed);
   const trendRegime =
     (ev.adx >= SNIPER_MIN_ADX && ev.regime !== 'CHOPPY / RANGE') ||
+    (ev.adx >= 11.5 && ev.regime === 'DEVELOPING TREND' && htfAligned) ||
     (ev.adx >= 11 &&
       (ev.detailedRegime === 'BREAKOUT EXPANSION' || ev.detailedRegime === 'TREND REVERSAL'));
   const highConfidence = ev.confidence >= SNIPER_MIN_CONFIDENCE;
@@ -199,8 +200,8 @@ export function evaluateSniperChecklist(
   const strictExpectancyOk =
     sufficientTrades &&
     edgeStatisticallyDistinct &&
-    (ev.backtest.expectancyPct !== undefined ? ev.backtest.expectancyPct > 0 : ev.backtest.profitFactor >= 1.05) &&
-    ev.backtest.profitFactor >= 1.05;
+    (ev.backtest.expectancyPct !== undefined ? ev.backtest.expectancyPct > 0 : ev.backtest.profitFactor >= 1.02) &&
+    ev.backtest.profitFactor >= 1.02;
   const emergingFrameworkBreakoutOk =
     sufficientTrades &&
     edgeStatisticallyDistinct &&
@@ -218,10 +219,17 @@ export function evaluateSniperChecklist(
   const historicalWinRate85 = sufficientTrades && ev.backtest.winRate >= 85;
   const historicalWinRate95 = sufficientTrades && ev.backtest.winRate >= RESEARCH_TARGET_WIN_RATE;
 
-  // Enforced only when broad market context is available for stocks
+  // Enforced only when broad market context is available for stocks; allow clear RS/news leaders
   const hasMarketContextGate = ev.market === 'stocks' && ev.marketContext !== undefined;
+  const strongIdiosyncraticLeader =
+    (ev.relativeStrengthScore ?? 50) >= 65 ||
+    (ev.relativeStrengthExcessPct ?? 0) >= 2.0 ||
+    ev.newsSignal?.newsBias === 'BULLISH';
   const marketRegimeOk =
-    !hasMarketContextGate || !isBuy || ev.marketContext!.regime !== 'RISK_OFF';
+    !hasMarketContextGate ||
+    !isBuy ||
+    ev.marketContext!.regime !== 'RISK_OFF' ||
+    strongIdiosyncraticLeader;
 
   const coreChecks = [
     strongDirectional,
@@ -324,7 +332,7 @@ export function passesPrecisionFilter(
       if (p80Mfe !== null && p80Mfe !== undefined && Number.isFinite(p80Mfe)) {
         const expInt = probs.expansionIntensity ?? 0;
         const requiredP80 =
-          targetProfitPct * (expInt >= 0.46 ? 0.62 : expInt >= 0.34 ? 0.72 : 0.78);
+          targetProfitPct * (expInt >= 0.44 ? 0.56 : expInt >= 0.30 ? 0.65 : 0.72);
         if (p80Mfe < requiredP80) {
           return false;
         }
@@ -333,17 +341,17 @@ export function passesPrecisionFilter(
           p50Mfe !== null &&
           p50Mfe !== undefined &&
           Number.isFinite(p50Mfe) &&
-          p50Mfe < targetProfitPct * 0.28 &&
-          expInt < 0.38
+          p50Mfe < targetProfitPct * 0.26 &&
+          expInt < 0.36
         ) {
           return false;
         }
         if (
           targetProfitPct >= 10 &&
-          (expInt < 0.22 ||
-            (calProj < targetProfitPct * 0.30 &&
-              calExp < targetProfitPct * 0.08 &&
-              expInt < 0.25))
+          ((expInt < 0.16 && p80Mfe < targetProfitPct * 0.85) ||
+            (calProj < targetProfitPct * 0.25 &&
+              calExp < targetProfitPct * 0.06 &&
+              expInt < 0.22))
         ) {
           return false;
         }
@@ -359,10 +367,10 @@ export function passesPrecisionFilter(
         const rsi = ev.rsi ?? 50;
         const relVol = ev.relVol ?? 1;
         if (ruleDir === 'BUY') {
-          const freshBreakoutAllowance = relVol >= 1.45 && dist200Atr !== null && dist200Atr <= 3.8;
+          const freshBreakoutAllowance = relVol >= 1.4 && dist200Atr !== null && dist200Atr <= 4.1;
           if (
-            (dist200Atr !== null && (dist200Atr > 5.2 || (dist200Atr > 4.4 && rsi > 62))) ||
-            roc10 > (freshBreakoutAllowance ? 14.5 : 11.5)
+            (dist200Atr !== null && (dist200Atr > 5.0 || (dist200Atr > 4.65 && rsi > 67))) ||
+            roc10 > (freshBreakoutAllowance ? 16.0 : 12.5)
           ) {
             return false;
           }

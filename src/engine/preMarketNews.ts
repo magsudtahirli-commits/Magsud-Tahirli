@@ -7,6 +7,7 @@ import {
 } from '../types/premarketNews';
 import { epochMsToZoned } from './timeTravel';
 import { findUniverseItem } from './universe';
+import { parseRssXmlItems } from './liveNewsFeed';
 
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -52,32 +53,32 @@ export function classifyEtMarketSession(publishedMs: number): {
 export function classifyCatalystType(title: string, summary = '', sourceFeed?: string): PreMarketCatalystType {
   const text = `${title} ${summary}`.toLowerCase();
   if (
-    /\b(fda|phase [123]|clinical trial|pdufa|drug approval|biotech|breakthrough therapy|nda|bla|trial results)\b/.test(text)
+    /\b(fda|fda clears|fda approves|fast track|orphan drug|phase [123]|clinical trial|positive readout|pdufa|drug approval|biotech|breakthrough therapy|complete response letter|nda|bla|trial results)\b/.test(text)
   ) {
     return 'FDA / CLINICAL';
   }
   if (
-    /\b(acquir|acquisition|merger|buyout|takeover|joint venture|stake purchase|all-cash deal)\b/.test(text)
+    /\b(acquir|acquisition|acquires|merger|buyout|takeover|take-private|to buy|joint venture|stake purchase|all-cash deal|strategic alternatives|spin-?off)\b/.test(text)
   ) {
     return 'M&A / DEAL';
   }
   if (
-    /\b(guidance|outlook|raises forecast|cuts forecast|lowers forecast|sees q[1-4]|full-year outlook|pre-announc)\b/.test(text)
+    /\b(guidance|outlook|raises forecast|cuts forecast|lowers forecast|raises guidance|boosts guidance|lifts guidance|cuts guidance|slashes guidance|lowers guidance|lifts?\s+\d{4}\s+view|sees q[1-4]|full-year outlook|preliminary revenue|pre-announc|warns on)\b/.test(text)
   ) {
     return 'GUIDANCE';
   }
   if (
-    /\b(earnings|eps|q[1-4]\s*(?:results|revenue|profit)|beats estimates|misses estimates|quarterly results|financial results)\b/.test(text)
+    /\b(earnings|eps|eps beat|eps miss|q[1-4]\s*(?:results|revenue|profit)|beats estimates|misses estimates|beats revenue|misses revenue|tops estimates|earnings surprise|quarterly results|financial results)\b/.test(text)
   ) {
     return 'EARNINGS';
   }
   if (
-    /\b(upgrade|downgrade|price target|initiates coverage|overweight|underweight|outperform|underperform|analyst|reiterates buy)\b/.test(text)
+    /\b(upgrade|downgrade|price target|fair value|initiates coverage|overweight|underweight|outperform|underperform|analyst|reiterates buy|thinks so|upside)\b/.test(text)
   ) {
     return 'ANALYST RATING';
   }
   if (
-    /\b(contract|partnership|launch|unveils|approved|ai chip|deal with|order for)\b/.test(text)
+    /\b(contract|partnership|expands partnership|launch|unveils|approved|ai chip|deal with|signs deal|secures|awarded|multi-year deal|multibillion|order for)\b/.test(text)
   ) {
     return 'CONTRACT / PRODUCT';
   }
@@ -89,16 +90,32 @@ export function classifyCatalystType(title: string, summary = '', sourceFeed?: s
 
 export function classifyNewsSentiment(title: string, summary = ''): NewsSentiment {
   const text = `${title} ${summary}`.toLowerCase();
-  const bullMatches = (
+  let bullMatches = (
     text.match(
-      /\b(beat|beats|surge|surges|soar|soars|jump|jumps|upgrade|upgraded|raises|raised|strong|record|approval|approved|wins|win|contract|buyback|partnership|bullish|outperform|accelerates|growth|profit|exceeds|tops)\b/g
+      /\b(beat|beats|surge|surges|soar|soars|rocket|rockets|skyrocket|skyrockets|jump|jumps|upgrade|upgraded|raises|raised|boosts|lifts?|lifted|upside|overweight|outperform|strong|record|approval|approved|clears|wins|win|secures|awarded|signs deal|contract|buyback|partnership|bullish|accelerates|growth|profit|exceeds|tops|rebound|rally|rallies|breakout|breaks out|reasonable|buy rating|reiterates buy|raises dividend|stock split)\b/g
     ) || []
   ).length;
-  const bearMatches = (
+  let bearMatches = (
     text.match(
-      /\b(miss|misses|plunge|plunges|drop|drops|fall|falls|slump|slumps|downgrade|downgraded|cuts|cut|lowers|lowered|weak|warning|lawsuit|probe|investigation|delay|delayed|rejected|recall|loss|losses|dilution|offering|bearish|disappoints)\b/g
+      /\b(miss|misses|plunge|plunges|tumble|tumbles|sink|sinks|drop|drops|fall|falls|slump|slumps|downgrade|downgraded|cuts?|slashes|slashed|lowers|lowered|trim|trims|trimmed|underweight|underperform|weak|warning|warns|lawsuit|class action|probe|sec probe|doj probe|investigation|delay|delayed|rejected|recall|loss|losses|dilution|offering|secondary offering|share sale|layoffs|restructuring|export ban|halted|bearish|disappoints|selloff|sell-off|bankruptcy|default|subpoena|funding strain)\b/g
     ) || []
   ).length;
+
+  const ptMatch = text.match(
+    /price target\s+(?:(?:raised|lowered|cut|adjusted|trimmed|boosted|lifted|hiked)\s+)?(?:to\s+)?\$(\d+(?:\.\d+)?)\s+from\s+\$(\d+(?:\.\d+)?)/i
+  );
+  if (ptMatch) {
+    const newPt = Number(ptMatch[1]);
+    const oldPt = Number(ptMatch[2]);
+    if (Number.isFinite(newPt) && Number.isFinite(oldPt) && oldPt > 0) {
+      if (newPt > oldPt * 1.01) bullMatches += 2;
+      else if (newPt < oldPt * 0.99) bearMatches += 2;
+    }
+  }
+
+  if (/\bfair value trim|price target cut|cuts target|cuts outlook|lowers outlook|slashes guidance|cuts guidance\b/i.test(text)) {
+    bearMatches += 1;
+  }
 
   if (bullMatches > bearMatches) return 'BULLISH';
   if (bearMatches > bullMatches) return 'BEARISH';
@@ -215,15 +232,20 @@ async function fetchPreMarketQuoteSnapshot(symbol: string): Promise<PreMarketQuo
   }
 }
 
-async function fetchYahooSearchNewsForTicker(symbol: string): Promise<Array<{
-  uuid: string;
-  title: string;
-  summary: string;
-  publisher: string;
-  link: string;
-  publishedMs: number;
-  sourceFeed: 'Yahoo News' | 'Yahoo RSS';
-}>> {
+async function fetchYahooSearchNewsForTicker(symbol: string): Promise<{
+  items: Array<{
+    uuid: string;
+    title: string;
+    summary: string;
+    publisher: string;
+    link: string;
+    publishedMs: number;
+    sourceFeed: 'Yahoo News' | 'Yahoo RSS';
+  }>;
+  companyName?: string;
+  sector?: string;
+  industry?: string;
+}> {
   const out: Array<{
     uuid: string;
     title: string;
@@ -233,15 +255,36 @@ async function fetchYahooSearchNewsForTicker(symbol: string): Promise<Array<{
     publishedMs: number;
     sourceFeed: 'Yahoo News' | 'Yahoo RSS';
   }> = [];
+  let companyName: string | undefined;
+  let sector: string | undefined;
+  let industry: string | undefined;
 
   try {
-    const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(symbol)}&quotesCount=1&newsCount=12&enableFuzzyQuery=false`;
+    const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(symbol)}&quotesCount=2&newsCount=12&enableFuzzyQuery=false`;
     const res = await fetch(url, {
       headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
       signal: AbortSignal.timeout(4000),
     });
     if (res.ok) {
       const json = await res.json();
+      const quotes = Array.isArray(json?.quotes) ? json.quotes : [];
+      const exactQuote =
+        quotes.find((q: any) => String(q?.symbol || '').toUpperCase() === symbol) || quotes[0];
+      if (exactQuote) {
+        const rawName = String(exactQuote.longname || exactQuote.shortname || '').trim();
+        if (rawName) companyName = rawName;
+        if (typeof exactQuote.sectorDisp === 'string' && exactQuote.sectorDisp.trim()) {
+          sector = exactQuote.sectorDisp.trim();
+        } else if (typeof exactQuote.sector === 'string' && exactQuote.sector.trim()) {
+          sector = exactQuote.sector.trim();
+        }
+        if (typeof exactQuote.industryDisp === 'string' && exactQuote.industryDisp.trim()) {
+          industry = exactQuote.industryDisp.trim();
+        } else if (typeof exactQuote.industry === 'string' && exactQuote.industry.trim()) {
+          industry = exactQuote.industry.trim();
+        }
+      }
+
       const news = Array.isArray(json?.news) ? json.news : [];
       for (const n of news) {
         const title = String(n?.title || '').trim();
@@ -249,7 +292,6 @@ async function fetchYahooSearchNewsForTicker(symbol: string): Promise<Array<{
         const tsSec = Number(n?.providerPublishTime);
         const related: string[] = Array.isArray(n?.relatedTickers) ? n.relatedTickers : [];
         if (!title || !Number.isFinite(tsSec) || tsSec <= 0) continue;
-        // Require symbol match in relatedTickers or headline/ticker list
         const mentionsSym =
           related.some((t) => String(t).toUpperCase() === symbol) ||
           title.toUpperCase().includes(symbol);
@@ -270,7 +312,7 @@ async function fetchYahooSearchNewsForTicker(symbol: string): Promise<Array<{
     // non-fatal
   }
 
-  return out;
+  return { items: out, companyName, sector, industry };
 }
 
 function stripXmlTag(text: string): string {
@@ -333,6 +375,54 @@ async function fetchYahooRssForTicker(symbol: string): Promise<Array<{
       });
     }
     return parsed;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchGoogleNewsRssForTicker(
+  symbol: string,
+  companyHint?: string
+): Promise<Array<{
+  uuid: string;
+  title: string;
+  summary: string;
+  publisher: string;
+  link: string;
+  publishedMs: number;
+  sourceFeed: 'Google News';
+}>> {
+  try {
+    const cleanSym = symbol.trim().toUpperCase();
+    const cleanCompany = (companyHint || '')
+      .replace(/\b(inc|incorporated|corp|corporation|co|company|holdings?|plc|ltd|limited|group)\b\.?/gi, '')
+      .replace(/[^a-zA-Z0-9\s-]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const query =
+      cleanCompany && cleanCompany.length >= 4 && cleanCompany.toUpperCase() !== cleanSym
+        ? `${cleanSym} "${cleanCompany}" stock`
+        : `${cleanSym} stock`;
+    const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=en-US&gl=US&ceid=US:en`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': USER_AGENT,
+        Accept: 'application/rss+xml, application/xml, text/xml',
+      },
+      signal: AbortSignal.timeout(2400),
+    });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const parsed = parseRssXmlItems(xml, 'Google News', 'Google News', 8);
+    return parsed.map((item, idx) => ({
+      uuid: `${cleanSym}-gnews-${item.publishedMs}-${idx}`,
+      title: item.title,
+      summary: item.summary,
+      publisher: item.publisher || 'Google News',
+      link: item.link || `https://finance.yahoo.com/quote/${encodeURIComponent(cleanSym)}/news`,
+      publishedMs: item.publishedMs,
+      sourceFeed: 'Google News' as const,
+    }));
   } catch {
     return [];
   }
@@ -437,33 +527,59 @@ async function fetchSecRecent8KFilings(symbol: string, lookbackMs: number): Prom
   }
 }
 
-async function fetchTickerPreMarketItems(
+export interface TickerSignalNewsResult {
+  items: PreMarketNewsItem[];
+  companyName?: string;
+  sector?: string;
+  industry?: string;
+}
+
+const signalNewsMetaCache = new Map<
+  string,
+  { timestamp: number; result: TickerSignalNewsResult }
+>();
+
+export function isGenericSyndicatedListicle(title: string): boolean {
+  return /\b(?:market forecast to grow from \$|market size worth \$|profiling\s+.{1,60}\s+key players|market research report \d{4}|global\s+.{1,40}\s+market to reach \$)\b/i.test(
+    title
+  );
+}
+
+export async function fetchTickerNewsForSignal(
   symbol: string,
-  lookbackHours: number
-): Promise<PreMarketNewsItem[]> {
+  lookbackHours = 72,
+  companyNameHint?: string
+): Promise<TickerSignalNewsResult> {
   const cleanSym = symbol.trim().toUpperCase();
   const cacheKey = `${cleanSym}:${lookbackHours}`;
-  const cached = newsCache.get(cacheKey);
+  const cached = signalNewsMetaCache.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < NEWS_CACHE_TTL_MS) {
-    return cached.items;
+    return cached.result;
   }
 
   const lookbackMs = lookbackHours * 3_600_000;
   const meta = findUniverseItem(cleanSym);
+  const initialNameHint = meta?.Name || companyNameHint;
 
-  const [quote, searchNews, rssNews, secNews] = await Promise.all([
+  const [quote, searchRes, rssNews, googleNews, secNews] = await Promise.all([
     fetchPreMarketQuoteSnapshot(cleanSym),
     fetchYahooSearchNewsForTicker(cleanSym),
     fetchYahooRssForTicker(cleanSym),
+    fetchGoogleNewsRssForTicker(cleanSym, initialNameHint),
     fetchSecRecent8KFilings(cleanSym, Math.max(lookbackMs, 14 * 86_400_000)),
   ]);
 
-  const combinedRaw = [...searchNews, ...rssNews, ...secNews];
+  const resolvedCompanyName = meta?.Name || searchRes.companyName || companyNameHint || cleanSym;
+  const resolvedSector = meta?.Sector || searchRes.sector || null;
+  const resolvedIndustry = meta?.Industry || searchRes.industry;
+
+  const combinedRaw = [...searchRes.items, ...rssNews, ...googleNews, ...secNews];
   const seenTitles = new Set<string>();
   const nowMs = Date.now();
   const items: PreMarketNewsItem[] = [];
 
   for (const raw of combinedRaw) {
+    if (isGenericSyndicatedListicle(raw.title)) continue;
     const titleKey = raw.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 64);
     if (!titleKey || seenTitles.has(titleKey)) continue;
     seenTitles.add(titleKey);
@@ -485,8 +601,8 @@ async function fetchTickerPreMarketItems(
     items.push({
       id: raw.uuid,
       symbol: cleanSym,
-      companyName: meta?.Name || cleanSym,
-      sector: meta?.Sector || null,
+      companyName: resolvedCompanyName,
+      sector: resolvedSector,
       title: raw.title,
       summary: raw.summary,
       publisher: raw.publisher,
@@ -507,8 +623,43 @@ async function fetchTickerPreMarketItems(
     });
   }
 
+  const baseCompanyToken = resolvedCompanyName
+    .replace(/\b(inc|corp|corporation|co|company|holdings?|plc|ltd|group|technologies|systems)\b\.?/gi, '')
+    .trim()
+    .toLowerCase();
+  const symLower = cleanSym.toLowerCase();
+  items.sort((a, b) => {
+    const aText = `${a.title} ${a.summary}`.toLowerCase();
+    const bText = `${b.title} ${b.summary}`.toLowerCase();
+    const aDirect =
+      a.sourceFeed === 'SEC EDGAR 8-K' ||
+      aText.includes(symLower) ||
+      (baseCompanyToken.length >= 4 && aText.includes(baseCompanyToken));
+    const bDirect =
+      b.sourceFeed === 'SEC EDGAR 8-K' ||
+      bText.includes(symLower) ||
+      (baseCompanyToken.length >= 4 && bText.includes(baseCompanyToken));
+    if (aDirect !== bDirect) return aDirect ? -1 : 1;
+    return b.publishedMs - a.publishedMs;
+  });
+
+  const result: TickerSignalNewsResult = {
+    items,
+    companyName: resolvedCompanyName !== cleanSym ? resolvedCompanyName : searchRes.companyName,
+    sector: resolvedSector ?? undefined,
+    industry: resolvedIndustry,
+  };
   newsCache.set(cacheKey, { timestamp: Date.now(), items });
-  return items;
+  signalNewsMetaCache.set(cacheKey, { timestamp: Date.now(), result });
+  return result;
+}
+
+async function fetchTickerPreMarketItems(
+  symbol: string,
+  lookbackHours: number
+): Promise<PreMarketNewsItem[]> {
+  const res = await fetchTickerNewsForSignal(symbol, lookbackHours);
+  return res.items;
 }
 
 export function filterAndSortPreMarketNews(

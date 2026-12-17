@@ -104,14 +104,72 @@ function buildCompactClientContext(ev: EvaluationResult, holdDays: number): Reco
           supertrendBull: latestInd.supertrendBull,
         }
       : null,
+    newsSignal: ev.newsSignal
+      ? {
+          mode: ev.newsSignal.mode,
+          hasNews: ev.newsSignal.hasNews,
+          directNewsCount: ev.newsSignal.directNewsCount,
+          catalystStrength: ev.newsSignal.catalystStrength,
+          newsImpactLevel: ev.newsSignal.newsImpactLevel,
+          reactionLabel: ev.newsSignal.reactionLabel,
+          priceReactionPct: ev.newsSignal.priceReactionPct,
+          newsBias: ev.newsSignal.newsBias,
+          alignment: ev.newsSignal.alignment,
+          technicalSignal: ev.newsSignal.technicalSignal,
+          technicalScore: ev.newsSignal.technicalScore,
+          combinedSignal: ev.newsSignal.combinedSignal,
+          combinedScore: ev.newsSignal.combinedScore,
+          newsScoreDelta: ev.newsSignal.newsScoreDelta,
+          summary: ev.newsSignal.summary,
+          topHeadlines: ev.newsSignal.catalysts.slice(0, 5).map((c) => ({
+            title: c.title,
+            publisher: c.publisher,
+            catalystType: c.catalystType,
+            sentiment: c.sentiment,
+            publishedAtEt: c.publishedAtEt,
+            link: c.link,
+          })),
+        }
+      : null,
     reasons: ev.reasons?.slice(0, 8),
     warnings: ev.warnings?.slice(0, 5),
   };
 }
 
+function isSafeHttpLink(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function renderInlineMarkdown(text: string): React.ReactNode[] {
-  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const tokens = text.split(/(\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*]+\*\*|`[^`]+`)/g);
   return tokens.map((token, idx) => {
+    if (token.startsWith('[') && token.endsWith(')')) {
+      const linkMatch = token.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (linkMatch) {
+        const safeUrl = isSafeHttpLink(linkMatch[2]);
+        if (safeUrl) {
+          return (
+            <a
+              key={idx}
+              href={safeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-cyan-300 hover:text-cyan-200 underline underline-offset-2 decoration-cyan-500/50 break-words"
+            >
+              {linkMatch[1]}
+            </a>
+          );
+        }
+      }
+    }
     if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
       return (
         <strong key={idx} className="font-semibold text-white">
@@ -295,11 +353,12 @@ export const AiExplainerView: React.FC<AiExplainerViewProps> = ({
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
   const [streamingContent, setStreamingContent] = useState<string>('');
   const [thinkingPhase, setThinkingPhase] = useState<boolean>(false);
+  const [thinkingStage, setThinkingStage] = useState<string>('Thinking...');
   const [promptInput, setPromptInput] = useState('');
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [aiStatus, setAiStatus] = useState<{ configured: boolean; model: string } | null>(null);
+  const [aiStatus, setAiStatus] = useState<{ configured: boolean; model: string; liveFeed: boolean } | null>(null);
 
   const timeTravel = useTimeTravel();
   const activeAsOfMs = getAsOfMs(timeTravel);
@@ -317,7 +376,11 @@ export const AiExplainerView: React.FC<AiExplainerViewProps> = ({
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data && typeof data.configured === 'boolean') {
-          setAiStatus({ configured: data.configured, model: String(data.model || 'gemma-4-31b-it') });
+          setAiStatus({
+            configured: data.configured,
+            model: String(data.model || 'gemma-4-31b-it'),
+            liveFeed: Boolean(data.liveFeed),
+          });
         }
       })
       .catch(() => {});
@@ -411,6 +474,7 @@ export const AiExplainerView: React.FC<AiExplainerViewProps> = ({
       setChatError(null);
       setStreamingContent('');
       setThinkingPhase(true);
+      setThinkingStage('Thinking...');
       setSending(true);
 
       if (textareaRef.current) {
@@ -460,7 +524,12 @@ export const AiExplainerView: React.FC<AiExplainerViewProps> = ({
             if (event.type === 'meta' && event.model) {
               activeModel = String(event.model);
             } else if (event.type === 'thinking') {
-              if (!accumulated) setThinkingPhase(true);
+              if (!accumulated) {
+                setThinkingPhase(true);
+                if (typeof event.stage === 'string' && event.stage.trim()) {
+                  setThinkingStage(event.stage.trim());
+                }
+              }
             } else if (event.type === 'delta' && typeof event.content === 'string') {
               accumulated += event.content;
               setThinkingPhase(false);
@@ -642,11 +711,11 @@ export const AiExplainerView: React.FC<AiExplainerViewProps> = ({
   const starterPrompts = useMemo(() => {
     if (!attachedEvaluation) {
       return [
+        "What's moving the stock market and how should I react to today's breaking news?",
+        'Give me the latest live news & catalyst reaction for $NVDA',
+        'Explain recent fundamental news & earnings for Apple',
+        'How do I react to a surprise earnings beat or guidance cut on a stock?',
         'Explain quantum computing in simple terms',
-        'Write a clean Python function to sort a list of items',
-        'How do I spot a real stock breakout vs a fakeout?',
-        'How should I size a position and set stop-losses?',
-        'Explain recent fundamental news for $AAPL',
       ];
     }
     const sym = attachedEvaluation.symbol;
@@ -655,11 +724,11 @@ export const AiExplainerView: React.FC<AiExplainerViewProps> = ({
         ? `${formatPrice(projectedMove.projectedPrice)} (${projectedMove.headline})`
         : projectedMove?.headline || 'the target';
     return [
+      `React to the latest news & catalysts on ${sym} and how they shift the signal`,
       `Why is ${sym} rated ${attachedEvaluation.signal}?`,
       `Break down ${sym}'s target ${projText} and stop-loss`,
-      `What are the biggest risks or warnings on ${sym}?`,
       `Compare the bullish vs bearish evidence for ${sym}`,
-      `Explain recent fundamental news for ${sym}`,
+      `What if ${sym} drops breaking news or cuts guidance—what levels matter?`,
     ];
   }, [attachedEvaluation, projectedMove]);
 
@@ -703,11 +772,16 @@ export const AiExplainerView: React.FC<AiExplainerViewProps> = ({
             <h2 className="text-xs font-semibold text-slate-100 font-mono tracking-wide whitespace-nowrap">
               Maqsud AI
             </h2>
-            {aiStatus && !aiStatus.configured && (
+            {aiStatus && !aiStatus.configured ? (
               <span className="px-1.5 py-0.5 rounded text-[9.5px] font-mono bg-amber-500/15 border border-amber-500/40 text-amber-300 whitespace-nowrap">
                 API key missing
               </span>
-            )}
+            ) : aiStatus?.configured && aiStatus.liveFeed ? (
+              <span className="px-1.5 py-0.5 rounded text-[9.5px] font-mono bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 inline-flex items-center gap-1 whitespace-nowrap">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                Live News &amp; Data
+              </span>
+            ) : null}
           </div>
         </div>
 
@@ -769,6 +843,21 @@ export const AiExplainerView: React.FC<AiExplainerViewProps> = ({
                       }
                     >
                       Proj {projectedMove.headline}
+                    </span>
+                  </>
+                )}
+                {attachedEvaluation.newsSignal?.hasNews && (
+                  <>
+                    <span className="text-slate-500">·</span>
+                    <span
+                      className={
+                        attachedEvaluation.newsSignal.alignment === 'NEWS_CATALYST_OVERRIDE'
+                          ? 'text-amber-300'
+                          : 'text-cyan-300'
+                      }
+                    >
+                      {attachedEvaluation.newsSignal.reactionLabel ||
+                        `News: ${attachedEvaluation.newsSignal.newsBias}`}
                     </span>
                   </>
                 )}
@@ -895,7 +984,7 @@ export const AiExplainerView: React.FC<AiExplainerViewProps> = ({
                 ) : (
                   <div className="flex items-center gap-2 text-xs font-mono text-slate-400 py-1">
                     <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-400 shrink-0" />
-                    <span>{thinkingPhase ? 'Thinking...' : 'Generating reply...'}</span>
+                    <span>{thinkingPhase ? thinkingStage : 'Generating reply...'}</span>
                   </div>
                 )}
               </div>

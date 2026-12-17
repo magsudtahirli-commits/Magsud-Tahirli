@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
@@ -13,12 +14,27 @@ import { MarketType, Timeframe, TradeStyle, ScreenerFilterOptions, DeskSummary, 
 import { FundamentalScreenerFilters, FundamentalThesis, FundamentalVerdict } from './src/types/fundamental.ts';
 import { analyzeCompanyFundamentals, runFundamentalScreener } from './src/engine/fundamentalScreener.ts';
 import { PreMarketNewsFilters } from './src/types/premarketNews.ts';
-import { runPreMarketNewsScreener } from './src/engine/preMarketNews.ts';
+import {
+  fetchTickerNewsForSignal,
+  runPreMarketNewsScreener,
+  TickerSignalNewsResult,
+} from './src/engine/preMarketNews.ts';
+import { combineTechnicalAndNewsSignal } from './src/engine/newsSignalEngine.ts';
 import {
   buildCompactFundamentalNewsContext,
+  buildCompactLiveFeedContext,
+  extractNewsSearchTopic,
+  isBreakingNewsReactionPrompt,
   isFundamentalNewsQuestion,
+  isLiveNewsOrMarketQuestion,
   isTechnicalAnalysisQuestion,
+  resolveSymbolFromText,
 } from './src/engine/aiResearchContext.ts';
+import {
+  fetchLiveMarketPulse,
+  fetchLiveNewsFeed,
+  getEtClockLabel,
+} from './src/engine/liveNewsFeed.ts';
 import {
   formatXplGatewayError,
   shouldRetryXplGatewayRequest,
@@ -67,25 +83,80 @@ function getGeminiClient(): GoogleGenAI | null {
 }
 
 const XPL_CHAT_COMPLETIONS_URL = 'https://api.experientiallabs.ai/v1/chat/completions';
-const XPL_DEFAULT_MODELS = ['gemma-4-31b-it'] as const;
+const XPL_DEFAULT_MODELS = [
+  'gemma-4-31b-it',
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash',
+] as const;
 
-function getXplApiKey(): string {
-  return process.env.XPL_API_KEY?.trim() || '';
+function isValidXplApiKey(candidate: string | undefined): candidate is string {
+  if (!candidate) return false;
+  const trimmed = candidate.trim();
+  if (!trimmed || trimmed.includes('MY_XPL_API_KEY') || /\s/.test(trimmed)) return false;
+  return /^xpl_[A-Za-z0-9_-]{12,}$/.test(trimmed);
+}
+
+function readEnvFileXplKeys(): string[] {
+  const keys: string[] = [];
+  for (const filename of ['.env.local', '.env']) {
+    const filePath = path.resolve(__dirname, filename);
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const parsed = dotenv.parse(fs.readFileSync(filePath, 'utf8'));
+      if (isValidXplApiKey(parsed.XPL_API_KEY)) {
+        keys.push(parsed.XPL_API_KEY.trim());
+      }
+    } catch {
+      // ignore unreadable local env file
+    }
+  }
+  return keys;
+}
+
+function getXplApiKeyCandidates(): string[] {
+  const candidates: string[] = [];
+  const envKey = process.env.XPL_API_KEY?.trim();
+  const swappedModelKey = process.env.XPL_MODEL?.trim();
+
+  if (isValidXplApiKey(envKey)) {
+    candidates.push(envKey);
+  }
+  if (isValidXplApiKey(swappedModelKey)) {
+    candidates.push(swappedModelKey);
+  }
+  for (const fileKey of readEnvFileXplKeys()) {
+    candidates.push(fileKey);
+  }
+  return Array.from(new Set(candidates));
 }
 
 function isXplConfigured(): boolean {
-  const key = getXplApiKey();
-  return key.length >= 12 && !key.includes('MY_XPL_API_KEY');
+  return getXplApiKeyCandidates().length > 0;
+}
+
+function isValidXplModelId(candidate: string | undefined): candidate is string {
+  if (!candidate) return false;
+  const trimmed = candidate.trim();
+  if (!trimmed || trimmed.length > 64 || /\s/.test(trimmed)) return false;
+  if (/^(?:xpl_|AIza|sk-)/i.test(trimmed)) return false;
+  return /^[a-z0-9][a-z0-9._:-]*$/i.test(trimmed);
 }
 
 function getXplCandidateModels(): string[] {
   const envModel = process.env.XPL_MODEL?.trim();
-  const list = envModel ? [envModel, ...XPL_DEFAULT_MODELS] : [...XPL_DEFAULT_MODELS];
+  const list = isValidXplModelId(envModel)
+    ? [envModel, ...XPL_DEFAULT_MODELS]
+    : [...XPL_DEFAULT_MODELS];
   return Array.from(new Set(list));
 }
 
 function sanitizeGatewayErrorText(text: string): string {
-  return text.replace(/xpl_[A-Za-z0-9_-]+/g, 'xpl_[REDACTED]').slice(0, 320);
+  return text
+    .replace(/xpl_[A-Za-z0-9_-]+/g, 'xpl_[REDACTED]')
+    .replace(/AIza[A-Za-z0-9_-]+/g, 'AIza[REDACTED]')
+    .replace(/sk-[A-Za-z0-9_-]+/g, 'sk-[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .slice(0, 320);
 }
 
 const XPL_RETRY_DELAYS_MS = [500, 1500] as const;
@@ -301,6 +372,34 @@ function buildCompactEvaluationContext(ev: EvaluationResult, holdDays?: number):
         }
       : null,
     deskSummary: ev.deskSummary,
+    newsSignal: ev.newsSignal
+      ? {
+          mode: ev.newsSignal.mode,
+          hasNews: ev.newsSignal.hasNews,
+          directNewsCount: ev.newsSignal.directNewsCount,
+          catalystStrength: ev.newsSignal.catalystStrength,
+          newsImpactLevel: ev.newsSignal.newsImpactLevel,
+          reactionLabel: ev.newsSignal.reactionLabel,
+          priceReactionPct: ev.newsSignal.priceReactionPct,
+          newsBias: ev.newsSignal.newsBias,
+          alignment: ev.newsSignal.alignment,
+          technicalSignal: ev.newsSignal.technicalSignal,
+          technicalScore: ev.newsSignal.technicalScore,
+          combinedSignal: ev.newsSignal.combinedSignal,
+          combinedScore: ev.newsSignal.combinedScore,
+          newsScoreDelta: ev.newsSignal.newsScoreDelta,
+          summary: ev.newsSignal.summary,
+          topHeadlines: ev.newsSignal.catalysts.slice(0, 6).map((c) => ({
+            title: c.title,
+            publisher: c.publisher,
+            sourceFeed: c.sourceFeed,
+            catalystType: c.catalystType,
+            sentiment: c.sentiment,
+            publishedAtEt: c.publishedAtEt,
+            link: c.link,
+          })),
+        }
+      : null,
     reasons: ev.reasons?.slice(0, 14),
     warnings: ev.warnings?.slice(0, 10),
   };
@@ -478,11 +577,62 @@ function resolvePublicBaseUrl(req: express.Request): string {
   return 'https://ais-pre-y5435xpaaj6fmkwamvassk-660493457080.europe-west2.run.app';
 }
 
+function resolveServerListenConfig(argv: string[] = process.argv.slice(2)): {
+  port: number;
+  host: string;
+} {
+  let cliPort: number | null = null;
+  let cliHost: string | null = null;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--port' && i + 1 < argv.length) {
+      const parsed = Number(argv[i + 1]);
+      if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+        cliPort = parsed;
+      }
+      i++;
+    } else if (arg.startsWith('--port=')) {
+      const parsed = Number(arg.slice('--port='.length));
+      if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+        cliPort = parsed;
+      }
+    } else if (arg === '--host' && i + 1 < argv.length) {
+      const candidate = String(argv[i + 1] || '').trim();
+      if (candidate) cliHost = candidate;
+      i++;
+    } else if (arg.startsWith('--host=')) {
+      const candidate = arg.slice('--host='.length).trim();
+      if (candidate) cliHost = candidate;
+    }
+  }
+
+  const envPort = Number(process.env.PORT);
+  const port =
+    cliPort ?? (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : 3000);
+  const host = cliHost || process.env.HOST?.trim() || '0.0.0.0';
+  return { port, host };
+}
+
+let processGuardsInstalled = false;
+function installProcessErrorGuards(): void {
+  if (processGuardsInstalled) return;
+  processGuardsInstalled = true;
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled Promise Rejection:', reason);
+  });
+}
+
 async function startServer() {
+  installProcessErrorGuards();
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
+  const { port: PORT, host: HOST } = resolveServerListenConfig();
 
   app.use(express.json());
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, status: 'ready', uptimeSec: Math.round(process.uptime()) });
+  });
 
   // SEO: Search engine crawl directives & dynamic XML sitemap
   app.get('/robots.txt', (req, res) => {
@@ -558,13 +708,30 @@ async function startServer() {
       return cached.evaluation as EvaluationResult;
     }
 
-    const [{ candles: fullCandles, dataSource }, rawMtfBundle, benchmarkContext] = await Promise.all([
-      getMarketCandlesWithMeta(symbol, market, timeframe, { asOfMs }),
-      fetchMultiTimeframeBundle(symbol, market, timeframe, { asOfMs }),
-      market === 'stocks'
-        ? fetchMarketBenchmarkData({ asOfMs, timeoutMs: 2500 })
-        : Promise.resolve(undefined),
-    ]);
+    const loadedUniverse = market === 'stocks' ? getCachedUniverseIfReady() : null;
+    const meta = findUniverseItem(symbol, loadedUniverse?.stocks);
+
+    const tickerNewsPromise: Promise<TickerSignalNewsResult> =
+      market === 'stocks' && asOfMs == null
+        ? Promise.race([
+            fetchTickerNewsForSignal(symbol, 72, meta?.Name).catch(
+              () => ({ items: [] }) as TickerSignalNewsResult
+            ),
+            new Promise<TickerSignalNewsResult>((resolve) =>
+              setTimeout(() => resolve({ items: [] }), 2800)
+            ),
+          ])
+        : Promise.resolve({ items: [] });
+
+    const [{ candles: fullCandles, dataSource }, rawMtfBundle, benchmarkContext, tickerNewsResult] =
+      await Promise.all([
+        getMarketCandlesWithMeta(symbol, market, timeframe, { asOfMs }),
+        fetchMultiTimeframeBundle(symbol, market, timeframe, { asOfMs }),
+        market === 'stocks'
+          ? fetchMarketBenchmarkData({ asOfMs, timeoutMs: 2500 })
+          : Promise.resolve(undefined),
+        tickerNewsPromise,
+      ]);
 
     if (!fullCandles || fullCandles.length < 30) {
       return null;
@@ -608,40 +775,50 @@ async function startServer() {
       return null;
     }
 
+    if (meta) {
+      evaluation.name = meta.Name;
+      evaluation.sector = meta.Sector;
+      evaluation.industry = meta.Industry;
+    } else {
+      if (tickerNewsResult.companyName) {
+        evaluation.name = tickerNewsResult.companyName;
+      }
+      if (tickerNewsResult.sector) {
+        evaluation.sector = tickerNewsResult.sector;
+      }
+      evaluation.industry = tickerNewsResult.industry || getAssetIndustry(symbol, market);
+    }
+
+    const finalEvaluation = combineTechnicalAndNewsSignal(evaluation, tickerNewsResult.items, {
+      lookbackHours: 72,
+      asOfMs,
+      companyName: evaluation.name,
+    });
+
     if (asOfMs != null) {
-      evaluation.asOfTime = asOfMs;
-      evaluation.asOfLabel = formatAsOfTimestamp(asOfMs, asOfTimezone || 'America/New_York');
-      evaluation.forwardOutcome =
+      finalEvaluation.asOfTime = asOfMs;
+      finalEvaluation.asOfLabel = formatAsOfTimestamp(asOfMs, asOfTimezone || 'America/New_York');
+      finalEvaluation.forwardOutcome =
         dataSource === 'live'
           ? computeForwardOutcome(
               fullCandles,
               asOfMs,
-              evaluation.price,
+              finalEvaluation.price,
               resolved?.holdDays ?? 14,
-              evaluation.signal,
+              finalEvaluation.signal,
               timeframe,
               market
             )
           : null;
     }
 
-    const loadedUniverse = market === 'stocks' ? getCachedUniverseIfReady() : null;
-    const meta = findUniverseItem(symbol, loadedUniverse?.stocks);
-    if (meta) {
-      evaluation.name = meta.Name;
-      evaluation.sector = meta.Sector;
-      evaluation.industry = meta.Industry;
-    } else {
-      evaluation.industry = getAssetIndustry(symbol, market);
-    }
-
     if (analysisCache.size >= 300) {
       const oldest = analysisCache.keys().next().value;
       if (oldest !== undefined) analysisCache.delete(oldest);
     }
-    analysisCache.set(cacheKey, { timestamp: Date.now(), evaluation });
+    analysisCache.set(cacheKey, { timestamp: Date.now(), evaluation: finalEvaluation });
 
-    return evaluation;
+    return finalEvaluation;
   }
 
   // API Route: Analyze single ticker (GET + POST for flexible client payloads)
@@ -784,12 +961,30 @@ async function startServer() {
     }
   });
 
-  // API Route: Experiential AI Chat status, streaming & non-streaming chat
+  // API Route: Experiential AI Chat status, live news/market feed, streaming & non-streaming chat
   app.get('/api/ai/status', (_req, res) => {
     return res.json({
       configured: isXplConfigured(),
       model: getXplCandidateModels()[0],
+      liveFeed: true,
     });
+  });
+
+  app.get('/api/ai/live-feed', async (req, res) => {
+    try {
+      const topicQuery =
+        typeof req.query.q === 'string' && req.query.q.trim() ? req.query.q.trim().slice(0, 120) : null;
+      const [marketPulse, newsFeed] = await Promise.all([
+        fetchLiveMarketPulse(),
+        fetchLiveNewsFeed({ topicQuery, maxItems: 14 }),
+      ]);
+      return res.json({
+        marketPulse,
+        newsFeed,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to load live market and news feed' });
+    }
   });
 
   async function prepareAiChatRequest(req: express.Request): Promise<{
@@ -798,6 +993,8 @@ async function startServer() {
     systemPrompt?: string;
     contextObject?: Record<string, unknown> | null;
     contextEvaluation?: EvaluationResult | null;
+    liveFeedActive?: boolean;
+    liveHeadlinesCount?: number;
   }> {
     if (!isXplConfigured()) {
       return {
@@ -859,7 +1056,7 @@ async function startServer() {
     }
 
     const rawSymbol = typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : '';
-    let resolvedSymbol = /^[A-Z0-9.-]{1,16}$/.test(rawSymbol) ? rawSymbol : '';
+    const attachedUiSymbol = /^[A-Z0-9.-]{1,16}$/.test(rawSymbol) ? rawSymbol : '';
     const rawHoldDays = req.body?.holdDays;
     const holdDays =
       rawHoldDays !== undefined && rawHoldDays !== null && rawHoldDays !== '' && isFinite(Number(rawHoldDays))
@@ -870,89 +1067,128 @@ async function startServer() {
     let contextEvaluation: EvaluationResult | null = null;
     const userMessages = sanitizedMessages.filter((message) => message.role === 'user');
     const latestUserText = userMessages[userMessages.length - 1]?.content || '';
-    const wantsFundamentalNews = userMessages.some((message) =>
-      isFundamentalNewsQuestion(message.content)
-    );
-    const wantsTechnicalAnalysis = userMessages.some((message) =>
-      isTechnicalAnalysisQuestion(message.content)
-    );
 
-    // Resolve only symbols explicitly attached or mentioned in the latest user message.
-    if (!resolvedSymbol && typeof contextObject?.symbol === 'string') {
+    const loadedUniverse = getCachedUniverseIfReady();
+    const lookupUniverseSymbol = (sym: string) => findUniverseItem(sym, loadedUniverse?.stocks);
+
+    // 1. Prefer any ticker or company explicitly mentioned in the latest user message.
+    const latestMentionedSymbol = resolveSymbolFromText(latestUserText, lookupUniverseSymbol);
+    let resolvedSymbol = latestMentionedSymbol;
+
+    // 2. Fall back to attached stock context if the user didn't name a different company.
+    if (!resolvedSymbol && attachedUiSymbol) {
+      resolvedSymbol = attachedUiSymbol;
+    } else if (!resolvedSymbol && typeof contextObject?.symbol === 'string') {
       const attachedSymbol = contextObject.symbol.trim().toUpperCase();
-      if (/^[A-Z0-9.-]{1,16}$/.test(attachedSymbol) && findUniverseItem(attachedSymbol)) {
+      if (/^[A-Z0-9.-]{1,16}$/.test(attachedSymbol) && lookupUniverseSymbol(attachedSymbol)) {
         resolvedSymbol = attachedSymbol;
       }
     }
+
+    // 3. Fall back to earlier user messages only if no stock is attached yet.
     if (!resolvedSymbol && !contextObject) {
-      const excludedTickerWords = new Set([
-        'AI', 'CEO', 'CFO', 'CPI', 'EPS', 'ETF', 'FDA', 'FCF', 'GDP', 'IPO', 'PE', 'SEC', 'US',
-      ]);
-      const candidates = userMessages
-        .slice()
-        .reverse()
-        .flatMap(({ content }) => [
-          ...Array.from(content.matchAll(/\$([A-Za-z][A-Za-z0-9.-]{0,14})\b/g), (m) => m[1]),
-          ...Array.from(content.matchAll(/\b[A-Z][A-Z0-9.-]{1,5}\b/g), (m) => m[0]).filter(
-            (candidate) => !excludedTickerWords.has(candidate)
-          ),
-        ]);
-      for (const candidate of candidates) {
-        const cleanCandidate = candidate.toUpperCase();
-        if (findUniverseItem(cleanCandidate)) {
-          resolvedSymbol = cleanCandidate;
+      for (let i = userMessages.length - 2; i >= 0; i--) {
+        const hit = resolveSymbolFromText(userMessages[i].content, lookupUniverseSymbol);
+        if (hit) {
+          resolvedSymbol = hit;
           break;
         }
       }
     }
 
-    if (
-      resolvedSymbol &&
-      (!contextObject || req.body?.refreshContext === true || wantsTechnicalAnalysis)
-    ) {
-      try {
-        contextEvaluation = await evaluateAssetCached(
-          resolvedSymbol,
-          'stocks',
-          holdDays,
-          undefined,
-          undefined,
-          parsedAsOf.asOfMs,
-          parsedAsOf.asOfTimezone
-        );
-        if (contextEvaluation) {
-          contextObject = buildCompactEvaluationContext(contextEvaluation, holdDays);
-        }
-      } catch {
-        // Non-fatal: continue chatting normally even if telemetry lookup fails
-      }
+    const wantsFundamentalNews =
+      isFundamentalNewsQuestion(latestUserText) ||
+      isBreakingNewsReactionPrompt(latestUserText) ||
+      isLiveNewsOrMarketQuestion(latestUserText) ||
+      userMessages.some((message) => isFundamentalNewsQuestion(message.content));
+    const wantsTechnicalAnalysis =
+      isTechnicalAnalysisQuestion(latestUserText) ||
+      userMessages.some((message) => isTechnicalAnalysisQuestion(message.content));
+    const wantsLiveFeed =
+      isLiveNewsOrMarketQuestion(latestUserText) ||
+      isBreakingNewsReactionPrompt(latestUserText) ||
+      Boolean(latestMentionedSymbol) ||
+      userMessages.some((message) => isLiveNewsOrMarketQuestion(message.content));
+
+    const switchedToNewSymbol =
+      Boolean(latestMentionedSymbol) &&
+      typeof contextObject?.symbol === 'string' &&
+      contextObject.symbol.toUpperCase() !== latestMentionedSymbol;
+
+    const shouldFetchEvaluation =
+      Boolean(resolvedSymbol) &&
+      (!contextObject ||
+        switchedToNewSymbol ||
+        req.body?.refreshContext === true ||
+        wantsTechnicalAnalysis ||
+        wantsLiveFeed ||
+        !contextObject.newsSignal);
+
+    const topicQuery = !latestMentionedSymbol && isLiveNewsOrMarketQuestion(latestUserText)
+      ? extractNewsSearchTopic(latestUserText)
+      : latestMentionedSymbol
+      ? latestMentionedSymbol
+      : null;
+
+    const [evalResult, companyNewsResult, livePulseResult, liveNewsResult] = await Promise.allSettled([
+      shouldFetchEvaluation && resolvedSymbol
+        ? evaluateAssetCached(
+            resolvedSymbol,
+            'stocks',
+            holdDays,
+            undefined,
+            undefined,
+            parsedAsOf.asOfMs,
+            parsedAsOf.asOfTimezone
+          )
+        : Promise.resolve(null),
+      resolvedSymbol && (wantsFundamentalNews || wantsLiveFeed) && parsedAsOf.asOfMs == null
+        ? Promise.allSettled([
+            analyzeCompanyFundamentals(resolvedSymbol, { includePeers: false, includeSec: true }),
+            runPreMarketNewsScreener({
+              sessionFilter: 'all_recent',
+              catalystType: 'ALL',
+              sentiment: 'ALL',
+              sector: 'ALL',
+              keyword: '',
+              customTickers: [resolvedSymbol],
+              minAbsMovePct: null,
+              sortBy: 'latest_time',
+              lookbackHours: 168,
+            }),
+          ])
+        : Promise.resolve(null),
+      wantsLiveFeed
+        ? fetchLiveMarketPulse({ asOfMs: parsedAsOf.asOfMs })
+        : Promise.resolve(null),
+      wantsLiveFeed
+        ? fetchLiveNewsFeed({ topicQuery, asOfMs: parsedAsOf.asOfMs, maxItems: 12 })
+        : Promise.resolve(null),
+    ]);
+
+    if (evalResult.status === 'fulfilled' && evalResult.value) {
+      contextEvaluation = evalResult.value;
+      contextObject = buildCompactEvaluationContext(contextEvaluation, holdDays);
     }
 
     let fundamentalNewsText = '';
-    if (resolvedSymbol && wantsFundamentalNews) {
-      const [fundamentalsResult, newsResult] = await Promise.allSettled([
-        analyzeCompanyFundamentals(resolvedSymbol, { includePeers: false, includeSec: true }),
-        runPreMarketNewsScreener({
-          sessionFilter: 'all_recent',
-          catalystType: 'ALL',
-          sentiment: 'ALL',
-          sector: 'ALL',
-          keyword: '',
-          customTickers: [resolvedSymbol],
-          minAbsMovePct: null,
-          sortBy: 'latest_time',
-          lookbackHours: 168,
-        }),
-      ]);
-      const fundamentals =
-        fundamentalsResult.status === 'fulfilled' ? fundamentalsResult.value : null;
-      const newsItems = newsResult.status === 'fulfilled' ? newsResult.value.items : [];
-      fundamentalNewsText = buildCompactFundamentalNewsContext(
-        resolvedSymbol,
-        fundamentals,
-        newsItems
-      );
+    if (resolvedSymbol && companyNewsResult.status === 'fulfilled' && companyNewsResult.value) {
+      const [fundamentalsSettled, tickerNewsSettled] = companyNewsResult.value;
+      const fundamentals = fundamentalsSettled.status === 'fulfilled' ? fundamentalsSettled.value : null;
+      const newsItems = tickerNewsSettled.status === 'fulfilled' ? tickerNewsSettled.value.items : [];
+      fundamentalNewsText = buildCompactFundamentalNewsContext(resolvedSymbol, fundamentals, newsItems);
     }
+
+    const marketPulse = livePulseResult.status === 'fulfilled' ? livePulseResult.value : null;
+    const liveNewsFeed = liveNewsResult.status === 'fulfilled' ? liveNewsResult.value : null;
+    const liveFeedText =
+      marketPulse || liveNewsFeed
+        ? buildCompactLiveFeedContext({ marketPulse, newsFeed: liveNewsFeed })
+        : '';
+    const liveFeedActive = Boolean(
+      (marketPulse && marketPulse.indices.length > 0) || (liveNewsFeed && liveNewsFeed.headlines.length > 0)
+    );
+    const liveHeadlinesCount = liveNewsFeed?.headlines.length ?? 0;
 
     // Keep attached context crisp & compact so the model answers fast without token bloat
     let compactTelemetryText = '';
@@ -982,6 +1218,7 @@ async function startServer() {
         probabilities: contextObject.probabilities,
         marketStructure: contextObject.marketStructure,
         backtest: contextObject.backtest,
+        newsSignal: contextObject.newsSignal ?? undefined,
         reasons: Array.isArray(contextObject.reasons) ? contextObject.reasons.slice(0, 8) : undefined,
         warnings: Array.isArray(contextObject.warnings) ? contextObject.warnings.slice(0, 5) : undefined,
       };
@@ -989,20 +1226,24 @@ async function startServer() {
     }
 
     const asOfBlock = buildAsOfPromptBlock(parsedAsOf.asOfMs, parsedAsOf.asOfTimezone);
+    const currentEt = getEtClockLabel(parsedAsOf.asOfMs ?? Date.now());
     const systemPromptParts = [
-      asOfBlock ? asOfBlock.trim() : '',
-      'You are Maqsud AI, a helpful, intelligent, general-purpose AI assistant (like ChatGPT).',
-      'You can answer ANY question on ANY topic—coding, math, science, writing, history, business, everyday questions, or stocks and trading.',
+      asOfBlock ? asOfBlock.trim() : `Current Live Time: ${currentEt.etLabel} (US Market Session: ${currentEt.marketSession})`,
+      'You are Maqsud AI, a helpful, intelligent, general-purpose AI assistant (like ChatGPT) equipped with live market data and real-time financial/world news feeds.',
+      'You can answer ANY question on ANY topic—coding, math, science, writing, history, current events, breaking news, business, everyday questions, or stocks and trading.',
       'Guidelines:',
       '1. Answer every user question directly, thoroughly, and naturally—never refuse general non-trading topics and never claim you only handle trading.',
-      '2. Do not ask the user to fill out a ticker box or specify a holding period. If a company-specific fundamental or current-news question has no identifiable company/ticker or attached source context, ask which company they mean.',
+      '2. Do not ask the user to fill out a ticker box or specify a holding period.',
       '3. When live Signal Telemetry JSON is attached below, ground any claims about that stock in those exact numbers without inventing prices or stats.',
       '4. Use the attached Maqsud Trading AI technical-analysis telemetry as the source of truth for technical indicators, prices, signals, levels, and setups. Do not substitute outside estimates or invent technical readings.',
-      '5. For company news and fundamental data, use the attached public-source Yahoo Finance and SEC EDGAR results. Separate reported facts from interpretation and never invent results or current events.',
-      '6. When recent news is attached, cite the headline publisher, publication time, and source URL. Treat sentiment labels as automated hints, not verified conclusions. Say clearly when no recent headlines or fundamentals are available.',
-      '7. Match the length and formatting to the question: crisp and conversational for quick questions, clear Markdown headings/bullets/code blocks for deeper explanations.',
+      '5. Signal Fusion & News Reaction Rule: Check `newsSignal.mode` inside Attached Signal Telemetry. If `newsSignal.mode === "COMBINED_TECHNICAL_NEWS"` (`hasNews === true`), clearly explain BOTH the technical regime (`newsSignal.technicalSignal`, `newsSignal.technicalScore`) AND the live news reaction (`newsSignal.reactionLabel`, `newsSignal.newsImpactLevel`, `newsSignal.priceReactionPct`, `newsSignal.topHeadlines`, `newsSignal.newsBias`, `newsSignal.alignment`), highlighting when a breaking catalyst confirmed, broke a tie, or overrode (`NEWS_CATALYST_OVERRIDE`) lagging technicals. If `newsSignal.mode === "REGULAR_REGIME"` (`hasNews === false`), state that no qualifying ticker news catalyst was found so the quantitative baseline uses the pure regular technical regime.',
+      '6. Live & Breaking News Reaction Rule: Whenever the user asks how the market or a stock reacts to news—OR pastes/describes a fresh breaking-news headline, catalyst, earnings surprise, guidance change, FDA event, macro shock, or "what-if" news scenario—actively react to that news right away! Assess the catalyst direction & severity (HIGH / MODERATE / LOW), explain whether it reinforces, invalidates, or overrides the attached technical setup and levels (`entryZone`, `stopLoss`, `takeProfit`, key support/resistance), warn about headline gap/volatility risk, and never ignore breaking news by rigidly repeating stale pre-news technical posture.',
+      '7. When Live Market & News Feed or Attached Fundamental Analysis and Recent News is provided below, use those real-time index quotes, headlines, and SEC filings directly as your live data feed.',
+      '8. When citing live news or headlines, include the publisher, ET timestamp (or age), and clickable Markdown link `[Headline or Source](url)` when `sourceUrl` or `link` is present. Separate reported facts from your analysis, and never invent headlines or prices that are not in the attached feed or explicitly stated by the user.',
+      '9. Match the length and formatting to the question: crisp and conversational for quick questions, clear Markdown headings/bullets/code blocks for deeper explanations.',
       compactTelemetryText ? `\nAttached Signal Telemetry:\n${compactTelemetryText}` : '',
-      fundamentalNewsText ? `\nAttached Fundamental Analysis and Recent News:\n${fundamentalNewsText}` : '',
+      fundamentalNewsText ? `\nAttached Fundamental Analysis and Recent Company News:\n${fundamentalNewsText}` : '',
+      liveFeedText ? `\nLive Market Pulse & Real-Time News Feed:\n${liveFeedText}` : '',
     ].filter(Boolean);
 
     return {
@@ -1010,6 +1251,8 @@ async function startServer() {
       systemPrompt: systemPromptParts.join('\n'),
       contextObject,
       contextEvaluation,
+      liveFeedActive,
+      liveHeadlinesCount,
     };
   }
 
@@ -1022,23 +1265,28 @@ async function startServer() {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
+    const requestAbort = new AbortController();
+    let timedOut = false;
     let lastWriteAt = Date.now();
+    const safeEnd = () => {
+      if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.end();
+        } catch {
+          // ignore closed socket
+        }
+      }
+    };
     const writeChunk = (obj: unknown) => {
-      if (!res.writableEnded) {
+      if (res.writableEnded || res.destroyed) return;
+      try {
         lastWriteAt = Date.now();
         res.write(`${JSON.stringify(obj)}\n`);
+      } catch {
+        requestAbort.abort();
       }
     };
 
-    const prepared = await prepareAiChatRequest(req);
-    if (prepared.error || !prepared.sanitizedMessages || !prepared.systemPrompt) {
-      res.status(prepared.error?.status || 400);
-      writeChunk({ type: 'error', error: prepared.error?.message || 'Invalid AI chat request.' });
-      return res.end();
-    }
-
-    const requestAbort = new AbortController();
-    let timedOut = false;
     const timeoutId = setTimeout(() => {
       timedOut = true;
       requestAbort.abort();
@@ -1050,8 +1298,8 @@ async function startServer() {
     };
     res.on('close', onClientClose);
 
-    // Immediately inform client & keep reverse proxies alive while upstream reasons
-    writeChunk({ type: 'thinking' });
+    // Immediately inform client & keep reverse proxies alive while live feeds + model load
+    writeChunk({ type: 'thinking', stage: 'Loading live market & news feed...' });
     const heartbeatTimer = setInterval(() => {
       if (!res.writableEnded && Date.now() - lastWriteAt >= 1600) {
         writeChunk({ type: 'thinking' });
@@ -1059,105 +1307,28 @@ async function startServer() {
     }, 1800);
 
     try {
-      const apiKey = getXplApiKey();
+      const prepared = await prepareAiChatRequest(req);
+      if (prepared.error || !prepared.sanitizedMessages || !prepared.systemPrompt) {
+        writeChunk({ type: 'error', error: prepared.error?.message || 'Invalid AI chat request.' });
+        return safeEnd();
+      }
+
+      if (requestAbort.signal.aborted) {
+        return safeEnd();
+      }
+
+      writeChunk({ type: 'thinking', stage: 'Thinking...' });
+
+      const apiKeys = getXplApiKeyCandidates();
       const models = getXplCandidateModels();
       let lastErrMsg = 'Upstream AI gateway request failed.';
 
-      for (const model of models) {
-        const upstreamRes = await fetchXplChatCompletion(
-          {
-            model,
-            stream: true,
-            messages: [
-              { role: 'system', content: prepared.systemPrompt },
-              ...prepared.sanitizedMessages,
-            ],
-            max_tokens: 8192,
-            temperature: 0.5,
-          },
-          apiKey,
-          requestAbort.signal
-        );
-
-        if (!upstreamRes.ok || !upstreamRes.body) {
-          const rawText = await upstreamRes.text().catch(() => '');
-          let parsed: any = null;
-          try {
-            parsed = JSON.parse(rawText);
-          } catch {
-            parsed = null;
-          }
-          const upstreamMsg = parsed?.error?.message || rawText || `Gateway error (${upstreamRes.status})`;
-          lastErrMsg = sanitizeGatewayErrorText(formatXplGatewayError(String(upstreamMsg)));
-          const retryable =
-            upstreamRes.status === 402 ||
-            upstreamRes.status === 404 ||
-            shouldRetryXplGatewayRequest(upstreamRes.status, String(upstreamMsg));
-          if (!retryable) break;
-          continue;
-        }
-
-        writeChunk({
-          type: 'meta',
-          model,
-          contextLoaded: Boolean(prepared.contextObject),
-          evaluation: req.body?.includeEvaluation ? prepared.contextEvaluation : undefined,
-        });
-
-        const reader = upstreamRes.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let fullContent = '';
-        let resolvedModel = model;
-
-        const processSseLine = (rawLine: string) => {
-          const trimmed = rawLine.trim();
-          if (!trimmed || !trimmed.startsWith('data:')) return;
-          const payload = trimmed.slice(5).trim();
-          if (payload === '[DONE]') return;
-          let parsedChunk: any = null;
-          try {
-            parsedChunk = JSON.parse(payload);
-          } catch {
-            return;
-          }
-          if (parsedChunk?.model) {
-            resolvedModel = String(parsedChunk.model);
-          }
-          const choice = parsedChunk?.choices?.[0];
-          const delta = choice?.delta;
-          const textPiece =
-            typeof delta?.content === 'string' && delta.content.length > 0
-              ? delta.content
-              : typeof choice?.message?.content === 'string' && choice.message.content.length > 0
-              ? choice.message.content
-              : '';
-          if (textPiece) {
-            fullContent += textPiece;
-            writeChunk({ type: 'delta', content: textPiece });
-          }
-        };
-
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-          for (const line of lines) {
-            processSseLine(line);
-          }
-        }
-
-        if (buffer.trim()) {
-          processSseLine(buffer);
-        }
-
-        // Fallback non-streaming retry if SSE completed with empty text
-        if (!fullContent.trim()) {
-          const fallbackRes = await fetchXplChatCompletion(
+      keyLoop: for (const apiKey of apiKeys) {
+        for (const model of models) {
+          const upstreamRes = await fetchXplChatCompletion(
             {
               model,
+              stream: true,
               messages: [
                 { role: 'system', content: prepared.systemPrompt },
                 ...prepared.sanitizedMessages,
@@ -1168,39 +1339,138 @@ async function startServer() {
             apiKey,
             requestAbort.signal
           );
-          if (fallbackRes.ok) {
-            const fallbackJson: any = await fallbackRes.json().catch(() => null);
-            const fallbackReply = String(fallbackJson?.choices?.[0]?.message?.content || '').trim();
-            if (fallbackReply) {
-              fullContent = fallbackReply;
-              writeChunk({ type: 'delta', content: fallbackReply });
-            }
-          } else {
-            const fallbackText = await fallbackRes.text().catch(() => '');
-            let fallbackMessage = fallbackText;
+
+          if (!upstreamRes.ok || !upstreamRes.body) {
+            const rawText = await upstreamRes.text().catch(() => '');
+            let parsed: any = null;
             try {
-              const parsedError = JSON.parse(fallbackText);
-              fallbackMessage = String(parsedError?.error?.message || fallbackText);
+              parsed = JSON.parse(rawText);
             } catch {
-              // Keep a plain-text gateway error.
+              parsed = null;
             }
-            if (fallbackMessage) {
-              lastErrMsg = sanitizeGatewayErrorText(
-                formatXplGatewayError(fallbackMessage)
-              );
+            const upstreamMsg = parsed?.error?.message || rawText || `Gateway error (${upstreamRes.status})`;
+            lastErrMsg = sanitizeGatewayErrorText(formatXplGatewayError(String(upstreamMsg)));
+            if (upstreamRes.status === 401 || upstreamRes.status === 403) {
+              continue keyLoop;
+            }
+            const retryable =
+              upstreamRes.status === 402 ||
+              upstreamRes.status === 404 ||
+              shouldRetryXplGatewayRequest(upstreamRes.status, String(upstreamMsg));
+            if (!retryable) break keyLoop;
+            continue;
+          }
+
+          writeChunk({
+            type: 'meta',
+            model,
+            contextLoaded: Boolean(prepared.contextObject),
+            liveFeedActive: Boolean(prepared.liveFeedActive),
+            liveHeadlinesCount: prepared.liveHeadlinesCount ?? 0,
+            evaluation: req.body?.includeEvaluation ? prepared.contextEvaluation : undefined,
+          });
+
+          const reader = upstreamRes.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let fullContent = '';
+          let resolvedModel = model;
+
+          const processSseLine = (rawLine: string) => {
+            const trimmed = rawLine.trim();
+            if (!trimmed || !trimmed.startsWith('data:')) return;
+            const payload = trimmed.slice(5).trim();
+            if (payload === '[DONE]') return;
+            let parsedChunk: any = null;
+            try {
+              parsedChunk = JSON.parse(payload);
+            } catch {
+              return;
+            }
+            if (parsedChunk?.model) {
+              resolvedModel = String(parsedChunk.model);
+            }
+            const choice = parsedChunk?.choices?.[0];
+            const delta = choice?.delta;
+            const textPiece =
+              typeof delta?.content === 'string' && delta.content.length > 0
+                ? delta.content
+                : typeof choice?.message?.content === 'string' && choice.message.content.length > 0
+                ? choice.message.content
+                : '';
+            if (textPiece) {
+              fullContent += textPiece;
+              writeChunk({ type: 'delta', content: textPiece });
+            }
+          };
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+            for (const line of lines) {
+              processSseLine(line);
             }
           }
-        }
 
-        if (fullContent.trim()) {
-          writeChunk({ type: 'done', model: resolvedModel, content: fullContent.trim() });
-          return res.end();
+          if (buffer.trim()) {
+            processSseLine(buffer);
+          }
+
+          // Fallback non-streaming retry if SSE completed with empty text
+          if (!fullContent.trim()) {
+            const fallbackRes = await fetchXplChatCompletion(
+              {
+                model,
+                messages: [
+                  { role: 'system', content: prepared.systemPrompt },
+                  ...prepared.sanitizedMessages,
+                ],
+                max_tokens: 8192,
+                temperature: 0.5,
+              },
+              apiKey,
+              requestAbort.signal
+            );
+            if (fallbackRes.ok) {
+              const fallbackJson: any = await fallbackRes.json().catch(() => null);
+              const fallbackReply = String(fallbackJson?.choices?.[0]?.message?.content || '').trim();
+              if (fallbackReply) {
+                fullContent = fallbackReply;
+                writeChunk({ type: 'delta', content: fallbackReply });
+              }
+            } else {
+              const fallbackText = await fallbackRes.text().catch(() => '');
+              let fallbackMessage = fallbackText;
+              try {
+                const parsedError = JSON.parse(fallbackText);
+                fallbackMessage = String(parsedError?.error?.message || fallbackText);
+              } catch {
+                // Keep a plain-text gateway error.
+              }
+              if (fallbackMessage) {
+                lastErrMsg = sanitizeGatewayErrorText(
+                  formatXplGatewayError(fallbackMessage)
+                );
+              }
+              if (fallbackRes.status === 401 || fallbackRes.status === 403) {
+                continue keyLoop;
+              }
+            }
+          }
+
+          if (fullContent.trim()) {
+            writeChunk({ type: 'done', model: resolvedModel, content: fullContent.trim() });
+            return safeEnd();
+          }
+          lastErrMsg = 'AI model did not return text for that prompt. Please try again.';
         }
-        lastErrMsg = 'AI model did not return text for that prompt. Please try again.';
       }
 
       writeChunk({ type: 'error', error: lastErrMsg });
-      return res.end();
+      return safeEnd();
     } catch (err: any) {
       if (err?.name === 'AbortError') {
         if (timedOut) {
@@ -1209,10 +1479,10 @@ async function startServer() {
             error: 'AI response timed out. Please try again.',
           });
         }
-        return res.end();
+        return safeEnd();
       }
       writeChunk({ type: 'error', error: 'Failed to reach AI chat service.' });
-      return res.end();
+      return safeEnd();
     } finally {
       clearInterval(heartbeatTimer);
       clearTimeout(timeoutId);
@@ -1238,57 +1508,64 @@ async function startServer() {
     res.on('close', onClientClose);
 
     try {
-      const apiKey = getXplApiKey();
+      const apiKeys = getXplApiKeyCandidates();
       const models = getXplCandidateModels();
       let lastStatus = 502;
       let lastErrMsg = 'Upstream AI gateway request failed.';
 
-      for (let i = 0; i < models.length; i++) {
-        const model = models[i];
-        const upstreamRes = await fetchXplChatCompletion(
-          {
-            model,
-            messages: [
-              { role: 'system', content: prepared.systemPrompt },
-              ...prepared.sanitizedMessages,
-            ],
-            max_tokens: 8192,
-            temperature: 0.5,
-          },
-          apiKey,
-          requestAbort.signal
-        );
+      keyLoop: for (const apiKey of apiKeys) {
+        for (let i = 0; i < models.length; i++) {
+          const model = models[i];
+          const upstreamRes = await fetchXplChatCompletion(
+            {
+              model,
+              messages: [
+                { role: 'system', content: prepared.systemPrompt },
+                ...prepared.sanitizedMessages,
+              ],
+              max_tokens: 8192,
+              temperature: 0.5,
+            },
+            apiKey,
+            requestAbort.signal
+          );
 
-        const rawText = await upstreamRes.text();
-        let parsed: any = null;
-        try {
-          parsed = JSON.parse(rawText);
-        } catch {
-          parsed = null;
-        }
-
-        if (upstreamRes.ok) {
-          const reply = String(parsed?.choices?.[0]?.message?.content || '').trim();
-          if (reply) {
-            return res.json({
-              reply,
-              model: String(parsed?.model || model),
-              contextLoaded: Boolean(prepared.contextObject),
-              evaluation: req.body?.includeEvaluation ? prepared.contextEvaluation : undefined,
-            });
+          const rawText = await upstreamRes.text();
+          let parsed: any = null;
+          try {
+            parsed = JSON.parse(rawText);
+          } catch {
+            parsed = null;
           }
-          lastStatus = 502;
-          lastErrMsg = 'AI model did not return text for that prompt. Please try again.';
-        } else {
-          lastStatus = upstreamRes.status === 401 || upstreamRes.status === 403 ? 502 : upstreamRes.status;
-          const upstreamMsg = parsed?.error?.message || rawText || `Gateway error (${upstreamRes.status})`;
-          lastErrMsg = sanitizeGatewayErrorText(formatXplGatewayError(String(upstreamMsg)));
-          const retryable =
-            upstreamRes.status === 402 ||
-            upstreamRes.status === 404 ||
-            shouldRetryXplGatewayRequest(upstreamRes.status, String(upstreamMsg));
-          if (!retryable) {
-            break;
+
+          if (upstreamRes.ok) {
+            const reply = String(parsed?.choices?.[0]?.message?.content || '').trim();
+            if (reply) {
+              return res.json({
+                reply,
+                model: String(parsed?.model || model),
+                contextLoaded: Boolean(prepared.contextObject),
+                liveFeedActive: Boolean(prepared.liveFeedActive),
+                liveHeadlinesCount: prepared.liveHeadlinesCount ?? 0,
+                evaluation: req.body?.includeEvaluation ? prepared.contextEvaluation : undefined,
+              });
+            }
+            lastStatus = 502;
+            lastErrMsg = 'AI model did not return text for that prompt. Please try again.';
+          } else {
+            lastStatus = upstreamRes.status === 401 || upstreamRes.status === 403 ? 502 : upstreamRes.status;
+            const upstreamMsg = parsed?.error?.message || rawText || `Gateway error (${upstreamRes.status})`;
+            lastErrMsg = sanitizeGatewayErrorText(formatXplGatewayError(String(upstreamMsg)));
+            if (upstreamRes.status === 401 || upstreamRes.status === 403) {
+              continue keyLoop;
+            }
+            const retryable =
+              upstreamRes.status === 402 ||
+              upstreamRes.status === 404 ||
+              shouldRetryXplGatewayRequest(upstreamRes.status, String(upstreamMsg));
+            if (!retryable) {
+              break keyLoop;
+            }
           }
         }
       }
@@ -1333,13 +1610,18 @@ async function startServer() {
     let latestMatches = 0;
 
     const writeEvent = (payload: unknown) => {
-      if (clientClosed || res.writableEnded) return;
-      lastWriteAt = Date.now();
-      res.write(`${JSON.stringify(payload)}\n`);
+      if (clientClosed || res.writableEnded || res.destroyed) return;
+      try {
+        lastWriteAt = Date.now();
+        res.write(`${JSON.stringify(payload)}\n`);
+      } catch {
+        clientClosed = true;
+        abortController.abort();
+      }
     };
 
     const heartbeatTimer = setInterval(() => {
-      if (clientClosed || res.writableEnded) return;
+      if (clientClosed || res.writableEnded || res.destroyed) return;
       if (Date.now() - lastWriteAt >= 1400) {
         writeEvent({
           type: 'heartbeat',
@@ -1411,8 +1693,12 @@ async function startServer() {
       writeEvent({ type: 'error', error: err.message || 'Internal server error' });
     } finally {
       clearInterval(heartbeatTimer);
-      if (!res.writableEnded) {
-        res.end();
+      if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.end();
+        } catch {
+          // ignore closed socket
+        }
       }
     }
   });
@@ -1920,15 +2206,27 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   }
 
-  const httpServer = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Carbon Trading AI server listening on http://0.0.0.0:${PORT}`);
-    // Pre-warm the whole US stock market directory and SPY/^VIX benchmarks in the background
-    void loadWholeUSStockUniverse().catch(() => {});
-    void fetchMarketBenchmarkData({ timeoutMs: 3200 }).catch(() => {});
+  const httpServer = app.listen(PORT, HOST, () => {
+    console.log(`Carbon Trading AI server listening on http://${HOST}:${PORT}`);
+    // Defer background market directory & benchmark pre-warming until initial startup probes & Vite cold-start settle
+    const warmTimer = setTimeout(() => {
+      void loadWholeUSStockUniverse().catch((err) => {
+        console.warn('Background universe pre-warm warning:', err?.message || err);
+      });
+      void fetchMarketBenchmarkData({ timeoutMs: 3200 }).catch(() => {});
+    }, 2500);
+    warmTimer.unref?.();
+  });
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    console.error(`HTTP server error on ${HOST}:${PORT}:`, err.message || err);
+    process.exit(1);
   });
   httpServer.keepAliveTimeout = 65_000;
   httpServer.headersTimeout = 66_000;
   httpServer.requestTimeout = 0;
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});

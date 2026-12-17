@@ -44,7 +44,21 @@ import {
   GitBranch,
   History,
   Sparkles,
+  Newspaper,
 } from 'lucide-react';
+
+function safeHttpUrl(url?: string): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 interface AnalyzerViewProps {
   initialSymbol?: string;
@@ -561,6 +575,26 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       <BadgeIcon className="w-3 h-3" />
                       {badge?.label}
                     </span>
+                    {data.newsSignal && (
+                      <span
+                        data-testid="signal-mode-badge"
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border inline-flex items-center gap-1 ${
+                          data.newsSignal.alignment === 'NEWS_CATALYST_OVERRIDE'
+                            ? 'bg-amber-500/20 border-amber-500/45 text-amber-200'
+                            : data.newsSignal.mode === 'COMBINED_TECHNICAL_NEWS'
+                            ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                            : 'bg-slate-800/80 border-slate-700 text-slate-300'
+                        }`}
+                        title={data.newsSignal.summary}
+                      >
+                        <Newspaper className="w-2.5 h-2.5 shrink-0" />
+                        {data.newsSignal.alignment === 'NEWS_CATALYST_OVERRIDE'
+                          ? `NEWS OVERRIDE (${data.newsSignal.directNewsCount})`
+                          : data.newsSignal.mode === 'COMBINED_TECHNICAL_NEWS'
+                          ? `TECH + NEWS COMBINED (${data.newsSignal.directNewsCount})`
+                          : 'REGULAR REGIME · NO NEWS'}
+                      </span>
+                    )}
                     {onAskAi && (
                       <button
                         type="button"
@@ -869,6 +903,154 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                   </div>
                   <p className="text-slate-300 leading-relaxed">{activeDesk.riskWarning}</p>
                 </div>
+              </div>
+            )}
+
+            {/* Signal Mode & Live News Fusion Breakdown */}
+            {data.newsSignal && (
+              <div
+                data-testid="news-signal-fusion-card"
+                className={`p-3 rounded-lg border text-[10.5px] font-mono flex flex-col gap-2 ${
+                  data.newsSignal.alignment === 'NEWS_CATALYST_OVERRIDE'
+                    ? 'bg-amber-500/10 border-amber-500/40'
+                    : data.newsSignal.mode === 'COMBINED_TECHNICAL_NEWS'
+                    ? 'bg-cyan-500/5 border-cyan-500/30'
+                    : 'bg-[#0d1017] border-[#202636]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[10px]">
+                    <Newspaper
+                      className={`w-3.5 h-3.5 ${
+                        data.newsSignal.alignment === 'NEWS_CATALYST_OVERRIDE'
+                          ? 'text-amber-300'
+                          : data.newsSignal.mode === 'COMBINED_TECHNICAL_NEWS'
+                          ? 'text-cyan-400'
+                          : 'text-slate-400'
+                      }`}
+                    />
+                    <span
+                      className={
+                        data.newsSignal.alignment === 'NEWS_CATALYST_OVERRIDE'
+                          ? 'text-amber-200'
+                          : data.newsSignal.mode === 'COMBINED_TECHNICAL_NEWS'
+                          ? 'text-cyan-300'
+                          : 'text-slate-300'
+                      }
+                    >
+                      {data.newsSignal.alignment === 'NEWS_CATALYST_OVERRIDE'
+                        ? `Breaking News Override: ${data.newsSignal.reactionLabel || 'Catalyst Drives Signal'}`
+                        : data.newsSignal.mode === 'COMBINED_TECHNICAL_NEWS'
+                        ? `Combined Signal: ${data.newsSignal.reactionLabel || 'Technicals + Live News Catalysts'}`
+                        : 'Signal Regime: Pure Technical Quantitative Regime (No Qualifying Ticker News)'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[9.5px]">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                      Tech Base: {data.newsSignal.technicalSignal} (
+                      {data.newsSignal.technicalScore > 0
+                        ? `+${data.newsSignal.technicalScore}`
+                        : data.newsSignal.technicalScore}
+                      )
+                    </span>
+                    {data.newsSignal.mode === 'COMBINED_TECHNICAL_NEWS' && (
+                      <>
+                        {data.newsSignal.newsImpactLevel && data.newsSignal.newsImpactLevel !== 'NONE' && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded border font-semibold ${
+                              data.newsSignal.newsImpactLevel === 'HIGH'
+                                ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                                : 'bg-slate-800 border-slate-700 text-slate-300'
+                            }`}
+                          >
+                            {data.newsSignal.newsImpactLevel} IMPACT ({data.newsSignal.catalystStrength}/100)
+                          </span>
+                        )}
+                        <span
+                          className={`px-1.5 py-0.5 rounded border ${
+                            data.newsSignal.newsBias === 'BULLISH'
+                              ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                              : data.newsSignal.newsBias === 'BEARISH'
+                              ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                              : 'bg-slate-800 border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          News: {data.newsSignal.newsBias} (
+                          {data.newsSignal.newsScoreDelta > 0
+                            ? `+${data.newsSignal.newsScoreDelta}`
+                            : data.newsSignal.newsScoreDelta}
+                          )
+                        </span>
+                        {typeof data.newsSignal.priceReactionPct === 'number' &&
+                          Math.abs(data.newsSignal.priceReactionPct) >= 1.5 && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded border tabular-nums ${
+                                data.newsSignal.priceReactionPct > 0
+                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                  : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                              }`}
+                            >
+                              Ext Move: {data.newsSignal.priceReactionPct > 0 ? '+' : ''}
+                              {data.newsSignal.priceReactionPct.toFixed(1)}%
+                            </span>
+                          )}
+                        <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-200 font-bold">
+                          Combined: {data.newsSignal.combinedSignal} (
+                          {data.newsSignal.combinedScore > 0
+                            ? `+${data.newsSignal.combinedScore}`
+                            : data.newsSignal.combinedScore}
+                          )
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <p className="text-slate-300 leading-relaxed">{data.newsSignal.summary}</p>
+
+                {data.newsSignal.catalysts.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 pt-1 border-t border-white/5">
+                    {data.newsSignal.catalysts.slice(0, 4).map((item) => {
+                      const safeLink = safeHttpUrl(item.link);
+                      return (
+                        <div
+                          key={item.id}
+                          className="p-2 rounded bg-[#0c0e14]/90 border border-[#202636] flex flex-col gap-1"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[9px]">
+                            <span
+                              className={`px-1 py-0.5 rounded font-bold border ${
+                                item.sentiment === 'BULLISH'
+                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                                  : item.sentiment === 'BEARISH'
+                                  ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                                  : 'bg-slate-800 border-slate-700 text-slate-300'
+                              }`}
+                            >
+                              {item.sentiment} · {item.catalystType}
+                            </span>
+                            <span className="text-slate-400 truncate">
+                              {item.publisher} · {item.publishedAtEt}
+                            </span>
+                          </div>
+                          {safeLink ? (
+                            <a
+                              href={safeLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-slate-200 hover:text-cyan-300 transition-colors leading-snug line-clamp-2 inline-flex items-start gap-1"
+                            >
+                              <span>{item.title}</span>
+                              <ArrowUpRight className="w-3 h-3 shrink-0 mt-0.5 text-cyan-400" />
+                            </a>
+                          ) : (
+                            <span className="text-slate-200 leading-snug line-clamp-2">{item.title}</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 

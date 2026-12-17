@@ -3128,6 +3128,88 @@ test('Projected move matches expectedMovePct, expanding breakouts forecast large
   }
 });
 
+test('Balanced threshold calibration: accepts valid developing/RS-leader setups while keeping chop, blowoffs, and negative-edge blocked', () => {
+  // 1. Idiosyncratic relative-strength leader in RISK_OFF market still qualifies for Sniper if expectancy is positive
+  const rsLeader = makeMockEvaluation({
+    signal: 'STRONG BUY',
+    score: 3,
+    regime: 'DEVELOPING TREND',
+    adx: 12.1,
+    htfAligned: true,
+    htfBias: 'BULLISH',
+    marketContext: { regime: 'RISK_OFF', spyAboveEma200: false, spyEma50Rising: false, vixAboveAvg20: true },
+    relativeStrengthScore: 72,
+    backtest: {
+      ...makeMockEvaluation().backtest,
+      tradesCount: 10,
+      winRate: 56,
+      profitFactor: 1.03,
+      expectancyPct: 0.45,
+      expectancyTStat: 0.35,
+    },
+  });
+  const snLeader = evaluateSniperChecklist(rsLeader);
+  assert.equal(snLeader.checks.trendRegime, true);
+  assert.equal(snLeader.checks.positiveExpectancy, true);
+  assert.equal(snLeader.checks.marketRegimeOk, true);
+  assert.equal(snLeader.sniperQualified, true);
+
+  // 2. Weak beta stock in RISK_OFF with zero idiosyncratic strength must STILL be flagged by marketRegimeOk
+  const weakBetaRiskOff = makeMockEvaluation({
+    signal: 'BUY / BULLISH BIAS',
+    score: 2,
+    marketContext: { regime: 'RISK_OFF', spyAboveEma200: false, spyEma50Rising: false, vixAboveAvg20: true },
+    relativeStrengthScore: 42,
+    relativeStrengthExcessPct: -3.5,
+  });
+  assert.equal(evaluateSniperChecklist(weakBetaRiskOff).checks.marketRegimeOk, false);
+
+  // 3. Healthy expanding continuation passes Min Gain 10% even when P80 MFE sits at ~62% of target, while genuine >5 ATR blowoff fails
+  const healthyContinuation = makeMockEvaluation({
+    signal: 'STRONG BUY',
+    score: 3,
+    price: 112,
+    atr: 2.5,
+    rsi: 64,
+    relVol: 1.5,
+    tpPct: 12,
+    tp2Pct: 18,
+    probabilities: {
+      buyProbability: 70,
+      sellProbability: 14,
+      noTradeProbability: 16,
+      predictedDirection: 'BUY',
+      expectedMovePct: 5.4,
+      projectedPricePct: 10.6,
+      potentialMaxMovePct: 12.8,
+      p50HorizonMfePct: 3.2,
+      p80HorizonMfePct: 6.2,
+      expansionIntensity: 0.48,
+      signalStrength: 74,
+      buyScore: 74,
+      sellScore: 14,
+      noTradeScore: 16,
+      supportingEvidence: [],
+      conflictingEvidence: [],
+    },
+    indicators: [{ close: 112, emaSlow: 103, roc10: 6.8 } as any],
+  });
+  assert.equal(passesPrecisionFilter(healthyContinuation, { targetProfitPct: 10 }), true);
+
+  // 4. Genuine losing/negative expectancy strategy remains blocked from Sniper
+  const negativeExpectancy = makeMockEvaluation({
+    backtest: {
+      ...makeMockEvaluation().backtest,
+      tradesCount: 12,
+      winRate: 42,
+      profitFactor: 0.91,
+      expectancyPct: -0.4,
+      expectancyTStat: -0.25,
+    },
+  });
+  assert.equal(evaluateSniperChecklist(negativeExpectancy).checks.positiveExpectancy, false);
+});
+
 
 
 

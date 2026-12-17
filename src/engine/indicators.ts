@@ -2680,24 +2680,24 @@ export function computeBarSignalAt(
   const volCtrlAnyBear = !hasRealVolume || isDaytrade || volRating <= 9;
   const macroHeadroomStrongBull =
     row.emaSlow === undefined ||
-    distEma200Atr <= 3.9 ||
-    (distEma21Atr <= 2.6 && rsi <= 76 && volRating <= 6) ||
-    (clampedRaw >= 3.2 &&
-      distEma21Atr <= 3.1 &&
-      rsi <= 76 &&
+    distEma200Atr <= 4.4 ||
+    (distEma21Atr <= 2.9 && rsi <= 77 && volRating <= 7) ||
+    (clampedRaw >= 3.0 &&
+      distEma21Atr <= 3.2 &&
+      rsi <= 77 &&
       volRating <= 7);
   const macroHeadroomBear =
     row.emaSlow === undefined ||
-    distEma200Atr >= -3.6 ||
-    (distEma21Atr >= -2.6 && rsi >= 33 && volRating <= 6) ||
-    (clampedRaw <= -3.0 && distEma21Atr >= -3.1 && rsi >= 32 && volRating <= 7);
+    distEma200Atr >= -4.0 ||
+    (distEma21Atr >= -2.9 && rsi >= 31 && volRating <= 7) ||
+    (clampedRaw <= -2.8 && distEma21Atr >= -3.2 && rsi >= 30 && volRating <= 7);
 
   const bullRevStrong = bullRevHits >= 3 || (bullRevHits >= 2 && macdBullRev);
   const bearRevStrong = bearRevHits >= 3 || (bearRevHits >= 2 && macdBearRev);
   const adxStrongBullOk =
-    adx >= 12 || ((bbSqueeze || row.brkUp || bullRevHits >= 2 || donBullTrend) && adx >= 9);
+    adx >= 10.5 || ((bbSqueeze || row.brkUp || bullRevHits >= 2 || donBullTrend) && adx >= 8);
   const adxStrongBearOk =
-    adx >= 13 || ((bbSqueeze || row.brkDn || bearRevHits >= 2 || donBearTrend) && adx >= 10);
+    adx >= 11.5 || ((bbSqueeze || row.brkDn || bearRevHits >= 2 || donBearTrend) && adx >= 8.5);
   const diBullOk = diSpread >= -6 || bullRevStrong || donBullTrend || clampedRaw >= 3.0;
   const diBearOk = diSpread <= 4 || bearRevStrong || donBearTrend || clampedRaw <= -3.0;
   const bullTrendFrameOk =
@@ -2745,12 +2745,12 @@ export function computeBarSignalAt(
     efficiencyRatio >= 0.12 || Boolean(row.brkDn || bbSqueeze || bearRevHits >= 2 || structure?.inSupplyZone || clampedRaw <= -3.2);
 
   const bullMomOk = isDaytrade
-    ? distEma21Atr <= 1.85 && rsi <= 73 && (rsi >= 39 || bullRevStrong || Boolean(structure?.inDemandZone))
-    : rsi >= 48 ||
-      (clampedRaw >= 2.4 && ema21CtrlBull && rsi >= 42) ||
-      Boolean(row.brkUp && distEma21Atr <= 2.35 && (!hasRealVolume || relVol >= 0.9)) ||
-      (bullRevStrong && rsi >= 43) ||
-      (bbSqueeze && rsi >= 46);
+    ? distEma21Atr <= 1.95 && rsi <= 75 && (rsi >= 38 || bullRevStrong || Boolean(structure?.inDemandZone))
+    : rsi >= 45 ||
+      (clampedRaw >= 2.2 && ema21CtrlBull && rsi >= 41) ||
+      Boolean(row.brkUp && distEma21Atr <= 2.5 && (!hasRealVolume || relVol >= 0.85)) ||
+      (bullRevStrong && rsi >= 41) ||
+      (bbSqueeze && rsi >= 44);
   const calmHighQualBull =
     volCtrlStrongBull &&
     macroHeadroomStrongBull &&
@@ -2761,10 +2761,10 @@ export function computeBarSignalAt(
     bullTrendFrameOk &&
     bullMomOk &&
     (isDaytrade || row.emaSlow === undefined || price > row.emaSlow || ema200CrossBull || bullRevStrong) &&
-    (isDaytrade || (row.roc10 ?? 0) < 15.0 || bullRevStrong || (!hasRealVolume || relVol >= 1.25)) &&
-    (htfBias !== 'BEARISH' || reversalOverride || clampedRaw >= 1.85) &&
-    rsi <= 78 &&
-    nonMinorWarnCount <= (clampedRaw >= 2.8 ? 6 : 5);
+    (isDaytrade || (row.roc10 ?? 0) < 16.5 || bullRevStrong || (!hasRealVolume || relVol >= 1.2)) &&
+    (htfBias !== 'BEARISH' || reversalOverride || clampedRaw >= 1.75) &&
+    rsi <= 79 &&
+    nonMinorWarnCount <= (clampedRaw >= 2.5 ? 7 : 6);
 
   const bearRiskOnCounter =
     !isDaytrade &&
@@ -2774,8 +2774,8 @@ export function computeBarSignalAt(
     !(row.emaSlow !== undefined && price < row.emaSlow && clampedRaw <= -1.75 && rsi >= 32);
 
   const bearRsiFloorOk = isDaytrade
-    ? rsi >= 32
-    : rsi >= 32 || Boolean((row.brkDn || clampedRaw <= -2.2) && rsi >= 28);
+    ? rsi >= 30
+    : rsi >= 30 || Boolean((row.brkDn || clampedRaw <= -2.0) && rsi >= 26);
   const highQualBear =
     volCtrlStrongBear &&
     macroHeadroomBear &&
@@ -2789,19 +2789,19 @@ export function computeBarSignalAt(
     !sellMacroCapitulationTrap &&
     !bearCounterMacroRisk &&
     (row.emaSlow === undefined || price <= row.emaSlow || bearRevHits >= 2 || reversalOverride) &&
-    (htfBias !== 'BULLISH' || reversalOverride || clampedRaw <= -1.85) &&
+    (htfBias !== 'BULLISH' || reversalOverride || clampedRaw <= -1.75) &&
     bearRsiFloorOk &&
-    rsi <= 65 &&
-    nonMinorWarnCount <= (clampedRaw <= -2.8 ? 6 : 5);
+    rsi <= 67 &&
+    nonMinorWarnCount <= (clampedRaw <= -2.5 ? 7 : 6);
 
   const anyBuyAdxOk =
-    adx >= 9 ||
+    adx >= 8 ||
     ((row.brkUp || bbSqueeze || bullRevHits >= 2 || Boolean(structure?.inDemandZone) || donBullTrend) &&
-      adx >= 6);
+      adx >= 5.5);
   const anySellAdxOk =
-    adx >= 10 ||
+    adx >= 9 ||
     ((row.brkDn || bbSqueeze || bearRevHits >= 2 || Boolean(structure?.inSupplyZone) || donBearTrend) &&
-      adx >= 7);
+      adx >= 6.5);
   const sellRiskOnAboveEma200 =
     bearRiskOnCounter &&
     bearRevHits < 2 &&
@@ -2876,7 +2876,7 @@ export function computeBarSignalAt(
     blockPrematureBullByPoc &&
     (signal === 'STRONG BUY' || signal === 'BUY / BULLISH BIAS') &&
     !trendTrioBull &&
-    clampedRaw < 1.05
+    clampedRaw < 0.80
   ) {
     signal = 'NEUTRAL / WAIT';
     finalScore = 0;
@@ -2886,7 +2886,7 @@ export function computeBarSignalAt(
     (signal === 'STRONG SELL' || signal === 'SELL / BEARISH BIAS') &&
     !trendTrioBear &&
     !(row.emaSlow !== undefined && price < row.emaSlow && ema1Below9) &&
-    clampedRaw > -1.05
+    clampedRaw > -0.80
   ) {
     signal = 'NEUTRAL / WAIT';
     finalScore = 0;
@@ -5397,16 +5397,17 @@ function runEvaluationPipeline(
         `Signal Reconciled BEARISH (${overextBullFlip ? 'parabolic exhaustion' : 'below EMA200 roll'}, Raw Score ${snap.rawScore.toFixed(1)})`
       );
     } else {
-      const volConfirmedMomentum = !hasRealVolume || lastRelVol >= 1.2 || bbSqueeze;
+      const volConfirmedMomentum = !hasRealVolume || lastRelVol >= 1.15 || bbSqueeze;
       const capExtendedBull =
-        ((distEma200AtrDir > (volConfirmedMomentum ? 4.6 : 4.2) && lastRsi > (volConfirmedMomentum ? 74 : 68)) ||
-          (roc10Dir > (volConfirmedMomentum ? 15.0 : 12.0) && distEma21AtrDir > 2.4)) &&
-        !(distEma200AtrDir <= 4.1 && snap.rawScore >= 1.8 && tallyMargin >= 4);
+        ((distEma200AtrDir > (volConfirmedMomentum ? 5.2 : 4.7) && lastRsi > (volConfirmedMomentum ? 76 : 71)) ||
+          (roc10Dir > (volConfirmedMomentum ? 17.5 : 14.5) && distEma21AtrDir > 2.7)) &&
+        !(distEma200AtrDir <= 4.6 && snap.rawScore >= 1.65 && tallyMargin >= 4);
       const isStrongBull =
         hasTrendEnergy &&
         !capExtendedBull &&
         ((tallyMargin >= 2 && winningSignalCount >= 3) ||
-          (snap.rawScore >= 0.65 && tallyMargin >= 1 && winningSignalCount >= 4));
+          (snap.rawScore >= 0.65 && tallyMargin >= 1 && winningSignalCount >= 4) ||
+          (snap.rawScore >= 1.05 && tallyMargin >= 1 && winningSignalCount >= 3));
       const moderateBull = mlReliable && mlMetrics.oosAccuracy >= 68 && pureMlEdge <= -35;
       if (isStrongBull && !moderateBull) {
         snap.score = Math.min(5, Math.max(3, Math.round(winningSignalCount * 0.55)));
@@ -5444,19 +5445,20 @@ function runEvaluationPipeline(
       const aboveEmaSlowCap =
         lastRow.emaSlow !== undefined &&
         price > lastRow.emaSlow &&
-        !(lastRow.brkDn && lastRelVol >= 1.2) &&
-        tallyMargin < 4 &&
-        snap.rawScore > -1.5;
+        !(lastRow.brkDn && lastRelVol >= 1.15) &&
+        tallyMargin < 3 &&
+        snap.rawScore > -1.15;
       const deepOversoldCap =
-        distEma200AtrDir < -3.6 &&
-        lastRsi < 36 &&
-        !(lastRow.brkDn && lastRelVol >= 1.2 && lastAdx >= 20 && distEma200AtrDir >= -5.0);
+        distEma200AtrDir < -4.0 &&
+        lastRsi < 34 &&
+        !(lastRow.brkDn && lastRelVol >= 1.15 && lastAdx >= 18 && distEma200AtrDir >= -5.2);
       const isStrongBear =
         hasTrendEnergy &&
         !aboveEmaSlowCap &&
         !deepOversoldCap &&
         ((tallyMargin >= 2 && winningSignalCount >= 3) ||
-          (snap.rawScore <= -0.65 && tallyMargin >= 1 && winningSignalCount >= 4));
+          (snap.rawScore <= -0.65 && tallyMargin >= 1 && winningSignalCount >= 4) ||
+          (snap.rawScore <= -1.05 && tallyMargin >= 1 && winningSignalCount >= 3));
       const moderateBear = mlReliable && mlMetrics.oosAccuracy >= 68 && pureMlEdge >= 35;
       if (isStrongBear && !moderateBear) {
         snap.score = -Math.min(5, Math.max(3, Math.round(winningSignalCount * 0.55)));
@@ -5467,6 +5469,26 @@ function runEvaluationPipeline(
       }
       snap.reasons.push(
         `Signal Comparison: ${signalTally.bearishCount} Bearish vs ${signalTally.bullishCount} Bullish (${signalTally.neutralCount} Neutral)`
+      );
+    }
+  } else if (
+    regimeAnalysis.coarseRegime !== 'CHOPPY / RANGE' &&
+    hasTrendEnergy &&
+    Math.abs(snap.rawScore) >= 1.15
+  ) {
+    if (snap.rawScore >= 1.15) {
+      snap.score = 1;
+      snap.signal = 'BUY / BULLISH BIAS';
+      effectiveProbBull = Math.max(signalTally.bullishCount + 1, signalTally.bearishCount + 1);
+      snap.reasons.push(
+        `Signal Tie-Break BULLISH (${signalTally.bullishCount}v${signalTally.bearishCount} tally, Raw Score +${snap.rawScore.toFixed(1)})`
+      );
+    } else {
+      snap.score = -1;
+      snap.signal = 'SELL / BEARISH BIAS';
+      effectiveProbBear = Math.max(signalTally.bearishCount + 1, signalTally.bullishCount + 1);
+      snap.reasons.push(
+        `Signal Tie-Break BEARISH (${signalTally.bearishCount}v${signalTally.bullishCount} tally, Raw Score ${snap.rawScore.toFixed(1)})`
       );
     }
   } else {

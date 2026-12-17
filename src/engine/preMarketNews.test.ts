@@ -6,6 +6,7 @@ import {
   classifyNewsSentiment,
   computeCatalystScore,
   filterAndSortPreMarketNews,
+  isGenericSyndicatedListicle,
 } from './preMarketNews';
 import { zonedToEpochMs } from './timeTravel';
 import { PreMarketNewsItem } from '../types/premarketNews';
@@ -51,6 +52,25 @@ test('classifyCatalystType, sentiment, and scoring accurately rank pre-market ca
   );
   assert.equal(classifyNewsSentiment('Stock surges after record earnings beat and upgrade'), 'BULLISH');
   assert.equal(classifyNewsSentiment('Shares plunge as company cuts forecast and warns of recall'), 'BEARISH');
+  assert.equal(
+    classifyNewsSentiment('CRWV price target adjusted to $85 from $105 at Roth Capital'),
+    'BEARISH'
+  );
+  assert.equal(
+    classifyNewsSentiment('CRWV price target raised to $130 from $95 at Barclays'),
+    'BULLISH'
+  );
+  assert.equal(
+    classifyNewsSentiment('Analyst trims fair value estimate on high debt load'),
+    'BEARISH'
+  );
+  assert.equal(
+    isGenericSyndicatedListicle(
+      'Global AI Cloud Market Forecast to Grow from $12B Profiling CoreWeave'
+    ),
+    true
+  );
+  assert.equal(isGenericSyndicatedListicle('CoreWeave Signs $4B AI Infrastructure Lease'), false);
 
   const preScore = computeCatalystScore({
     catalystType: 'FDA / CLINICAL',
@@ -163,4 +183,27 @@ test('filterAndSortPreMarketNews enforces strict pre-market vs before-open filte
   });
   assert.equal(strictPre.length, 1);
   assert.equal(strictPre[0].symbol, 'NVDA');
+});
+
+test('recognizes breaking regulatory, offering, layoffs, and contract deal reaction phrases', () => {
+  assert.equal(
+    classifyCatalystType('Biotech jumps after FDA clears rare disease drug therapy'),
+    'FDA / CLINICAL'
+  );
+  assert.equal(
+    classifyNewsSentiment('Biotech jumps after FDA clears rare disease drug therapy'),
+    'BULLISH'
+  );
+  assert.equal(
+    classifyNewsSentiment('Company announces secondary offering and layoffs; shares tumble'),
+    'BEARISH'
+  );
+  assert.equal(
+    classifyCatalystType('CRWV secures multi-year deal with hyperscaler'),
+    'CONTRACT / PRODUCT'
+  );
+  assert.equal(
+    classifyNewsSentiment('CRWV secures multi-year deal with hyperscaler'),
+    'BULLISH'
+  );
 });
