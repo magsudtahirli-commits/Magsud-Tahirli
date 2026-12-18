@@ -57,29 +57,6 @@ export function stripMarkdownForSpeech(markdown: string): string {
   return text.trim();
 }
 
-export function pickPreferredSpeechVoice<T extends Pick<SpeechSynthesisVoice, 'name' | 'lang'>>(
-  voices: readonly T[]
-): T | null {
-  const preferredNames = [
-    'Microsoft Guy',
-    'Microsoft David',
-    'Google UK English Male',
-    'Google US English',
-    'Daniel',
-    'Alex',
-  ];
-  for (const target of preferredNames) {
-    const match = voices.find((voice) => voice.name.toLowerCase().includes(target.toLowerCase()));
-    if (match) return match;
-  }
-  return (
-    voices.find((voice) => voice.lang.toLowerCase() === 'en-us') ||
-    voices.find((voice) => voice.lang.toLowerCase().startsWith('en')) ||
-    voices[0] ||
-    null
-  );
-}
-
 /**
  * Splits spoken text into sentence-aware chunks so browser speechSynthesis never
  * truncates long responses mid-sentence.

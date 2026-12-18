@@ -1693,7 +1693,7 @@ async function startServer() {
               precisionMode: 'standard',
               targetProfitPct: discoveryIntent.targetProfitPct,
               maxRiskPct: 0,
-              maxAnalyze: discoveryIntent.wantsDeeperScan ? 1000 : 600,
+              maxAnalyze: discoveryIntent.wantsDeeperScan ? 600 : 320,
               chunkMs: 6000,
             },
             (analyzed, total) => {
@@ -1830,7 +1830,7 @@ async function startServer() {
           precisionMode: 'standard',
           targetProfitPct: discoveryIntent.targetProfitPct,
           maxRiskPct: 0,
-          maxAnalyze: discoveryIntent.wantsDeeperScan ? 1000 : 600,
+          maxAnalyze: discoveryIntent.wantsDeeperScan ? 600 : 320,
           chunkMs: 1200,
         });
         nearMissSetups = fallbackRows
@@ -1920,7 +1920,6 @@ async function startServer() {
     const systemPromptParts = [
       asOfBlock ? asOfBlock.trim() : `Current Live Time: ${currentEt.etLabel} (US Market Session: ${currentEt.marketSession})`,
       'You are Maqsud AI, a helpful, intelligent, general-purpose AI assistant (like ChatGPT) equipped with live real-time market data, complete US stock market coverage, live gainers/losers/actives, and real-time financial/world news feeds.',
-      'Use a polished, professional, courteous tone. Address the user as "sir" occasionally when it feels natural, but not in every reply or sentence.',
       `Whole Stock Market Coverage Active: You have direct access to ${marketStats.totalSecurities.toLocaleString()} US exchange-listed securities (${marketStats.stocksCount.toLocaleString()} stocks/ADRs + ${marketStats.etfsCount.toLocaleString()} ETFs) across NASDAQ, NYSE, AMEX, and SEC EDGAR (${marketStats.withLivePrice.toLocaleString()} with live prices, ${marketStats.withMarketCap.toLocaleString()} with market caps; live breadth: ${marketStats.advancers.toLocaleString()} advancers vs ${marketStats.decliners.toLocaleString()} decliners; sectors: ${topSectorsLabel}).`,
       'You can answer ANY question on ANY topic—coding, math, science, writing, history, current events, breaking news, whole-market gainers/losers/most active, sector breadth, universe filtering/counting, technical screening, multi-stock comparisons (up to 6 tickers), or individual stocks and trading.',
       'Guidelines:',

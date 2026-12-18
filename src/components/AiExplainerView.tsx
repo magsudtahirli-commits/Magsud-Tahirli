@@ -10,11 +10,7 @@ import { computeProjectedMove } from '../engine/orderExecution';
 import { normalizeSymbol } from '../engine/universe';
 import { safeReadJsonResponse } from '../engine/streamUtils';
 import { asOfPayload, getAsOfMs } from '../engine/timeTravel';
-import {
-  chunkTextForSpeech,
-  pickPreferredSpeechVoice,
-  stripMarkdownForSpeech,
-} from '../engine/voiceUtils';
+import { chunkTextForSpeech, stripMarkdownForSpeech } from '../engine/voiceUtils';
 import { useTimeTravel } from './TimeTravelPanel';
 import {
   AlertTriangle,
@@ -489,8 +485,29 @@ export const AiExplainerView: React.FC<AiExplainerViewProps> = ({
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
     const voices = window.speechSynthesis.getVoices();
     if (!voices || voices.length === 0) return null;
-    preferredVoiceRef.current = pickPreferredSpeechVoice(voices);
-    return preferredVoiceRef.current;
+    const preferredNames = [
+      'Google US English',
+      'Samantha',
+      'Microsoft Aria',
+      'Microsoft Jenny',
+      'Microsoft Guy',
+      'Aaron',
+      'Alex',
+    ];
+    for (const target of preferredNames) {
+      const match = voices.find((v) => v.name.toLowerCase().includes(target.toLowerCase()));
+      if (match) {
+        preferredVoiceRef.current = match;
+        return match;
+      }
+    }
+    const fallback =
+      voices.find((v) => v.lang.toLowerCase() === 'en-us') ||
+      voices.find((v) => v.lang.toLowerCase().startsWith('en')) ||
+      voices[0] ||
+      null;
+    preferredVoiceRef.current = fallback;
+    return fallback;
   }, []);
 
   useEffect(() => {
@@ -535,8 +552,8 @@ export const AiExplainerView: React.FC<AiExplainerViewProps> = ({
           const utt = new SpeechSynthesisUtterance(chunks[idx]);
           utt.lang = voice?.lang || 'en-US';
           if (voice) utt.voice = voice;
-          utt.rate = 0.96;
-          utt.pitch = 0.9;
+          utt.rate = 1.02;
+          utt.pitch = 1.0;
           utt.onend = () => speakChunk(idx + 1);
           utt.onerror = () => {
             if (token === speechTokenRef.current) setSpeakingId(null);
