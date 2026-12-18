@@ -37,7 +37,11 @@ import { detectMarketRegime } from './regimeDetector';
 import { analyzeMultiTimeframe, resampleCandlesOHLCV } from './mtfAnalyzer';
 import { extractOrthogonalFeaturesAt, runWalkForwardMLPredictor, alignProbabilitiesToSignalTally } from './mlPredictor';
 import { runInstitutionalBacktest } from './backtester';
-import { passesPrecisionFilter, hasHardRiskWarnings } from './precisionFilter';
+import {
+  passesPrecisionFilter,
+  passesTargetProfitMoveGate,
+  hasHardRiskWarnings,
+} from './precisionFilter';
 import {
   estimateCausalCategoryPrior,
   evaluateWeightedIndicatorsAt,
@@ -4904,7 +4908,7 @@ function runEvaluationPipeline(
     const hardThinLiquidityCap =
       market === 'stocks' && lastVolMa !== undefined && lastVolMa > 0 && avgDollarVol < 100_000;
     const trendEnergyReachable =
-      lastAdx >= 8 || Boolean(lastRow.brkUp || lastRow.brkDn) || (bbSqueeze && lastAdx >= 6);
+      lastAdx >= 7 || Boolean(lastRow.brkUp || lastRow.brkDn) || (bbSqueeze && lastAdx >= 5);
     screenerThinLiquidityCap = hardThinLiquidityCap || !trendEnergyReachable;
 
     // ML vote adds at most +1 and directional reconciliation can flip weak or extreme-stretch setups
@@ -5163,10 +5167,10 @@ function runEvaluationPipeline(
         ubP80 !== null && ubP80 !== undefined && Number.isFinite(ubP80) ? ubP80 * 1.28 : 0
       );
       const ubFailTarget =
-        ubEffectiveMax < targetProfitPct ||
-        (ubMax * 0.5 < targetProfitPct * 0.35 && ubExp * 1.15 < targetProfitPct * 0.06);
+        ubEffectiveMax < targetProfitPct * 0.90 ||
+        (ubMax * 0.5 < targetProfitPct * 0.30 && ubExp * 1.15 < targetProfitPct * 0.05);
       const ubRequiredP80 =
-        targetProfitPct * (ubExpInt >= 0.46 ? 0.62 : ubExpInt >= 0.34 ? 0.72 : 0.78);
+        targetProfitPct * (ubExpInt >= 0.44 ? 0.50 : ubExpInt >= 0.30 ? 0.58 : 0.65);
       const ubFailEmpirical =
         ubP80 !== null && ubP80 !== undefined && Number.isFinite(ubP80) && ubP80 < ubRequiredP80;
       if (ubFailTarget || ubFailEmpirical) {
@@ -5370,9 +5374,9 @@ function runEvaluationPipeline(
   const roc10Dir = lastRow.roc10 ?? 0;
 
   const hasTrendEnergy =
-    lastAdx >= 8 ||
+    lastAdx >= 7 ||
     Boolean(lastRow.brkUp || lastRow.brkDn) ||
-    (bbSqueeze && lastAdx >= 6);
+    (bbSqueeze && lastAdx >= 5);
 
   let effectiveProbBull = signalTally.bullishCount;
   let effectiveProbBear = signalTally.bearishCount;
@@ -5384,10 +5388,10 @@ function runEvaluationPipeline(
         (distEma200AtrDir > 4.2 && lastRsi > 66 && snap.rawScore <= -0.5));
     const fallingKnifeFlip =
       lastRow.emaSlow !== undefined &&
-      distEma200AtrDir < -0.5 &&
-      lastRsi < 46 &&
+      distEma200AtrDir < -1.1 &&
+      lastRsi < 42 &&
       tallyMargin <= 2 &&
-      snap.rawScore <= -0.55;
+      snap.rawScore <= -0.85;
 
     if (overextBullFlip || fallingKnifeFlip) {
       snap.score = -1;
@@ -5406,8 +5410,8 @@ function runEvaluationPipeline(
         hasTrendEnergy &&
         !capExtendedBull &&
         ((tallyMargin >= 2 && winningSignalCount >= 3) ||
-          (snap.rawScore >= 0.65 && tallyMargin >= 1 && winningSignalCount >= 4) ||
-          (snap.rawScore >= 1.05 && tallyMargin >= 1 && winningSignalCount >= 3));
+          (snap.rawScore >= 0.50 && tallyMargin >= 1 && winningSignalCount >= 4) ||
+          (snap.rawScore >= 0.90 && tallyMargin >= 1 && winningSignalCount >= 3));
       const moderateBull = mlReliable && mlMetrics.oosAccuracy >= 68 && pureMlEdge <= -35;
       if (isStrongBull && !moderateBull) {
         snap.score = Math.min(5, Math.max(3, Math.round(winningSignalCount * 0.55)));
@@ -5457,8 +5461,8 @@ function runEvaluationPipeline(
         !aboveEmaSlowCap &&
         !deepOversoldCap &&
         ((tallyMargin >= 2 && winningSignalCount >= 3) ||
-          (snap.rawScore <= -0.65 && tallyMargin >= 1 && winningSignalCount >= 4) ||
-          (snap.rawScore <= -1.05 && tallyMargin >= 1 && winningSignalCount >= 3));
+          (snap.rawScore <= -0.50 && tallyMargin >= 1 && winningSignalCount >= 4) ||
+          (snap.rawScore <= -0.90 && tallyMargin >= 1 && winningSignalCount >= 3));
       const moderateBear = mlReliable && mlMetrics.oosAccuracy >= 68 && pureMlEdge >= 35;
       if (isStrongBear && !moderateBear) {
         snap.score = -Math.min(5, Math.max(3, Math.round(winningSignalCount * 0.55)));
@@ -5474,9 +5478,9 @@ function runEvaluationPipeline(
   } else if (
     regimeAnalysis.coarseRegime !== 'CHOPPY / RANGE' &&
     hasTrendEnergy &&
-    Math.abs(snap.rawScore) >= 1.15
+    Math.abs(snap.rawScore) >= 0.70
   ) {
-    if (snap.rawScore >= 1.15) {
+    if (snap.rawScore >= 0.70) {
       snap.score = 1;
       snap.signal = 'BUY / BULLISH BIAS';
       effectiveProbBull = Math.max(signalTally.bullishCount + 1, signalTally.bearishCount + 1);
@@ -5668,9 +5672,9 @@ function runEvaluationPipeline(
     const potMax = probabilities.potentialMaxMovePct ?? Math.max(calibratedAbsMove, structAbs);
     const cappedStructAbs = Math.min(structAbs, potMax * 0.92);
     let unifiedAbs =
-      expIntVal >= 0.42
-        ? 0.55 * calibratedAbsMove + 0.45 * cappedStructAbs
-        : 0.72 * calibratedAbsMove + 0.28 * Math.min(cappedStructAbs, calibratedAbsMove * 1.4);
+      expIntVal >= 0.4
+        ? 0.5 * calibratedAbsMove + 0.5 * cappedStructAbs
+        : 0.58 * calibratedAbsMove + 0.42 * Math.min(cappedStructAbs, calibratedAbsMove * 1.65);
 
     if (activePlan.tpPct !== null && Number.isFinite(activePlan.tpPct) && activePlan.tpPct > 0) {
       unifiedAbs = Math.min(unifiedAbs, activePlan.tpPct);
@@ -5722,74 +5726,25 @@ function runEvaluationPipeline(
         skipScreenerBacktest = true;
       }
     }
-    if (!skipScreenerBacktest && targetProfitPct > 0) {
-      const p80Mfe = probabilities.p80HorizonMfePct;
-      if (
-        calMaxTargetPct < targetProfitPct ||
-        (calProjPct < targetProfitPct * 0.35 && (probabilities.expectedMovePct ?? 0) < targetProfitPct * 0.06)
-      ) {
-        skipScreenerBacktest = true;
-      } else if (p80Mfe !== null && p80Mfe !== undefined && Number.isFinite(p80Mfe)) {
-          const expInt = probabilities.expansionIntensity ?? 0;
-          const requiredP80 =
-            targetProfitPct * (expInt >= 0.46 ? 0.62 : expInt >= 0.34 ? 0.72 : 0.78);
-          const p50Mfe = probabilities.p50HorizonMfePct;
-          if (
-            p80Mfe < requiredP80 ||
-            (p50Mfe !== null &&
-              p50Mfe !== undefined &&
-              Number.isFinite(p50Mfe) &&
-              p50Mfe < targetProfitPct * 0.28 &&
-              expInt < 0.38) ||
-            (targetProfitPct >= 10 &&
-              (expInt < 0.22 ||
-                (calProjPct < targetProfitPct * 0.30 &&
-                  (probabilities.expectedMovePct ?? 0) < targetProfitPct * 0.08 &&
-                  expInt < 0.25)))
-          ) {
-            skipScreenerBacktest = true;
-          }
-      }
-      if (
-        !skipScreenerBacktest &&
-        targetProfitPct >= 8 &&
-        reconciledDirection !== 'NO TRADE' &&
-        (probabilities.expectedMovePct ?? 0) < targetProfitPct * 0.65 &&
-        !(
-          targetProfitPct >= 10 &&
-          p80Mfe !== null &&
-          p80Mfe !== undefined &&
-          Number.isFinite(p80Mfe) &&
-          p80Mfe >= targetProfitPct * 0.8 &&
-          probabilities.p50HorizonMfePct !== null &&
-          probabilities.p50HorizonMfePct !== undefined &&
-          Number.isFinite(probabilities.p50HorizonMfePct) &&
-          probabilities.p50HorizonMfePct >= targetProfitPct * 0.3 &&
-          (probabilities.expansionIntensity ?? 0) >= 0.25 &&
-          (probabilities.expectedMovePct ?? 0) >= targetProfitPct * 0.5
-        )
-      ) {
-        const safeAtrEx = lastAtr > 0 ? lastAtr : Math.max(price * 0.015, 1e-6);
-        const dist200Ex = lastRow.emaSlow !== undefined ? (price - lastRow.emaSlow) / safeAtrEx : null;
-        const roc10Ex = lastRow.roc10 ?? 0;
-        if (reconciledDirection === 'BUY') {
-          const freshBreakoutAllowance = lastRelVol >= 1.45 && dist200Ex !== null && dist200Ex <= 3.8;
-          if (
-            (dist200Ex !== null && (dist200Ex > 5.2 || (dist200Ex > 4.4 && lastRsi > 62))) ||
-            roc10Ex > (freshBreakoutAllowance ? 14.5 : 11.5)
-          ) {
-            skipScreenerBacktest = true;
-          }
-        } else if (reconciledDirection === 'SELL') {
-          if (
-            (dist200Ex !== null && (dist200Ex < -4.2 || dist200Ex > 0.8)) ||
-            (lastRsi < 33 && dist200Ex !== null && dist200Ex < -1.5) ||
-            (roc10Ex > 3.5 && dist200Ex !== null && dist200Ex < -1.5)
-          ) {
-            skipScreenerBacktest = true;
-          }
-        }
-      }
+    if (
+      !skipScreenerBacktest &&
+      targetProfitPct > 0 &&
+      !passesTargetProfitMoveGate(
+        {
+          signal: snap.signal,
+          price,
+          atr: lastAtr,
+          rsi: lastRsi,
+          relVol: lastRelVol,
+          tpPct: plan.tpPct,
+          tp2Pct: plan.tp2Pct,
+          probabilities,
+          indicators: [lastRow],
+        },
+        targetProfitPct
+      )
+    ) {
+      skipScreenerBacktest = true;
     }
     if (
       !skipScreenerBacktest &&

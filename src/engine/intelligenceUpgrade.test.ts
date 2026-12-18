@@ -325,8 +325,8 @@ test('2. Calibrated projected move separates expectedMovePct < potentialMaxMoveP
   assert.ok(mlAgree.expectedMovePct > mlOppose.expectedMovePct, 'Aligned ML edge & HTF should yield larger expected move than opposing ML');
 });
 
-// 3. Min Gain accepts evidence-backed projected moves and rejects targets above the forecast ceiling.
-test('3. Screener & PrecisionFilter balance 25% Min Gain with historical move evidence', () => {
+// 3. Target-Profit Enforcement (strictly requires displayed projected gain >= targetProfitPct)
+test('3. Screener & PrecisionFilter strictly require projected gain >= targetProfitPct', () => {
   const candles = makeCandles(200, (i, prev) => {
     const c = 50 + i * 0.3 + Math.sin(i / 5) * 1.6;
     return { o: prev, c, v: 2_500_000 };
@@ -342,17 +342,10 @@ test('3. Screener & PrecisionFilter balance 25% Min Gain with historical move ev
     confidence: 80,
     htfAligned: true,
     volatilityRating: 8,
-    tpPct: 14,
-    tp2Pct: 30,
+    tpPct: 28,
+    tp2Pct: 35,
     slPct: 4,
     riskReward: 3.5,
-    backtest: {
-      ...baseEv.backtest,
-      tradesCount: 8,
-      winRate: 62.5,
-      profitFactor: 1.4,
-      expectancyPct: 1.5,
-    },
     warnings: [],
     falseSignalReport: baseEv.falseSignalReport
       ? { ...baseEv.falseSignalReport, passed: true, rejectionReasons: [], cautionFlags: [], entryTimingLabel: 'OPTIMAL PULLBACK' }
@@ -360,9 +353,9 @@ test('3. Screener & PrecisionFilter balance 25% Min Gain with historical move ev
     probabilities: {
       ...baseEv.probabilities!,
       predictedDirection: 'BUY',
-      expectedMovePct: 25.0,
-      projectedPricePct: 25.0,
-      potentialMaxMovePct: 30.0,
+      expectedMovePct: 26.0,
+      projectedPricePct: 26.0,
+      potentialMaxMovePct: 35.0,
       p80HorizonMfePct: 32.0,
       p50HorizonMfePct: 18.0,
       expansionIntensity: 0.72,
@@ -372,45 +365,27 @@ test('3. Screener & PrecisionFilter balance 25% Min Gain with historical move ev
   assert.equal(
     passesPrecisionFilter(customEv, { precisionMode: 'standard', minWinRate: 0, targetProfitPct: 25 }),
     true,
-    '25% Min Gain must accept STRONG BUY setups with a 25% projected move and 30% max potential'
+    '25% Min Gain must accept STRONG BUY setups with projected gain >= 25%'
   );
   assert.equal(
-    passesPrecisionFilter(customEv, { precisionMode: 'standard', minWinRate: 0, targetProfitPct: 35 }),
+    passesPrecisionFilter(customEv, { precisionMode: 'standard', minWinRate: 0, targetProfitPct: 27 }),
     false,
-    '35% Min Gain must reject setups capped at 30% potential max move'
+    '27% Min Gain must reject setups whose projected gain is only 26%'
   );
 
-  const supportedLowerProjectedMove: EvaluationResult = {
+  const belowProjectedWithHighMax: EvaluationResult = {
     ...customEv,
     probabilities: {
       ...customEv.probabilities!,
-      expectedMovePct: 12.5,
-      projectedPricePct: 15.0,
+      expectedMovePct: 17.5,
+      projectedPricePct: 17.5,
+      potentialMaxMovePct: 35.0,
     },
   };
   assert.equal(
-    passesPrecisionFilter(supportedLowerProjectedMove, {
-      precisionMode: 'standard',
-      minWinRate: 0,
-      targetProfitPct: 25,
-    }),
-    true,
-    'A projected move at 60% of a big-move target may pass with near-target moves and positive backtest expectancy'
-  );
-
-  const smallMoveWithLargeTp2: EvaluationResult = {
-    ...customEv,
-    probabilities: {
-      ...customEv.probabilities!,
-      expectedMovePct: 6.5,
-      projectedPricePct: 6.5,
-      potentialMaxMovePct: 14.0,
-    },
-  };
-  assert.equal(
-    passesPrecisionFilter(smallMoveWithLargeTp2, { precisionMode: 'standard', minWinRate: 0, targetProfitPct: 25 }),
+    passesPrecisionFilter(belowProjectedWithHighMax, { precisionMode: 'standard', minWinRate: 0, targetProfitPct: 25 }),
     false,
-    'Small expected move must be filtered out when requesting 25% Min Gain even with high structural TP2'
+    'Projected gain of 17.5% must be rejected when requesting 25% Min Gain even with 35% potentialMaxMovePct'
   );
 });
 
@@ -714,15 +689,7 @@ test('9. Screener STRONG BUY + 25% min gain returns active high-volatility runne
     };
   });
 
-  const result = evaluateForScreener(candles, 'MOMO25', 'stocks', '1d', 'swing', {
-    wantedCalls: new Set(['STRONG BUY']),
-    minConfidence: 0,
-    minWinRate: 0,
-    minAbsScore: 3,
-    precisionMode: 'standard',
-    targetProfitPct: 25,
-  });
-  const unfilteredRunner = evaluateForScreener(candles, 'MOMO25', 'stocks', '1d', 'swing', {
+  const unfilteredMomo = evaluateForScreener(candles, 'MOMO25', 'stocks', '1d', 'swing', {
     wantedCalls: new Set(['STRONG BUY']),
     minConfidence: 0,
     minWinRate: 0,
@@ -730,17 +697,32 @@ test('9. Screener STRONG BUY + 25% min gain returns active high-volatility runne
     precisionMode: 'standard',
     targetProfitPct: 0,
   });
+  assert.ok(unfilteredMomo !== null, 'Expected high-ATR momentum runner to qualify as STRONG BUY');
+  assert.equal(unfilteredMomo.signal, 'STRONG BUY');
+  const momoProjectedPct = Math.abs(unfilteredMomo.probabilities?.projectedPricePct ?? 0);
+  assert.ok(momoProjectedPct >= 15, `Expected high-volatility runner projected gain >= 15%, got ${momoProjectedPct}%`);
 
-  assert.ok(result !== null, 'A high-capacity, high-expansion runner should pass the 25% big-move scan');
-  assert.ok(
-    Math.abs(result.probabilities?.projectedPricePct ?? 0) >= 25 * 0.6,
-    'Relaxed big-move results must still have a directional projection of at least 60% of Min Gain'
-  );
-  assert.ok(
-    (result.probabilities?.p80HorizonMfePct ?? 0) >= 25 * 0.8,
-    'Relaxed big-move results must retain strong historical upper-tail move capacity'
-  );
-  assert.ok(unfilteredRunner !== null);
+  const passAtProjected = evaluateForScreener(candles, 'MOMO25', 'stocks', '1d', 'swing', {
+    wantedCalls: new Set(['STRONG BUY']),
+    minConfidence: 0,
+    minWinRate: 0,
+    minAbsScore: 3,
+    precisionMode: 'standard',
+    targetProfitPct: Math.floor(momoProjectedPct),
+  });
+  assert.ok(passAtProjected !== null, 'Must pass when Min Gain <= projected gain');
+
+  const rejectAboveProjected = evaluateForScreener(candles, 'MOMO25', 'stocks', '1d', 'swing', {
+    wantedCalls: new Set(['STRONG BUY']),
+    minConfidence: 0,
+    minWinRate: 0,
+    minAbsScore: 3,
+    precisionMode: 'standard',
+    targetProfitPct: Math.ceil(momoProjectedPct) + 1,
+  });
+  assert.equal(rejectAboveProjected, null, 'Must reject when Min Gain exceeds projected gain even if potentialMaxMovePct is higher');
+
+  const result = passAtProjected;
 
   // Slow low-volatility steady grind (typical blue chip ~1.1% daily bars) must pass Min Gain = 0
   // yet be rejected when filtering for big >= 15% moves
@@ -774,8 +756,7 @@ test('9. Screener STRONG BUY + 25% min gain returns active high-volatility runne
 
   // Verify ranker prioritizes high-momentum big movers when targetProfitPct > 0
   assert.ok(
-    computeScreenerRankScore(unfilteredRunner, '2', 15) >
-      computeScreenerRankScore(slowUnfiltered, '2', 15),
+    computeScreenerRankScore(result, '2', 15) > computeScreenerRankScore(slowUnfiltered, '2', 15),
     'Screener ranker should rank volatile big-move breakout above slow blue chip under Min Gain hunting'
   );
 });

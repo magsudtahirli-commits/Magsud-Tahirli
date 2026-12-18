@@ -566,8 +566,8 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
   return (
     <div className="w-full min-w-0 flex flex-col gap-3.5 sm:gap-4">
       {/* Whole-Market Screener Control Console */}
-      <div className="p-3 sm:p-4 bg-[#141720] border border-[#232938] rounded-xl flex flex-col gap-3 shadow-md min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#202534]">
+      <div className="p-3 sm:p-4 bg-[#1E222D] border border-[#2A2E39] rounded-xl flex flex-col gap-3 shadow-md min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#2A2E39]">
           <div className="flex flex-col gap-0.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
@@ -604,7 +604,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
               <button
                 type="button"
                 onClick={handleStartScan}
-                className="px-3.5 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-[11px] font-semibold rounded-lg flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
+                className="px-4 py-1.5 bg-[#2962FF] hover:bg-[#1E53E5] text-white text-[12px] font-semibold rounded-md flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Play className="w-3 h-3 fill-current" />
                 <span>Scan Whole Market</span>
@@ -958,7 +958,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
 
         {/* Live Progress Bar while scanning */}
         {(scanning || (progress.total > 0 && scanStatus)) && (
-          <div className="flex flex-col gap-1 pt-1.5 border-t border-[#202534] text-[10px] font-mono text-slate-400">
+          <div className="flex flex-col gap-1 pt-1.5 border-t border-[#2A2E39] text-[10px] font-mono text-slate-400">
             <div className="flex items-center justify-between text-[10px]">
               <span className="flex items-center gap-1.5">
                 {scanning && <RefreshCw className="w-2.5 h-2.5 text-cyan-400 animate-spin" />}
@@ -971,7 +971,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
             </div>
             <div className="w-full h-1 bg-[#0c0e14] rounded overflow-hidden">
               <div
-                className="h-full bg-gradient-to-r from-cyan-500 to-emerald-500 transition-all duration-200"
+                className="h-full bg-[#2962FF] transition-all duration-200"
                 style={{
                   width: `${progress.total > 0 ? Math.min(100, (progress.analyzed / progress.total) * 100) : 0}%`,
                 }}
@@ -989,7 +989,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
       </div>
 
       {/* Screener Results Section */}
-      <div className="p-3 sm:p-4 bg-[#141720] border border-[#232938] rounded-xl flex flex-col gap-3 min-w-0">
+      <div className="p-3 sm:p-4 bg-[#1E222D] border border-[#2A2E39] rounded-xl flex flex-col gap-3 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <h3 className="text-xs font-semibold text-slate-100 font-mono tracking-wide">
@@ -1000,7 +1000,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
               {selectedVolRatings.length > 0
                 ? ` · Vol ${selectedVolRatings.join(',')}/10`
                 : ''}
-              {targetProfitPct.trim() ? ` · >= +${targetProfitPct}% Target` : ''}
+              {targetProfitPct.trim() ? ` · >= +${targetProfitPct}% Projected Gain` : ''}
             </span>
           </div>
 
@@ -1017,11 +1017,24 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
         </div>
 
         {results.length === 0 ? (
-          <div className="p-6 flex flex-col items-center justify-center gap-2 text-slate-500 font-mono text-[10.5px] text-center">
+          <div className="p-6 flex flex-col items-center justify-center gap-2 text-slate-400 font-mono text-[10.5px] text-center">
             {scanning ? (
               <>
                 <RefreshCw className="w-5 h-5 text-cyan-400 animate-spin" />
                 <span>Evaluating live market data across US exchanges... Matches appear here in real time.</span>
+              </>
+            ) : scanStatus && progress.total > 0 ? (
+              <>
+                <Filter className="w-5 h-5 text-amber-400/80" />
+                <span className="text-slate-200">
+                  No stocks matched every filter ({holdHorizon.shortLabel}
+                  {targetProfitPct.trim() ? ` · >= +${targetProfitPct}% Projected Gain` : ''}).
+                </span>
+                <span className="text-slate-500 max-w-md">
+                  {Number(targetProfitPct) >= 15 && parsedHoldDays <= 21
+                    ? `A +${targetProfitPct}% projected move over ${parsedHoldDays} days requires extreme historical volatility. Try a longer hold (30–60d) or a lower Min Gain (e.g., 10–15%) while keeping projections realistic.`
+                    : 'Try broadening the price range, industry, signal preset, or lowering Min Gain, then scan again.'}
+                </span>
               </>
             ) : (
               <>
@@ -1034,9 +1047,9 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto rounded-lg border border-[#202534] max-h-[420px] overflow-y-auto">
-              <table className="w-full text-left text-[10.5px] font-mono divide-y divide-[#202534]">
-                <thead className="bg-[#0f121a] text-slate-400 text-[9.5px] uppercase tracking-wider sticky top-0 z-10">
+            <div className="overflow-x-auto rounded-lg border border-[#2A2E39] max-h-[420px] overflow-y-auto">
+              <table className="w-full text-left text-[10.5px] font-mono divide-y divide-[#2A2E39]">
+                <thead className="bg-[#181C27] text-slate-400 text-[9.5px] uppercase tracking-wider sticky top-0 z-10">
                   <tr>
                     <th className="py-2 px-2.5">Ticker</th>
                     <th className="py-2 px-2.5">Company / Industry</th>
@@ -1074,7 +1087,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
                         key={`${r.Ticker}-${r.Market}-${idx}`}
                         onClick={() => setSelectedRow(r)}
                         className={`hover:bg-[#151924] cursor-pointer transition-colors ${
-                          selectedRow?.Ticker === r.Ticker ? 'bg-[#181e2b]' : ''
+                          selectedRow?.Ticker === r.Ticker ? 'bg-[#1E222D]' : ''
                         }`}
                       >
                         <td className="py-1.5 px-2.5 font-bold text-white">
@@ -1281,7 +1294,7 @@ export const ScreenerView: React.FC<ScreenerViewProps> = ({
 
         {/* Selected Row Drilldown & Factors */}
         {selectedRow && (
-          <div className="p-3 bg-[#0d1017] border border-[#202534] rounded-lg text-[10.5px] font-mono flex flex-col gap-2">
+          <div className="p-3 bg-[#131722] border border-[#2A2E39] rounded-lg text-[10.5px] font-mono flex flex-col gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-slate-300">
               <span className="font-bold text-white flex flex-wrap items-center gap-1.5">
                 <span>{selectedRow.Ticker}</span>

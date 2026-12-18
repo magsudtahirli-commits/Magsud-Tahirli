@@ -8,6 +8,11 @@ export interface StockUniverseItem {
   Price?: number;
   Volume?: number;
   MarketCap?: number;
+  ChangePct?: number;
+  NetChange?: number;
+  Country?: string;
+  IpoYear?: string;
+  IsEtf?: boolean;
 }
 
 /**
@@ -276,7 +281,7 @@ export function normalizeSymbol(raw: string, _market: MarketType = 'stocks'): st
 }
 
 export function cleanUniverseItems(rawItems: StockUniverseItem[]): StockUniverseItem[] {
-  const seen = new Set<string>();
+  const bySymbol = new Map<string, StockUniverseItem>();
   const cleaned: StockUniverseItem[] = [];
   const warrantNameRegex = /\b(?:warrants?|rights?|units?|preferred shares?|subordinated notes?)\b/i;
 
@@ -289,18 +294,61 @@ export function cleanUniverseItems(rawItems: StockUniverseItem[]): StockUniverse
     const name = (item.Name || '').trim();
     if (warrantNameRegex.test(name)) continue;
 
-    if (seen.has(sym)) continue;
-    seen.add(sym);
+    const sectorClean = (item.Sector || '').trim() || 'Unknown';
+    const industryClean = (item.Industry || '').trim() || 'Unknown';
+    const isEtfFlag = item.IsEtf === true || sectorClean.toLowerCase() === 'etfs';
+    const price = typeof item.Price === 'number' && isFinite(item.Price) && item.Price > 0 ? item.Price : undefined;
+    const volume = typeof item.Volume === 'number' && isFinite(item.Volume) && item.Volume >= 0 ? item.Volume : undefined;
+    const marketCap =
+      typeof item.MarketCap === 'number' && isFinite(item.MarketCap) && item.MarketCap > 0 ? item.MarketCap : undefined;
+    const changePct =
+      typeof item.ChangePct === 'number' && isFinite(item.ChangePct) ? Number(item.ChangePct.toFixed(3)) : undefined;
+    const netChange =
+      typeof item.NetChange === 'number' && isFinite(item.NetChange) ? Number(item.NetChange.toFixed(4)) : undefined;
+    const country = typeof item.Country === 'string' && item.Country.trim() ? item.Country.trim() : undefined;
+    const ipoYear = typeof item.IpoYear === 'string' && item.IpoYear.trim() ? item.IpoYear.trim() : undefined;
 
-    cleaned.push({
+    const existing = bySymbol.get(sym);
+    if (existing) {
+      // Backfill missing metadata/quotes from lower-priority sources without overwriting richer live values
+      if ((existing.Sector === 'Unknown' || existing.Sector === 'SEC Registered' || existing.Sector === 'US Listed') && sectorClean !== 'Unknown') {
+        existing.Sector = sectorClean;
+      }
+      if ((existing.Industry === 'Unknown' || existing.Industry === 'US Public Equity') && industryClean !== 'Unknown') {
+        existing.Industry = industryClean;
+      }
+      if (isEtfFlag && !existing.IsEtf) {
+        existing.IsEtf = true;
+        if (existing.Sector === 'Unknown' || existing.Sector === 'SEC Registered' || existing.Sector === 'US Listed') {
+          existing.Sector = 'ETFs';
+        }
+      }
+      if (existing.Price === undefined && price !== undefined) existing.Price = price;
+      if (existing.Volume === undefined && volume !== undefined) existing.Volume = volume;
+      if (existing.MarketCap === undefined && marketCap !== undefined) existing.MarketCap = marketCap;
+      if (existing.ChangePct === undefined && changePct !== undefined) existing.ChangePct = changePct;
+      if (existing.NetChange === undefined && netChange !== undefined) existing.NetChange = netChange;
+      if (!existing.Country && country) existing.Country = country;
+      if (!existing.IpoYear && ipoYear) existing.IpoYear = ipoYear;
+      continue;
+    }
+
+    const record: StockUniverseItem = {
       Symbol: sym,
       Name: name || sym,
-      Sector: (item.Sector || '').trim() || 'Unknown',
-      Industry: (item.Industry || '').trim() || 'Unknown',
-      Price: typeof item.Price === 'number' && isFinite(item.Price) && item.Price > 0 ? item.Price : undefined,
-      Volume: typeof item.Volume === 'number' && isFinite(item.Volume) && item.Volume >= 0 ? item.Volume : undefined,
-      MarketCap: typeof item.MarketCap === 'number' && isFinite(item.MarketCap) && item.MarketCap > 0 ? item.MarketCap : undefined,
-    });
+      Sector: isEtfFlag && sectorClean === 'Unknown' ? 'ETFs' : sectorClean,
+      Industry: industryClean,
+      ...(price !== undefined ? { Price: price } : {}),
+      ...(volume !== undefined ? { Volume: volume } : {}),
+      ...(marketCap !== undefined ? { MarketCap: marketCap } : {}),
+      ...(changePct !== undefined ? { ChangePct: changePct } : {}),
+      ...(netChange !== undefined ? { NetChange: netChange } : {}),
+      ...(country ? { Country: country } : {}),
+      ...(ipoYear ? { IpoYear: ipoYear } : {}),
+      ...(isEtfFlag ? { IsEtf: true } : {}),
+    };
+    bySymbol.set(sym, record);
+    cleaned.push(record);
   }
 
   return cleaned;
@@ -321,7 +369,7 @@ export interface UniverseLoadResult {
   fetchedAt: number;
 }
 
-const UNIVERSE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes for live network merge
+const UNIVERSE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes so live Nasdaq quotes stay fresh
 const SNAPSHOT_ONLY_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes when only bundled snapshot loaded
 let universeCache: (UniverseLoadResult & { expiresAt?: number }) | null = null;
 let inflightUniverseLoad: Promise<UniverseLoadResult> | null = null;
@@ -351,6 +399,10 @@ async function fetchWholeUniverseFromNasdaqApi(): Promise<StockUniverseItem[] | 
       Price: parseNumberField(r.lastsale),
       Volume: parseNumberField(r.volume),
       MarketCap: parseNumberField(r.marketCap),
+      ChangePct: parseNumberField(r.pctchange),
+      NetChange: parseNumberField(r.netchange),
+      Country: typeof r.country === 'string' && r.country.trim() ? r.country.trim() : undefined,
+      IpoYear: typeof r.ipoyear === 'string' && r.ipoyear.trim() ? r.ipoyear.trim() : undefined,
     }));
 
     const cleaned = cleanUniverseItems(parsed);
@@ -394,6 +446,7 @@ async function fetchWholeUniverseFromNasdaqTrader(): Promise<StockUniverseItem[]
           Name: name,
           Sector: etf === 'Y' ? 'ETFs' : 'US Listed',
           Industry: etf === 'Y' ? 'NASDAQ ETF' : 'NASDAQ Listed',
+          IsEtf: etf === 'Y',
         });
       }
     }
@@ -416,6 +469,7 @@ async function fetchWholeUniverseFromNasdaqTrader(): Promise<StockUniverseItem[]
           Name: name,
           Sector: etf === 'Y' ? 'ETFs' : 'US Listed',
           Industry: etf === 'Y' ? 'NYSE / ARCA ETF' : 'NYSE / AMEX / ARCA',
+          IsEtf: etf === 'Y',
         });
       }
     }
@@ -455,6 +509,10 @@ async function fetchWholeUniverseFromGitHubMirror(): Promise<StockUniverseItem[]
           Price: parseNumberField(r.lastsale),
           Volume: parseNumberField(r.volume),
           MarketCap: parseNumberField(r.marketCap),
+          ChangePct: parseNumberField(r.pctchange),
+          NetChange: parseNumberField(r.netchange),
+          Country: typeof r.country === 'string' && r.country.trim() ? r.country.trim() : undefined,
+          IpoYear: typeof r.ipoyear === 'string' && r.ipoyear.trim() ? r.ipoyear.trim() : undefined,
         });
       }
     }
@@ -632,13 +690,68 @@ export function getCachedUniverseIfReady(): UniverseLoadResult | null {
   return universeCache;
 }
 
-export async function getUniverseSummary(): Promise<{
+let cachedInstantSnapshotStocks: StockUniverseItem[] | null = null;
+
+/**
+ * Ensures the full ~15,600+ US stock market universe is available within `maxWaitMs`.
+ * Returns cached live merge if ready; otherwise races live network directory loading
+ * against the bundled 15,600+ ticker gzip snapshot + US_MARKET_DIRECTORY so callers never stall.
+ */
+export async function ensureWholeUniverseLoaded(maxWaitMs = 2000): Promise<UniverseLoadResult> {
+  if (typeof window !== 'undefined') {
+    return {
+      source: 'fallback',
+      stocks: US_MARKET_DIRECTORY,
+      fetchedAt: Date.now(),
+    };
+  }
+
+  if (
+    universeCache &&
+    universeCache.stocks.length > US_MARKET_DIRECTORY.length &&
+    Date.now() < (universeCache.expiresAt ?? universeCache.fetchedAt + UNIVERSE_CACHE_TTL_MS)
+  ) {
+    return universeCache;
+  }
+
+  const livePromise = loadWholeUSStockUniverse();
+  if (maxWaitMs <= 0) {
+    return livePromise;
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const liveOrTimeout = await Promise.race([
+    livePromise,
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), maxWaitMs);
+      timer.unref?.();
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+
+  if (liveOrTimeout && liveOrTimeout.stocks.length > US_MARKET_DIRECTORY.length) {
+    return liveOrTimeout;
+  }
+
+  if (!cachedInstantSnapshotStocks) {
+    const bundled = await loadBundledWholeUniverseSnapshot();
+    cachedInstantSnapshotStocks =
+      bundled.length > 0 ? cleanUniverseItems([...bundled, ...US_MARKET_DIRECTORY]) : US_MARKET_DIRECTORY;
+  }
+
+  return {
+    source: cachedInstantSnapshotStocks.length > US_MARKET_DIRECTORY.length ? 'whole_market_merged' : 'fallback',
+    stocks: cachedInstantSnapshotStocks,
+    fetchedAt: Date.now(),
+  };
+}
+
+export function summarizeUniverseStocks(loaded: UniverseLoadResult): {
   source: UniverseLoadResult['source'];
   totalStocks: number;
   activeStocks: number;
   sectors: { name: string; count: number }[];
-}> {
-  const loaded = await loadWholeUSStockUniverse();
+} {
   const counts = new Map<string, number>();
   let activeStocks = 0;
   for (const item of loaded.stocks) {
@@ -660,10 +773,110 @@ export async function getUniverseSummary(): Promise<{
   };
 }
 
+export async function getUniverseSummary(): Promise<{
+  source: UniverseLoadResult['source'];
+  totalStocks: number;
+  activeStocks: number;
+  sectors: { name: string; count: number }[];
+}> {
+  const loaded = await loadWholeUSStockUniverse();
+  return summarizeUniverseStocks(loaded);
+}
+
+export function searchUniverseByQuery(
+  query: string,
+  stocks: StockUniverseItem[],
+  limit = 15
+): StockUniverseItem[] {
+  const clean = query.trim().toLowerCase();
+  if (!clean) return [];
+  const upper = clean.toUpperCase();
+  const scored: Array<{ item: StockUniverseItem; rank: number; liq: number }> = [];
+
+  for (const item of stocks) {
+    const sym = item.Symbol.toUpperCase();
+    const nameLower = (item.Name || '').toLowerCase();
+    const sectorLower = (item.Sector || '').toLowerCase();
+    const indLower = (item.Industry || '').toLowerCase();
+
+    let rank = 0;
+    if (sym === upper) rank = 100;
+    else if (sym.startsWith(upper) && upper.length >= 2) rank = 70;
+    else if (nameLower.startsWith(clean)) rank = 60;
+    else if (nameLower.includes(clean)) rank = 45;
+    else if (indLower.includes(clean)) rank = 30;
+    else if (sectorLower.includes(clean)) rank = 20;
+    else continue;
+
+    const liq = (item.Price ?? 0) * (item.Volume ?? 0) + (item.MarketCap ?? 0) * 0.001;
+    scored.push({ item, rank, liq });
+  }
+
+  scored.sort((a, b) => {
+    if (b.rank !== a.rank) return b.rank - a.rank;
+    if (b.liq !== a.liq) return b.liq - a.liq;
+    return a.item.Symbol.localeCompare(b.item.Symbol);
+  });
+
+  return scored.slice(0, Math.max(1, limit)).map((s) => s.item);
+}
+
+const SECTOR_SYNONYM_GROUPS: Record<string, string[]> = {
+  finance: ['finance', 'financials', 'financial'],
+  financials: ['finance', 'financials', 'financial'],
+  materials: ['basic materials', 'materials'],
+  'basic materials': ['basic materials', 'materials'],
+  'communication services': ['telecommunications', 'communication services', 'telecom'],
+  telecommunications: ['telecommunications', 'communication services', 'telecom'],
+  telecom: ['telecommunications', 'communication services', 'telecom'],
+  'health care': ['health care', 'healthcare'],
+  healthcare: ['health care', 'healthcare'],
+  tech: ['technology', 'tech'],
+  technology: ['technology', 'tech'],
+  etf: ['etfs', 'etf'],
+  etfs: ['etfs', 'etf'],
+};
+
+export function isEtfItem(item: StockUniverseItem): boolean {
+  if (item.IsEtf === true) return true;
+  const sec = (item.Sector || '').trim().toLowerCase();
+  return sec === 'etfs' || sec === 'etf';
+}
+
+export function matchesSectorOrKeyword(item: StockUniverseItem, sectorOrKeyword: string): boolean {
+  if (!sectorOrKeyword || sectorOrKeyword === 'ALL' || sectorOrKeyword === 'All Industries') {
+    return true;
+  }
+
+  const kw = sectorOrKeyword.trim().toLowerCase();
+  const s = (item.Sector || '').toLowerCase();
+  const ind = (item.Industry || '').toLowerCase();
+  const name = (item.Name || '').toLowerCase();
+  const sym = item.Symbol.toLowerCase();
+
+  const synonyms = SECTOR_SYNONYM_GROUPS[kw];
+  if (synonyms) {
+    if (kw === 'etf' || kw === 'etfs') {
+      return isEtfItem(item) || /\betf\b/i.test(name);
+    }
+    if (synonyms.some((syn) => s === syn || s.includes(syn) || ind.includes(syn))) {
+      return true;
+    }
+    // Special case: Communication Services also covers internet/streaming/gaming names
+    if (kw === 'communication services') {
+      return /\b(?:internet|media|entertainment|broadcast|cable|streaming|gaming|telephone|wireless)\b/.test(
+        `${ind} ${name}`
+      );
+    }
+    return false;
+  }
+
+  return s.includes(kw) || ind.includes(kw) || name.includes(kw) || sym.includes(kw);
+}
+
 /**
- * Filter universe items by industry / sector keyword or name, matching Python ask_industry logic:
- * sectors = sorted(universe["Sector"].unique())
- * keyword in Sector, Industry, or Name
+ * Filter universe items by industry / sector keyword or name, with full Nasdaq/snapshot synonym support
+ * (e.g., Financials <-> Finance, Materials <-> Basic Materials, Communication Services <-> Telecommunications).
  */
 export function filterUniverseByIndustry(
   items: StockUniverseItem[],
@@ -672,17 +885,373 @@ export function filterUniverseByIndustry(
   if (!sectorOrKeyword || sectorOrKeyword === 'ALL' || sectorOrKeyword === 'All Industries') {
     return items;
   }
+  return items.filter((item) => matchesSectorOrKeyword(item, sectorOrKeyword));
+}
 
-  const kw = sectorOrKeyword.trim().toLowerCase();
+export type WholeMarketSortBy =
+  | 'default'
+  | 'market_cap'
+  | 'volume'
+  | 'dollar_volume'
+  | 'gainers'
+  | 'losers'
+  | 'price_asc'
+  | 'price_desc'
+  | 'symbol'
+  | 'ipo_year';
 
-  return items.filter((item) => {
-    const s = (item.Sector || '').toLowerCase();
-    const ind = (item.Industry || '').toLowerCase();
-    const name = (item.Name || '').toLowerCase();
-    const sym = item.Symbol.toLowerCase();
+export interface WholeMarketQueryFilters {
+  sector?: string;
+  assetType?: 'all' | 'stocks' | 'etfs';
+  keyword?: string;
+  keywords?: string[];
+  minPrice?: number;
+  maxPrice?: number;
+  minMarketCap?: number | null;
+  maxMarketCap?: number | null;
+  minVolume?: number;
+  tickerPrefix?: string | null;
+  country?: string | null;
+  sortBy?: WholeMarketSortBy;
+  limit?: number;
+}
 
-    return s.includes(kw) || ind.includes(kw) || name.includes(kw) || sym.includes(kw);
+export interface WholeMarketQueryResult {
+  totalMatches: number;
+  items: StockUniverseItem[];
+  sectorBreakdown: Array<{ name: string; count: number }>;
+  avgChangePct: number | null;
+}
+
+export function queryWholeMarketUniverse(
+  stocks: StockUniverseItem[],
+  filters: WholeMarketQueryFilters
+): WholeMarketQueryResult {
+  const {
+    sector = 'ALL',
+    assetType = 'all',
+    keyword = '',
+    keywords = [],
+    minPrice = 0,
+    maxPrice = Infinity,
+    minMarketCap = null,
+    maxMarketCap = null,
+    minVolume = 0,
+    tickerPrefix = null,
+    country = null,
+    sortBy = 'default',
+    limit = 25,
+  } = filters;
+
+  const hasPriceFilter = minPrice > 0 || Number.isFinite(maxPrice);
+  const hasMcapFilter = minMarketCap !== null || maxMarketCap !== null;
+  const kwLower = keyword.trim().toLowerCase();
+  const multiKws = keywords.map((k) => k.trim().toLowerCase()).filter(Boolean);
+  const prefixUpper = tickerPrefix ? tickerPrefix.trim().toUpperCase() : '';
+  const countryLower = country ? country.trim().toLowerCase() : '';
+
+  const matched: StockUniverseItem[] = [];
+  const sectorCounts = new Map<string, number>();
+  let changeSum = 0;
+  let changeCount = 0;
+
+  for (const item of stocks) {
+    if (assetType === 'etfs' && !isEtfItem(item)) continue;
+    if (assetType === 'stocks' && isEtfItem(item)) continue;
+
+    if (sector && sector !== 'ALL' && sector !== 'All Industries') {
+      if (!matchesSectorOrKeyword(item, sector)) continue;
+    }
+
+    if (prefixUpper && !item.Symbol.toUpperCase().startsWith(prefixUpper)) continue;
+
+    if (countryLower) {
+      const c = (item.Country || '').toLowerCase();
+      if (!c.includes(countryLower)) continue;
+    }
+
+    if (kwLower || multiKws.length > 0) {
+      const haystack = `${item.Symbol} ${item.Name} ${item.Sector} ${item.Industry}`.toLowerCase();
+      if (kwLower && !haystack.includes(kwLower)) continue;
+      if (multiKws.length > 0 && !multiKws.some((k) => haystack.includes(k))) continue;
+    }
+
+    if (hasPriceFilter) {
+      const px = item.Price;
+      if (px === undefined || px === null || !isFinite(px)) continue;
+      if (px < minPrice || px > maxPrice) continue;
+    }
+
+    if (hasMcapFilter) {
+      const mc = item.MarketCap;
+      if (mc === undefined || mc === null || !isFinite(mc) || mc <= 0) continue;
+      if (minMarketCap !== null && mc < minMarketCap) continue;
+      if (maxMarketCap !== null && mc > maxMarketCap) continue;
+    }
+
+    if (minVolume > 0) {
+      const vol = item.Volume;
+      if (vol === undefined || vol === null || vol < minVolume) continue;
+    }
+
+    if ((sortBy === 'gainers' || sortBy === 'losers') && item.ChangePct === undefined) continue;
+    if (sortBy === 'gainers' && ((item.Price ?? 0) < 0.5 || (item.Volume ?? 0) < 25_000)) continue;
+    if (sortBy === 'losers' && ((item.Price ?? 0) < 0.5 || (item.Volume ?? 0) < 25_000)) continue;
+
+    matched.push(item);
+    const secLabel = item.Sector && item.Sector !== 'Unknown' ? item.Sector : 'Other / Unclassified';
+    sectorCounts.set(secLabel, (sectorCounts.get(secLabel) || 0) + 1);
+    if (typeof item.ChangePct === 'number' && isFinite(item.ChangePct)) {
+      changeSum += item.ChangePct;
+      changeCount++;
+    }
+  }
+
+  matched.sort((a, b) => {
+    switch (sortBy) {
+      case 'market_cap':
+        return (b.MarketCap ?? 0) - (a.MarketCap ?? 0) || (b.Volume ?? 0) - (a.Volume ?? 0);
+      case 'volume':
+        return (b.Volume ?? 0) - (a.Volume ?? 0) || (b.MarketCap ?? 0) - (a.MarketCap ?? 0);
+      case 'dollar_volume':
+        return (b.Price ?? 0) * (b.Volume ?? 0) - (a.Price ?? 0) * (a.Volume ?? 0);
+      case 'gainers':
+        return (b.ChangePct ?? -Infinity) - (a.ChangePct ?? -Infinity);
+      case 'losers':
+        return (a.ChangePct ?? Infinity) - (b.ChangePct ?? Infinity);
+      case 'price_asc':
+        return (a.Price ?? Infinity) - (b.Price ?? Infinity);
+      case 'price_desc':
+        return (b.Price ?? 0) - (a.Price ?? 0);
+      case 'symbol':
+        return a.Symbol.localeCompare(b.Symbol);
+      case 'ipo_year': {
+        const ya = Number(a.IpoYear) || 0;
+        const yb = Number(b.IpoYear) || 0;
+        return yb - ya || (b.MarketCap ?? 0) - (a.MarketCap ?? 0);
+      }
+      case 'default':
+      default: {
+        const scoreA = (a.MarketCap ?? 0) * 0.001 + (a.Price ?? 0) * (a.Volume ?? 0);
+        const scoreB = (b.MarketCap ?? 0) * 0.001 + (b.Price ?? 0) * (b.Volume ?? 0);
+        if (scoreB !== scoreA) return scoreB - scoreA;
+        return a.Symbol.localeCompare(b.Symbol);
+      }
+    }
   });
+
+  const sectorBreakdown = Array.from(sectorCounts.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 12);
+
+  return {
+    totalMatches: matched.length,
+    items: matched.slice(0, Math.max(1, limit)),
+    sectorBreakdown,
+    avgChangePct: changeCount > 0 ? Number((changeSum / changeCount).toFixed(2)) : null,
+  };
+}
+
+export interface WholeMarketSectorStat {
+  name: string;
+  count: number;
+  withPrice: number;
+  avgChangePct: number | null;
+  totalMarketCap: number;
+  advancers: number;
+  decliners: number;
+  topSymbol: string | null;
+  topMarketCap: number;
+}
+
+export interface WholeMarketStats {
+  totalSecurities: number;
+  stocksCount: number;
+  etfsCount: number;
+  withLivePrice: number;
+  withLiveChange: number;
+  withMarketCap: number;
+  advancers: number;
+  decliners: number;
+  unchanged: number;
+  marketCapTiers: {
+    megaOver200B: number;
+    large10BTo200B: number;
+    mid2BTo10B: number;
+    small300MTo2B: number;
+    microUnder300M: number;
+  };
+  priceBuckets: {
+    under5: number;
+    p5To20: number;
+    p20To50: number;
+    p50To100: number;
+    p100To500: number;
+    over500: number;
+  };
+  sectors: WholeMarketSectorStat[];
+  topByMarketCap: StockUniverseItem[];
+  topByVolume: StockUniverseItem[];
+  topByDollarVolume: StockUniverseItem[];
+}
+
+export function computeWholeMarketStats(stocks: StockUniverseItem[]): WholeMarketStats {
+  let etfsCount = 0;
+  let withLivePrice = 0;
+  let withLiveChange = 0;
+  let withMarketCap = 0;
+  let advancers = 0;
+  let decliners = 0;
+  let unchanged = 0;
+
+  const marketCapTiers = {
+    megaOver200B: 0,
+    large10BTo200B: 0,
+    mid2BTo10B: 0,
+    small300MTo2B: 0,
+    microUnder300M: 0,
+  };
+  const priceBuckets = {
+    under5: 0,
+    p5To20: 0,
+    p20To50: 0,
+    p50To100: 0,
+    p100To500: 0,
+    over500: 0,
+  };
+
+  interface MutableSec {
+    count: number;
+    withPrice: number;
+    chgSum: number;
+    chgCount: number;
+    totalMarketCap: number;
+    advancers: number;
+    decliners: number;
+    topSymbol: string | null;
+    topMarketCap: number;
+  }
+  const secMap = new Map<string, MutableSec>();
+
+  const quotedForTop: StockUniverseItem[] = [];
+  const capForTop: StockUniverseItem[] = [];
+
+  for (const item of stocks) {
+    const etf = isEtfItem(item);
+    if (etf) etfsCount++;
+
+    const px = item.Price;
+    const vol = item.Volume ?? 0;
+    const mc = item.MarketCap ?? 0;
+    const chg = item.ChangePct;
+
+    if (typeof px === 'number' && px > 0) {
+      withLivePrice++;
+      if (px < 5) priceBuckets.under5++;
+      else if (px < 20) priceBuckets.p5To20++;
+      else if (px < 50) priceBuckets.p20To50++;
+      else if (px < 100) priceBuckets.p50To100++;
+      else if (px < 500) priceBuckets.p100To500++;
+      else priceBuckets.over500++;
+      if (vol > 0) quotedForTop.push(item);
+    }
+
+    if (typeof chg === 'number' && isFinite(chg)) {
+      withLiveChange++;
+      if (chg > 0.01) advancers++;
+      else if (chg < -0.01) decliners++;
+      else unchanged++;
+    }
+
+    if (mc > 0) {
+      withMarketCap++;
+      capForTop.push(item);
+      if (mc >= 200_000_000_000) marketCapTiers.megaOver200B++;
+      else if (mc >= 10_000_000_000) marketCapTiers.large10BTo200B++;
+      else if (mc >= 2_000_000_000) marketCapTiers.mid2BTo10B++;
+      else if (mc >= 300_000_000) marketCapTiers.small300MTo2B++;
+      else marketCapTiers.microUnder300M++;
+    }
+
+    const secName = item.Sector && item.Sector !== 'Unknown' ? item.Sector : 'Other / Unclassified';
+    let s = secMap.get(secName);
+    if (!s) {
+      s = {
+        count: 0,
+        withPrice: 0,
+        chgSum: 0,
+        chgCount: 0,
+        totalMarketCap: 0,
+        advancers: 0,
+        decliners: 0,
+        topSymbol: null,
+        topMarketCap: 0,
+      };
+      secMap.set(secName, s);
+    }
+    s.count++;
+    if (typeof px === 'number' && px > 0) s.withPrice++;
+    if (typeof chg === 'number' && isFinite(chg)) {
+      s.chgSum += chg;
+      s.chgCount++;
+      if (chg > 0.01) s.advancers++;
+      else if (chg < -0.01) s.decliners++;
+    }
+    if (mc > 0) {
+      s.totalMarketCap += mc;
+      if (mc > s.topMarketCap) {
+        s.topMarketCap = mc;
+        s.topSymbol = item.Symbol;
+      }
+    } else if (!s.topSymbol && (px ?? 0) > 0 && vol > 0) {
+      s.topSymbol = item.Symbol;
+    }
+  }
+
+  const sectors: WholeMarketSectorStat[] = Array.from(secMap.entries())
+    .map(([name, s]) => ({
+      name,
+      count: s.count,
+      withPrice: s.withPrice,
+      avgChangePct: s.chgCount > 0 ? Number((s.chgSum / s.chgCount).toFixed(2)) : null,
+      totalMarketCap: s.totalMarketCap,
+      advancers: s.advancers,
+      decliners: s.decliners,
+      topSymbol: s.topSymbol,
+      topMarketCap: s.topMarketCap,
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  const topByMarketCap = [...capForTop]
+    .sort((a, b) => (b.MarketCap ?? 0) - (a.MarketCap ?? 0))
+    .slice(0, 12);
+
+  const topByVolume = [...quotedForTop]
+    .sort((a, b) => (b.Volume ?? 0) - (a.Volume ?? 0))
+    .slice(0, 12);
+
+  const topByDollarVolume = [...quotedForTop]
+    .sort((a, b) => (b.Price ?? 0) * (b.Volume ?? 0) - (a.Price ?? 0) * (a.Volume ?? 0))
+    .slice(0, 12);
+
+  return {
+    totalSecurities: stocks.length,
+    stocksCount: stocks.length - etfsCount,
+    etfsCount,
+    withLivePrice,
+    withLiveChange,
+    withMarketCap,
+    advancers,
+    decliners,
+    unchanged,
+    marketCapTiers,
+    priceBuckets,
+    sectors,
+    topByMarketCap,
+    topByVolume,
+    topByDollarVolume,
+  };
 }
 
 /**

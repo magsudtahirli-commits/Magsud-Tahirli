@@ -735,7 +735,6 @@ export type WorkspaceTabKind =
   | 'analyzer'
   | 'fundamental_screener'
   | 'fundamental_analyzer'
-  | 'premarket_news'
   | 'ai';
 
 export interface WorkspaceTab {

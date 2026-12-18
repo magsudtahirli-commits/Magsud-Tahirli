@@ -53,7 +53,7 @@ function metricCardClasses(status: FundamentalMetricItem['status']): string {
     case 'negative':
       return 'border-rose-500/35 bg-rose-500/[0.06]';
     default:
-      return 'border-[#232a3b] bg-[#0a0d14]';
+      return 'border-[#232a3b] bg-[#131722]';
   }
 }
 
@@ -73,8 +73,8 @@ function MiniBarChart({
   points,
   valueKey,
   formatVal,
-  positiveColor = '#10b981',
-  negativeColor = '#f43f5e',
+  positiveColor = '#089981',
+  negativeColor = '#F23645',
 }: {
   title: string;
   points: FundamentalHistoryPoint[];
@@ -86,7 +86,7 @@ function MiniBarChart({
   const validPoints = points.filter((p) => typeof p[valueKey] === 'number');
   if (validPoints.length === 0) {
     return (
-      <div className="p-3 rounded-lg bg-[#090c12] border border-[#1f2636] text-[10.5px] font-mono text-slate-500">
+      <div className="p-3 rounded-lg bg-[#131722] border border-[#2A2E39] text-[10.5px] font-mono text-slate-500">
         <div className="text-slate-300 font-bold mb-2">{title}</div>
         <div>Historical series unavailable from filing feed.</div>
       </div>
@@ -97,7 +97,7 @@ function MiniBarChart({
   const maxAbs = Math.max(1e-6, ...values.map((v) => Math.abs(v)));
 
   return (
-    <div className="p-3 rounded-lg bg-[#090c12] border border-[#1f2636] space-y-2 font-mono">
+    <div className="p-3 rounded-lg bg-[#131722] border border-[#2A2E39] space-y-2 font-mono">
       <div className="flex items-center justify-between text-[10.5px]">
         <span className="text-slate-200 font-bold">{title}</span>
         <span className="text-cyan-300 font-bold tabular-nums">
@@ -114,7 +114,7 @@ function MiniBarChart({
               <span className="text-[9px] text-slate-300 tabular-nums truncate w-full text-center">
                 {formatVal(val)}
               </span>
-              <div className="w-full h-20 flex items-end justify-center bg-[#06080d] rounded px-1 py-1 border border-[#171d2a]">
+              <div className="w-full h-20 flex items-end justify-center bg-[#131722] rounded px-1 py-1 border border-[#171d2a]">
                 <div
                   className="w-full rounded-sm transition-all"
                   style={{ height: `${heightPct}%`, backgroundColor: color }}
@@ -135,7 +135,7 @@ const MetricSectionGrid: React.FC<{
   icon: React.ReactNode;
   items: FundamentalMetricItem[];
 }> = ({ title, subtitle, icon, items }) => (
-  <section className="bg-[#0e1118] border border-[#1f2533] rounded-xl p-3.5 sm:p-4 space-y-3">
+  <section className="bg-[#181C27] border border-[#2A2E39] rounded-xl p-3.5 sm:p-4 space-y-3">
     <div className="flex items-center justify-between gap-2 border-b border-[#1b2230] pb-2">
       <div className="flex items-center gap-2">
         {icon}
@@ -254,7 +254,7 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
   return (
     <div className="space-y-4">
       {/* Search Header Bar */}
-      <div className="bg-[#0e1118] border border-[#1f2533] rounded-xl p-3.5 space-y-2.5 shadow-lg">
+      <div className="bg-[#181C27] border border-[#2A2E39] rounded-xl p-3.5 space-y-2.5 shadow-lg">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-xs sm:text-sm font-bold text-white font-mono flex items-center gap-1.5">
@@ -274,7 +274,7 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
                 className={`px-2 py-0.5 rounded text-[10px] font-mono border transition-colors cursor-pointer ${
                   analysis?.symbol === t
                     ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 font-bold'
-                    : 'bg-[#090c12] border-[#22293a] text-slate-400 hover:text-slate-100'
+                    : 'bg-[#131722] border-[#22293a] text-slate-400 hover:text-slate-100'
                 }`}
               >
                 {t}
@@ -284,7 +284,7 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
         </div>
 
         <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-2">
-          <div className="flex-1 min-w-[200px] flex items-center gap-2 bg-[#090c12] border border-[#252e42] rounded-lg px-3 py-1.5">
+          <div className="flex-1 min-w-[200px] flex items-center gap-2 bg-[#131722] border border-[#252e42] rounded-lg px-3 py-1.5">
             <Search className="w-3.5 h-3.5 text-slate-400" />
             <input
               type="text"
@@ -327,7 +327,7 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
           {/* Executive Summary & 100-Point Pillar Score Breakdown */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             {/* Left: Overall Score & Meta */}
-            <div className="bg-[#0e1118] border border-[#1f2533] rounded-xl p-4 space-y-3 flex flex-col justify-between">
+            <div className="bg-[#181C27] border border-[#2A2E39] rounded-xl p-4 space-y-3 flex flex-col justify-between">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
@@ -356,7 +356,7 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
                 </div>
               </div>
 
-              <div className="p-3 rounded-lg bg-[#090c12] border border-[#1f2636] flex items-center justify-between gap-3 font-mono">
+              <div className="p-3 rounded-lg bg-[#131722] border border-[#2A2E39] flex items-center justify-between gap-3 font-mono">
                 <div>
                   <div className="text-[9.5px] text-slate-400 uppercase">Fundamental Quality Score</div>
                   <div className="flex items-baseline gap-2 mt-0.5">
@@ -406,7 +406,7 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
             </div>
 
             {/* Right: 5-Pillar Weighted Score Visualization */}
-            <div className="lg:col-span-2 bg-[#0e1118] border border-[#1f2533] rounded-xl p-4 space-y-3 font-mono">
+            <div className="lg:col-span-2 bg-[#181C27] border border-[#2A2E39] rounded-xl p-4 space-y-3 font-mono">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold text-white flex items-center gap-1.5">
                   <BarChart3 className="w-4 h-4 text-emerald-400" />
@@ -465,7 +465,7 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
           </div>
 
           {/* Historical Performance Charts (Quarterly / Annual) */}
-          <div className="bg-[#0e1118] border border-[#1f2533] rounded-xl p-3.5 sm:p-4 space-y-3">
+          <div className="bg-[#181C27] border border-[#2A2E39] rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h3 className="text-xs font-bold text-white font-mono">
@@ -475,7 +475,7 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
                   Revenue, Free Cash Flow, EPS, and Operating Margin trajectory from SEC &amp; company filings
                 </p>
               </div>
-              <div className="inline-flex rounded-lg bg-[#080a0f] border border-[#22293a] p-0.5 text-[10px] font-mono">
+              <div className="inline-flex rounded-lg bg-[#131722] border border-[#22293a] p-0.5 text-[10px] font-mono">
                 <button
                   type="button"
                   onClick={() => setHistoryMode('QUARTERLY')}
@@ -510,7 +510,7 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
                 points={historySeries}
                 valueKey="freeCashFlow"
                 formatVal={(v) => formatCompactCurrency(v)}
-                positiveColor="#10b981"
+                positiveColor="#089981"
               />
               <MiniBarChart
                 title="Net Income"
@@ -530,7 +530,7 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
           </div>
 
           {/* AI Fundamental Thesis */}
-          <section className="bg-[#0e1118] border border-[#232b3d] rounded-xl p-4 space-y-3 font-mono">
+          <section className="bg-[#181C27] border border-[#2A2E39] rounded-xl p-4 space-y-3 font-mono">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#1c2333] pb-2.5">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-cyan-400" />
@@ -556,7 +556,7 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
               )}
             </div>
 
-            <div className="p-3 rounded-lg bg-[#090c12] border border-[#1e2638] text-xs text-slate-100 font-bold">
+            <div className="p-3 rounded-lg bg-[#131722] border border-[#2A2E39] text-xs text-slate-100 font-bold">
               {analysis.thesis.headline}
             </div>
 
@@ -589,19 +589,19 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[10.5px] text-slate-300">
-              <div className="p-2.5 rounded-lg bg-[#090c12] border border-[#1d2434]">
+              <div className="p-2.5 rounded-lg bg-[#131722] border border-[#1d2434]">
                 <span className="text-cyan-300 font-bold block mb-0.5">Financial Health Assessment</span>
                 {analysis.thesis.financialHealthAssessment}
               </div>
-              <div className="p-2.5 rounded-lg bg-[#090c12] border border-[#1d2434]">
+              <div className="p-2.5 rounded-lg bg-[#131722] border border-[#1d2434]">
                 <span className="text-cyan-300 font-bold block mb-0.5">Earnings Quality &amp; Sustainability</span>
                 {analysis.thesis.earningsSustainability}
               </div>
-              <div className="p-2.5 rounded-lg bg-[#090c12] border border-[#1d2434]">
+              <div className="p-2.5 rounded-lg bg-[#131722] border border-[#1d2434]">
                 <span className="text-cyan-300 font-bold block mb-0.5">Valuation Verdict</span>
                 {analysis.thesis.valuationVerdict}
               </div>
-              <div className="p-2.5 rounded-lg bg-[#090c12] border border-[#1d2434]">
+              <div className="p-2.5 rounded-lg bg-[#131722] border border-[#1d2434]">
                 <span className="text-cyan-300 font-bold block mb-0.5">Competitive Advantage &amp; Moat</span>
                 {analysis.thesis.competitiveAdvantage}
               </div>
@@ -648,8 +648,8 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
 
           {/* Industry Competitor Comparison */}
           {analysis.competitors.length > 0 && (
-            <section className="bg-[#0e1118] border border-[#1f2533] rounded-xl overflow-hidden font-mono">
-              <div className="px-4 py-2.5 border-b border-[#1b2230] bg-[#111520]">
+            <section className="bg-[#181C27] border border-[#2A2E39] rounded-xl overflow-hidden font-mono">
+              <div className="px-4 py-2.5 border-b border-[#1b2230] bg-[#181C27]">
                 <h3 className="text-xs font-bold text-white">INDUSTRY COMPETITOR COMPARISON</h3>
                 <p className="text-[10px] text-slate-400">
                   Live peer benchmarks for {analysis.symbol} — click any competitor row to analyze it deeply
@@ -658,7 +658,7 @@ export const FundamentalAnalyzerView: React.FC<FundamentalAnalyzerViewProps> = (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-[11px]">
                   <thead>
-                    <tr className="bg-[#090c12] border-b border-[#1b2230] text-[9.5px] uppercase text-slate-400">
+                    <tr className="bg-[#131722] border-b border-[#1b2230] text-[9.5px] uppercase text-slate-400">
                       <th className="py-2 px-3">Ticker</th>
                       <th className="py-2 px-3">Company</th>
                       <th className="py-2 px-3 text-right">Price</th>

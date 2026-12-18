@@ -79,8 +79,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     const volumeHeight = chartHeight * 0.22;
     const volumeTop = paddingTop + mainHeight;
 
-    // Clear background
-    ctx.fillStyle = '#0d1017';
+    // Clear background (TradingView dark canvas)
+    ctx.fillStyle = '#131722';
     ctx.fillRect(0, 0, width, height);
 
     // Compute min / max prices in visible window
@@ -140,7 +140,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     const candleWidth = Math.max(2, barWidth * 0.7);
 
     // Grid lines
-    ctx.strokeStyle = '#181e2b';
+    ctx.strokeStyle = '#1E222D';
     ctx.lineWidth = 1;
     const gridSteps = 5;
     ctx.fillStyle = '#64748b';
@@ -444,11 +444,11 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       const vH = d.volume * volScale;
       const y = volumeTop + volumeHeight - vH;
 
-      ctx.fillStyle = isUp ? 'rgba(16, 185, 129, 0.35)' : 'rgba(244, 63, 94, 0.35)';
+      ctx.fillStyle = isUp ? 'rgba(8, 153, 129, 0.38)' : 'rgba(242, 54, 69, 0.38)';
       ctx.fillRect(x, y, candleWidth, vH);
     }
 
-    // Candlesticks
+    // Candlesticks (TradingView teal / coral)
     for (let i = 0; i < visibleData.length; i++) {
       const d = visibleData[i];
       const isUp = d.close >= d.open;
@@ -460,7 +460,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       const yOpen = priceToY(d.open);
       const yClose = priceToY(d.close);
 
-      const color = isUp ? '#10b981' : '#f43f5e';
+      const color = isUp ? '#089981' : '#F23645';
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.2;
 
@@ -478,7 +478,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     }
 
     // Separator between chart and volume
-    ctx.strokeStyle = '#202636';
+    ctx.strokeStyle = '#2A2E39';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, volumeTop);
@@ -504,11 +504,11 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       ctx.setLineDash([]);
 
       // Label on axis
-      ctx.fillStyle = '#0f172a';
+      ctx.fillStyle = '#2962FF';
       ctx.fillRect(chartWidth, hy - 10, paddingRight, 20);
-      ctx.strokeStyle = '#38bdf8';
+      ctx.strokeStyle = '#2962FF';
       ctx.strokeRect(chartWidth, hy - 10, paddingRight, 20);
-      ctx.fillStyle = '#f8fafc';
+      ctx.fillStyle = '#F0F3FA';
       ctx.fillText(formatPrice(hData.close), chartWidth + 5, hy + 4);
     }
   }, [visibleData, height, canvasWidth, showIndicators, fib, vp, entryZone, hoverIndex]);
@@ -536,9 +536,9 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const activeBar = hoverIndex !== null ? visibleData[hoverIndex] : visibleData[visibleData.length - 1];
 
   return (
-    <div className="w-full max-w-full min-w-0 flex flex-col bg-[#141720] border border-[#232938] rounded-xl overflow-hidden shadow-lg">
+    <div className="w-full max-w-full min-w-0 flex flex-col bg-[#131722] border border-[#2A2E39] rounded-lg overflow-hidden">
       {/* Chart Legend & Toggles */}
-      <div className="px-2.5 sm:px-3 py-1.5 bg-[#0f121a] border-b border-[#202534] flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 text-[10px] font-mono min-w-0">
+      <div className="px-3 py-2 bg-[#1E222D] border-b border-[#2A2E39] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono min-w-0">
         {/* Active Bar OHLCV readout */}
         {activeBar && (
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-300 max-w-full text-[10px]">

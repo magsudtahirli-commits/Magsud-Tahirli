@@ -1,6 +1,22 @@
 @import "tailwindcss" source("../src");
 @source "../index.html";
 
+:root {
+  --tv-bg: #131722;
+  --tv-surface: #1E222D;
+  --tv-surface-alt: #181C27;
+  --tv-hover: #2A2E39;
+  --tv-border: #2A2E39;
+  --tv-border-strong: #363A45;
+  --tv-text: #D1D4DC;
+  --tv-text-strong: #F0F3FA;
+  --tv-text-muted: #868993;
+  --tv-blue: #2962FF;
+  --tv-blue-hover: #1E53E5;
+  --tv-teal: #089981;
+  --tv-coral: #F23645;
+}
+
 @layer base {
   html,
   body,
@@ -8,25 +24,28 @@
     max-width: 100%;
     overflow-x: hidden;
     overscroll-behavior-x: none;
+    background-color: var(--tv-bg);
+    color: var(--tv-text);
   }
 
   body {
-    background-color: #06080d;
-    color: #e2e8f0;
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    background-color: #131722;
+    color: #D1D4DC;
+    font-family: 'Manrope', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     touch-action: pan-y;
     -webkit-text-size-adjust: 100%;
   }
 
-  /* Refined focus rings across all interactive controls */
+  /* Refined TradingView blue focus ring */
   button:focus-visible,
   input:focus-visible,
   select:focus-visible,
+  textarea:focus-visible,
   a:focus-visible {
-    outline: 2px solid rgba(34, 211, 238, 0.55);
-    outline-offset: 2px;
+    outline: 2px solid rgba(41, 98, 255, 0.7);
+    outline-offset: 1px;
   }
 
   /* Prevent iOS Safari / Chrome auto-zoom when focusing inputs or selects */
@@ -39,23 +58,23 @@
     }
   }
 
-  /* Sleek obsidian scrollbar */
+  /* Sleek TradingView scrollbar */
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
   }
 
   ::-webkit-scrollbar-track {
-    background: #07090f;
+    background: #131722;
   }
 
   ::-webkit-scrollbar-thumb {
-    background: rgba(148, 163, 184, 0.18);
+    background: #363A45;
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(148, 163, 184, 0.32);
+    background: #4A4F5E;
   }
 }
 
@@ -64,31 +83,17 @@
   touch-action: pan-x pan-y;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-x: contain;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+  scrollbar-width: none;
 }
 
 .scroll-strip-x::-webkit-scrollbar {
-  height: 4px;
-}
-
-.scroll-strip-x::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.scroll-strip-x::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
-  border-radius: 9999px;
-}
-
-.scroll-strip-x::-webkit-scrollbar-thumb:hover {
-  background: rgba(34, 211, 238, 0.45);
+  display: none;
 }
 
 @keyframes tabEnter {
   from {
-    opacity: 0.72;
-    transform: translateY(4px);
+    opacity: 0.78;
+    transform: translateY(3px);
   }
   to {
     opacity: 1;
@@ -97,7 +102,13 @@
 }
 
 .animate-tab-enter {
-  animation: tabEnter 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: tabEnter 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Voice waveform pulse animation for active microphone bars */
+@keyframes voiceBar {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
 }
 
 @media (prefers-reduced-motion: reduce) {

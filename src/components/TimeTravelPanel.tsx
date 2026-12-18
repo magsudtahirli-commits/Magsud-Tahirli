@@ -110,7 +110,7 @@ export default function TimeTravelPanel({
   return (
     <div
       data-testid="time-travel-panel"
-      className="rounded-xl border border-[#2a3347] bg-[#11151f] p-3.5 sm:p-4 text-xs font-mono text-slate-200 space-y-3 shadow-2xl"
+      className="rounded-xl border border-[#363A45] bg-[#11151f] p-3.5 sm:p-4 text-xs font-mono text-slate-200 space-y-3 shadow-2xl"
     >
       <div className="flex items-start justify-between gap-3">
         <div>
@@ -122,7 +122,7 @@ export default function TimeTravelPanel({
             Set the AI, charts, indicators, and screener to any past date and time.
           </div>
         </div>
-        <label className="flex items-center gap-2 cursor-pointer select-none shrink-0 px-2 py-1 rounded bg-[#0c0e14] border border-[#232938]">
+        <label className="flex items-center gap-2 cursor-pointer select-none shrink-0 px-2 py-1 rounded bg-[#0c0e14] border border-[#2A2E39]">
           <span className={`text-[10px] font-bold ${s.enabled ? 'text-amber-300' : 'text-slate-400'}`}>
             {s.enabled ? 'ON' : 'OFF'}
           </span>
@@ -156,7 +156,7 @@ export default function TimeTravelPanel({
               max={todayStr}
               value={s.date}
               onChange={(e) => update({ date: e.target.value })}
-              className="w-full rounded bg-[#0b0e15] border border-[#232938] px-2.5 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-amber-500/60"
+              className="w-full rounded bg-[#181C27] border border-[#2A2E39] px-2.5 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-amber-500/60"
             />
           </label>
           <label className="space-y-1 block">
@@ -168,7 +168,7 @@ export default function TimeTravelPanel({
               data-testid="time-travel-time"
               value={ensureSeconds(s.time)}
               onChange={(e) => update({ time: ensureSeconds(e.target.value) })}
-              className="w-full rounded bg-[#0b0e15] border border-[#232938] px-2.5 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-amber-500/60 tabular-nums"
+              className="w-full rounded bg-[#181C27] border border-[#2A2E39] px-2.5 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-amber-500/60 tabular-nums"
             />
           </label>
           <label className="space-y-1 block">
@@ -178,7 +178,7 @@ export default function TimeTravelPanel({
               data-testid="time-travel-tz"
               value={s.timezone}
               onChange={(e) => update({ timezone: e.target.value as MarketTimezone })}
-              className="w-full rounded bg-[#0b0e15] border border-[#232938] px-2 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-amber-500/60"
+              className="w-full rounded bg-[#181C27] border border-[#2A2E39] px-2 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-amber-500/60"
             >
               {TIMEZONES.map((t) => (
                 <option key={t.value} value={t.value}>
@@ -200,7 +200,7 @@ export default function TimeTravelPanel({
                 className={`px-2 py-1 rounded text-[10.5px] border transition-colors cursor-pointer tabular-nums ${
                   ensureSeconds(s.time) === t
                     ? 'bg-amber-500 text-black font-bold border-amber-400'
-                    : 'bg-[#0b0e15] border-[#232938] text-slate-300 hover:bg-[#192030]'
+                    : 'bg-[#181C27] border-[#2A2E39] text-slate-300 hover:bg-[#192030]'
                 }`}
               >
                 {t}
@@ -214,7 +214,7 @@ export default function TimeTravelPanel({
           {STEPS.map((st) => (
             <span
               key={st.key}
-              className="inline-flex items-center rounded border border-[#232938] bg-[#0b0e15] overflow-hidden"
+              className="inline-flex items-center rounded border border-[#2A2E39] bg-[#181C27] overflow-hidden"
             >
               <button
                 type="button"
@@ -224,7 +224,7 @@ export default function TimeTravelPanel({
               >
                 ◀
               </button>
-              <span className="px-2 py-1 bg-[#141925] text-slate-200 border-x border-[#232938]">{st.label}</span>
+              <span className="px-2 py-1 bg-[#141925] text-slate-200 border-x border-[#2A2E39]">{st.label}</span>
               <button
                 type="button"
                 aria-label={`Step forward ${st.label}`}
@@ -244,7 +244,7 @@ export default function TimeTravelPanel({
         )}
       </div>
 
-      <div className="flex items-center justify-between pt-1 border-t border-[#1f2533]">
+      <div className="flex items-center justify-between pt-1 border-t border-[#2A2E39]">
         <button
           type="button"
           data-testid="time-travel-reset"

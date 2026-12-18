@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'fs';
@@ -23,18 +24,24 @@ import { combineTechnicalAndNewsSignal } from './src/engine/newsSignalEngine.ts'
 import {
   buildCompactFundamentalNewsContext,
   buildCompactLiveFeedContext,
+  buildCompactWholeMarketContext,
   extractNewsSearchTopic,
+  extractWholeMarketQueryIntent,
   isBreakingNewsReactionPrompt,
   isFundamentalNewsQuestion,
   isLiveNewsOrMarketQuestion,
   isTechnicalAnalysisQuestion,
-  resolveSymbolFromText,
+  resolveSymbolsFromText,
 } from './src/engine/aiResearchContext.ts';
 import {
   fetchLiveMarketPulse,
   fetchLiveNewsFeed,
   getEtClockLabel,
 } from './src/engine/liveNewsFeed.ts';
+import {
+  fetchLiveQuotesBatch,
+  fetchLiveWholeMarketMovers,
+} from './src/engine/wholeMarketFeed.ts';
 import {
   formatXplGatewayError,
   shouldRetryXplGatewayRequest,
@@ -52,6 +59,11 @@ import {
   normalizeSymbol,
   getUniverseSummary,
   loadWholeUSStockUniverse,
+  ensureWholeUniverseLoaded,
+  summarizeUniverseStocks,
+  computeWholeMarketStats,
+  queryWholeMarketUniverse,
+  getUniverseCandidates,
   getCachedUniverseIfReady,
   findUniverseItem,
   getAssetIndustry,
@@ -628,10 +640,320 @@ async function startServer() {
   const app = express();
   const { port: PORT, host: HOST } = resolveServerListenConfig();
 
+  app.use('/api/ai/transcribe', express.json({ limit: '8mb' }));
   app.use(express.json());
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, status: 'ready', uptimeSec: Math.round(process.uptime()) });
+  });
+
+  // Server-backed Email/Password authentication (scrypt + HMAC-SHA256 Bearer tokens)
+  const AUTH_SESSION_SECRET = process.env.AUTH_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+  const AUTH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const AUTH_RATE_WINDOW_MS = 5 * 60 * 1000;
+  const AUTH_RATE_MAX_FAILURES = 10;
+  const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const AUTH_DATA_DIR = path.resolve(process.cwd(), '.data');
+  const AUTH_USERS_FILE = path.resolve(AUTH_DATA_DIR, 'auth-users.json');
+
+  interface StoredAuthUser {
+    uid: string;
+    email: string;
+    displayName: string | null;
+    passwordHash: string;
+    createdAt: number;
+  }
+
+  interface AuthTokenPayload {
+    uid: string;
+    email: string;
+    displayName: string | null;
+    exp: number;
+  }
+
+  const failedAuthAttempts = new Map<string, { count: number; resetAt: number }>();
+  const revokedTokens = new Map<string, number>();
+
+  function loadAuthUsers(): Record<string, StoredAuthUser> {
+    try {
+      if (!AUTH_USERS_FILE.startsWith(AUTH_DATA_DIR + path.sep)) return {};
+      if (!fs.existsSync(AUTH_USERS_FILE)) return {};
+      const raw = fs.readFileSync(AUTH_USERS_FILE, 'utf8');
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, StoredAuthUser>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveAuthUsers(users: Record<string, StoredAuthUser>): void {
+    if (!AUTH_USERS_FILE.startsWith(AUTH_DATA_DIR + path.sep)) {
+      throw new Error('Invalid auth storage path.');
+    }
+    fs.mkdirSync(AUTH_DATA_DIR, { recursive: true, mode: 0o700 });
+    const tmpFile = path.resolve(AUTH_DATA_DIR, `auth-users.${process.pid}.${Date.now()}.tmp`);
+    if (!tmpFile.startsWith(AUTH_DATA_DIR + path.sep)) {
+      throw new Error('Invalid temp auth storage path.');
+    }
+    fs.writeFileSync(tmpFile, JSON.stringify(users, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpFile, AUTH_USERS_FILE);
+  }
+
+  function hashPassword(password: string): string {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+    return `${salt}:${derived}`;
+  }
+
+  function verifyPassword(password: string, storedHash: string): boolean {
+    const parts = storedHash.split(':');
+    if (parts.length !== 2) return false;
+    const [salt, keyHex] = parts;
+    if (!salt || !keyHex) return false;
+    const expected = Buffer.from(keyHex, 'hex');
+    const actual = crypto.scryptSync(password, salt, expected.length);
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  }
+
+  function signAuthToken(payload: AuthTokenPayload): string {
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', AUTH_SESSION_SECRET)
+      .update(encoded)
+      .digest('base64url');
+    return `${encoded}.${sig}`;
+  }
+
+  function verifyAuthToken(token: string): AuthTokenPayload | null {
+    const now = Date.now();
+    for (const [k, exp] of revokedTokens.entries()) {
+      if (exp <= now) revokedTokens.delete(k);
+    }
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    if (revokedTokens.has(tokenHash)) return null;
+
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    if (!encoded || !sig) return null;
+    const expectedSig = crypto
+      .createHmac('sha256', AUTH_SESSION_SECRET)
+      .update(encoded)
+      .digest();
+    const actualSig = Buffer.from(sig, 'base64url');
+    if (actualSig.length !== expectedSig.length || !crypto.timingSafeEqual(actualSig, expectedSig)) {
+      return null;
+    }
+    try {
+      const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as AuthTokenPayload;
+      if (!payload || typeof payload.uid !== 'string' || typeof payload.email !== 'string') {
+        return null;
+      }
+      if (typeof payload.exp !== 'number' || payload.exp <= now) return null;
+      return payload;
+    } catch {
+      return null;
+    }
+  }
+
+  function getAuthRateKey(req: express.Request, email: string): string {
+    const ip = (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
+    return `${ip}:${email}`;
+  }
+
+  function isAuthRateLimited(key: string): boolean {
+    const now = Date.now();
+    const entry = failedAuthAttempts.get(key);
+    if (!entry) return false;
+    if (entry.resetAt <= now) {
+      failedAuthAttempts.delete(key);
+      return false;
+    }
+    return entry.count >= AUTH_RATE_MAX_FAILURES;
+  }
+
+  function recordAuthFailure(key: string): void {
+    const now = Date.now();
+    if (failedAuthAttempts.size > 5000) {
+      for (const [k, v] of failedAuthAttempts.entries()) {
+        if (v.resetAt <= now) failedAuthAttempts.delete(k);
+      }
+    }
+    const existing = failedAuthAttempts.get(key);
+    if (!existing || existing.resetAt <= now) {
+      failedAuthAttempts.set(key, { count: 1, resetAt: now + AUTH_RATE_WINDOW_MS });
+    } else {
+      existing.count += 1;
+    }
+  }
+
+  app.post('/api/auth/signup', (req, res) => {
+    try {
+      const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+      const rawName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 80) : '';
+
+      if (!rawEmail || rawEmail.length > 254 || !EMAIL_REGEX.test(rawEmail)) {
+        res.status(400).json({ code: 'INVALID_EMAIL', error: 'Please enter a valid email address.' });
+        return;
+      }
+      if (rawPassword.length < 6) {
+        res.status(400).json({ code: 'WEAK_PASSWORD', error: 'Password must be at least 6 characters long.' });
+        return;
+      }
+      if (rawPassword.length > 128) {
+        res.status(400).json({ code: 'WEAK_PASSWORD', error: 'Password must be 128 characters or fewer.' });
+        return;
+      }
+
+      const users = loadAuthUsers();
+      if (Object.prototype.hasOwnProperty.call(users, rawEmail)) {
+        res.status(409).json({
+          code: 'EMAIL_ALREADY_IN_USE',
+          error:
+            'This email is already registered. You cannot sign up more than once with the same email — please log in instead.',
+        });
+        return;
+      }
+
+      const newUser: StoredAuthUser = {
+        uid: `pwd_${crypto.randomBytes(12).toString('hex')}`,
+        email: rawEmail,
+        displayName: rawName || null,
+        passwordHash: hashPassword(rawPassword),
+        createdAt: Date.now(),
+      };
+      users[rawEmail] = newUser;
+      saveAuthUsers(users);
+
+      const token = signAuthToken({
+        uid: newUser.uid,
+        email: newUser.email,
+        displayName: newUser.displayName,
+        exp: Date.now() + AUTH_TOKEN_TTL_MS,
+      });
+
+      res.status(201).json({
+        token,
+        user: {
+          uid: newUser.uid,
+          email: newUser.email,
+          displayName: newUser.displayName,
+          emailVerified: false,
+        },
+      });
+    } catch {
+      res.status(500).json({ code: 'INTERNAL_ERROR', error: 'Unable to create account right now. Please try again.' });
+    }
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    try {
+      const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+
+      if (!rawEmail || rawEmail.length > 254 || !EMAIL_REGEX.test(rawEmail)) {
+        res.status(400).json({ code: 'INVALID_EMAIL', error: 'Please enter a valid email address.' });
+        return;
+      }
+      if (!rawPassword) {
+        res.status(400).json({ code: 'MISSING_PASSWORD', error: 'Please enter your password.' });
+        return;
+      }
+
+      const rateKey = getAuthRateKey(req, rawEmail);
+      if (isAuthRateLimited(rateKey)) {
+        res.status(429).json({
+          code: 'TOO_MANY_REQUESTS',
+          error: 'Too many failed attempts. Please wait a few minutes and try again.',
+        });
+        return;
+      }
+
+      const users = loadAuthUsers();
+      const user = Object.prototype.hasOwnProperty.call(users, rawEmail) ? users[rawEmail] : undefined;
+      if (!user) {
+        recordAuthFailure(rateKey);
+        res.status(401).json({
+          code: 'USER_NOT_FOUND',
+          error: 'No account found with this email address. Switch to Sign up to create one.',
+        });
+        return;
+      }
+
+      if (!verifyPassword(rawPassword, user.passwordHash)) {
+        recordAuthFailure(rateKey);
+        res.status(401).json({
+          code: 'WRONG_PASSWORD',
+          error: 'Wrong password for this email address. Please try again.',
+        });
+        return;
+      }
+
+      failedAuthAttempts.delete(rateKey);
+      const token = signAuthToken({
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        exp: Date.now() + AUTH_TOKEN_TTL_MS,
+      });
+
+      res.json({
+        token,
+        user: {
+          uid: user.uid,
+          email: user.email,
+          displayName: user.displayName,
+          emailVerified: false,
+        },
+      });
+    } catch {
+      res.status(500).json({ code: 'INTERNAL_ERROR', error: 'Unable to sign in right now. Please try again.' });
+    }
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (!match) {
+      res.status(401).json({ code: 'UNAUTHORIZED', error: 'Missing session token.' });
+      return;
+    }
+    const payload = verifyAuthToken(match[1].trim());
+    if (!payload) {
+      res.status(401).json({ code: 'UNAUTHORIZED', error: 'Invalid or expired session token.' });
+      return;
+    }
+    res.json({
+      user: {
+        uid: payload.uid,
+        email: payload.email,
+        displayName: payload.displayName,
+        emailVerified: false,
+      },
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (match) {
+      const token = match[1].trim();
+      const payload = verifyAuthToken(token);
+      if (payload) {
+        if (revokedTokens.size > 5000) {
+          const now = Date.now();
+          for (const [k, exp] of revokedTokens.entries()) {
+            if (exp <= now) revokedTokens.delete(k);
+          }
+        }
+        const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+        revokedTokens.set(tokenHash, payload.exp);
+      }
+    }
+    res.json({ ok: true });
   });
 
   // SEO: Search engine crawl directives & dynamic XML sitemap
@@ -708,7 +1030,7 @@ async function startServer() {
       return cached.evaluation as EvaluationResult;
     }
 
-    const loadedUniverse = market === 'stocks' ? getCachedUniverseIfReady() : null;
+    const loadedUniverse = market === 'stocks' ? await ensureWholeUniverseLoaded(1200) : null;
     const meta = findUniverseItem(symbol, loadedUniverse?.stocks);
 
     const tickerNewsPromise: Promise<TickerSignalNewsResult> =
@@ -961,13 +1283,41 @@ async function startServer() {
     }
   });
 
-  // API Route: Experiential AI Chat status, live news/market feed, streaming & non-streaming chat
-  app.get('/api/ai/status', (_req, res) => {
+  // API Route: Experiential AI Chat status, whole-market coverage, live news/market feed, streaming & non-streaming chat
+  app.get('/api/ai/status', async (_req, res) => {
+    const loadedUniverse = await ensureWholeUniverseLoaded(800).catch(() => null);
     return res.json({
       configured: isXplConfigured(),
       model: getXplCandidateModels()[0],
       liveFeed: true,
+      wholeMarket: true,
+      universeCount: loadedUniverse?.stocks.length ?? 0,
+      universeSource: loadedUniverse?.source ?? 'fallback',
     });
+  });
+
+  app.get('/api/market/overview', async (req, res) => {
+    try {
+      const parsedAsOf = parseAsOfInput(req.query.asOf, req.query.asOfTimezone);
+      if (parsedAsOf.error) {
+        return res.status(400).json({ error: parsedAsOf.error });
+      }
+      const loadedUniverse = await ensureWholeUniverseLoaded(2500);
+      const stats = computeWholeMarketStats(loadedUniverse.stocks);
+      const movers = await fetchLiveWholeMarketMovers({
+        asOfMs: parsedAsOf.asOfMs,
+        universeStocks: loadedUniverse.stocks,
+        count: 15,
+      });
+      return res.json({
+        source: loadedUniverse.source,
+        fetchedAt: loadedUniverse.fetchedAt,
+        stats,
+        movers,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to load whole-market overview' });
+    }
   });
 
   app.get('/api/ai/live-feed', async (req, res) => {
@@ -1068,27 +1418,53 @@ async function startServer() {
     const userMessages = sanitizedMessages.filter((message) => message.role === 'user');
     const latestUserText = userMessages[userMessages.length - 1]?.content || '';
 
-    const loadedUniverse = getCachedUniverseIfReady();
-    const lookupUniverseSymbol = (sym: string) => findUniverseItem(sym, loadedUniverse?.stocks);
+    const loadedUniverse = await ensureWholeUniverseLoaded(2500);
+    const universeStocks = loadedUniverse.stocks;
+    const universeSummary = summarizeUniverseStocks(loadedUniverse);
+    const marketStats = computeWholeMarketStats(universeStocks);
+    const lookupUniverseSymbol = (sym: string) => findUniverseItem(sym, universeStocks);
 
-    // 1. Prefer any ticker or company explicitly mentioned in the latest user message.
-    const latestMentionedSymbol = resolveSymbolFromText(latestUserText, lookupUniverseSymbol);
+    const discoveryIntent = extractWholeMarketQueryIntent(latestUserText);
+
+    // 1. Resolve all explicitly mentioned tickers/company names across the entire ~15,600+ US stock universe.
+    const mentionedSymbols = resolveSymbolsFromText(
+      latestUserText,
+      lookupUniverseSymbol,
+      universeStocks,
+      6
+    );
+    const latestMentionedSymbol = mentionedSymbols[0] || '';
+    const comparisonSymbols = mentionedSymbols.slice(1, 6);
+
+    if (discoveryIntent.isDiscoveryQuery && mentionedSymbols.length === 0) {
+      contextObject = null;
+    }
+
     let resolvedSymbol = latestMentionedSymbol;
 
-    // 2. Fall back to attached stock context if the user didn't name a different company.
-    if (!resolvedSymbol && attachedUiSymbol) {
+    // 2. Fall back to attached stock context only when the user isn't asking a market-wide discovery question.
+    if (!resolvedSymbol && !discoveryIntent.isDiscoveryQuery && attachedUiSymbol) {
       resolvedSymbol = attachedUiSymbol;
-    } else if (!resolvedSymbol && typeof contextObject?.symbol === 'string') {
+    } else if (
+      !resolvedSymbol &&
+      !discoveryIntent.isDiscoveryQuery &&
+      typeof contextObject?.symbol === 'string'
+    ) {
       const attachedSymbol = contextObject.symbol.trim().toUpperCase();
       if (/^[A-Z0-9.-]{1,16}$/.test(attachedSymbol) && lookupUniverseSymbol(attachedSymbol)) {
         resolvedSymbol = attachedSymbol;
       }
     }
 
-    // 3. Fall back to earlier user messages only if no stock is attached yet.
-    if (!resolvedSymbol && !contextObject) {
+    // 3. Fall back to earlier user messages only if no stock is attached yet and not asking a whole-market scan.
+    if (!resolvedSymbol && !discoveryIntent.isDiscoveryQuery && !contextObject) {
       for (let i = userMessages.length - 2; i >= 0; i--) {
-        const hit = resolveSymbolFromText(userMessages[i].content, lookupUniverseSymbol);
+        const hit = resolveSymbolsFromText(
+          userMessages[i].content,
+          lookupUniverseSymbol,
+          universeStocks,
+          1
+        )[0];
         if (hit) {
           resolvedSymbol = hit;
           break;
@@ -1104,11 +1480,39 @@ async function startServer() {
     const wantsTechnicalAnalysis =
       isTechnicalAnalysisQuestion(latestUserText) ||
       userMessages.some((message) => isTechnicalAnalysisQuestion(message.content));
+    const wantsWholeMarketContext =
+      discoveryIntent.isDiscoveryQuery ||
+      discoveryIntent.wantsMovers ||
+      discoveryIntent.wantsMarketStats ||
+      (mentionedSymbols.length === 0 &&
+        (isLiveNewsOrMarketQuestion(latestUserText) ||
+          /\b(?:market|stocks?|etfs?|sectors?|screener|movers?|setups?|gainers?|losers?|nasdaq|nyse|sp500|s&p)\b/i.test(
+            latestUserText
+          )));
     const wantsLiveFeed =
       isLiveNewsOrMarketQuestion(latestUserText) ||
       isBreakingNewsReactionPrompt(latestUserText) ||
-      Boolean(latestMentionedSymbol) ||
+      discoveryIntent.isDiscoveryQuery ||
+      discoveryIntent.wantsMovers ||
+      mentionedSymbols.length > 0 ||
       userMessages.some((message) => isLiveNewsOrMarketQuestion(message.content));
+
+    // Decide whether to run the technical chart screener (skip on pure movers/stats/count queries so responses are instant)
+    const asksForTechnicalSetupScan =
+      /\b(?:strong\s*buy|strong\s*sell|buy\s+signal|sell\s+signal|bullish|bearish|setups?|picks?|opportunities|candidates?|scan|screen|upside|target|breakout|swing\s+trade|day\s+trade|intraday|under\s+\$?\d+|between\s+\$?\d+)\b/i.test(
+        latestUserText
+      ) ||
+      discoveryIntent.targetProfitPct > 0 ||
+      discoveryIntent.wantsDeeperScan;
+    const isPureStatsOrMoversOnly =
+      (discoveryIntent.wantsMovers ||
+        discoveryIntent.wantsMarketStats ||
+        discoveryIntent.sortBy === 'market_cap' ||
+        discoveryIntent.sortBy === 'volume' ||
+        discoveryIntent.sortBy === 'dollar_volume') &&
+      !asksForTechnicalSetupScan;
+    const shouldRunTechnicalScreener =
+      discoveryIntent.isDiscoveryQuery && !isPureStatsOrMoversOnly;
 
     const switchedToNewSymbol =
       Boolean(latestMentionedSymbol) &&
@@ -1124,13 +1528,74 @@ async function startServer() {
         wantsLiveFeed ||
         !contextObject.newsSignal);
 
-    const topicQuery = !latestMentionedSymbol && isLiveNewsOrMarketQuestion(latestUserText)
-      ? extractNewsSearchTopic(latestUserText)
-      : latestMentionedSymbol
-      ? latestMentionedSymbol
-      : null;
+    const topicQuery =
+      !latestMentionedSymbol && isLiveNewsOrMarketQuestion(latestUserText)
+        ? extractNewsSearchTopic(latestUserText)
+        : latestMentionedSymbol
+        ? latestMentionedSymbol
+        : null;
 
-    const [evalResult, companyNewsResult, livePulseResult, liveNewsResult] = await Promise.allSettled([
+    const effectiveDiscoveryHoldDays = discoveryIntent.holdDays;
+    const discoveryHorizon = resolveHoldingDuration(effectiveDiscoveryHoldDays);
+    const priceFilterActive =
+      discoveryIntent.minPrice > 0 || Number.isFinite(discoveryIntent.maxPrice);
+
+    // Run instant full-universe query across all 15,600+ securities (takes <10ms in memory)
+    const queryResult =
+      discoveryIntent.isDiscoveryQuery || discoveryIntent.wantsMovers || discoveryIntent.wantsMarketStats
+        ? queryWholeMarketUniverse(universeStocks, {
+            sector: discoveryIntent.themeKeywords.length > 0 && discoveryIntent.sector === 'ALL'
+              ? 'ALL'
+              : discoveryIntent.sector,
+            assetType: discoveryIntent.assetType,
+            keywords: discoveryIntent.themeKeywords,
+            minPrice: discoveryIntent.minPrice,
+            maxPrice: discoveryIntent.maxPrice,
+            minMarketCap: discoveryIntent.minMarketCap,
+            maxMarketCap: discoveryIntent.maxMarketCap,
+            tickerPrefix: discoveryIntent.tickerPrefix,
+            country: discoveryIntent.countryFilter,
+            sortBy: discoveryIntent.sortBy,
+            limit: 25,
+          })
+        : null;
+
+    const screenerSectorOrKeyword =
+      discoveryIntent.sector !== 'ALL'
+        ? discoveryIntent.sector
+        : discoveryIntent.themeKeywords[0] || (discoveryIntent.assetType === 'etfs' ? 'ETFs' : 'ALL');
+
+    const matchingUniverseCandidates = shouldRunTechnicalScreener
+      ? getUniverseCandidates(
+          ['stocks'],
+          screenerSectorOrKeyword,
+          discoveryIntent.minPrice,
+          discoveryIntent.maxPrice,
+          universeStocks,
+          0,
+          discoveryIntent.targetProfitPct >= 6,
+          false
+        )
+      : [];
+
+    // Capture honest screener coverage counts during live technical scan
+    let screenerAnalyzedCount = 0;
+    let screenerPoolCount = matchingUniverseCandidates.length;
+    const peerFundSymbol =
+      comparisonSymbols.length > 0 && (wantsFundamentalNews || wantsLiveFeed) && parsedAsOf.asOfMs == null
+        ? comparisonSymbols[0]
+        : '';
+
+    const [
+      evalResult,
+      comparisonResults,
+      companyNewsResult,
+      peerCompanyNewsResult,
+      livePulseResult,
+      liveNewsResult,
+      liveMoversResult,
+      wholeMarketScreenerResult,
+    ] = await Promise.allSettled([
       shouldFetchEvaluation && resolvedSymbol
         ? evaluateAssetCached(
             resolvedSymbol,
@@ -1142,6 +1607,21 @@ async function startServer() {
             parsedAsOf.asOfTimezone
           )
         : Promise.resolve(null),
+      comparisonSymbols.length > 0
+        ? Promise.allSettled(
+            comparisonSymbols.map((sym) =>
+              evaluateAssetCached(
+                sym,
+                'stocks',
+                holdDays,
+                undefined,
+                undefined,
+                parsedAsOf.asOfMs,
+                parsedAsOf.asOfTimezone
+              )
+            )
+          )
+        : Promise.resolve([]),
       resolvedSymbol && (wantsFundamentalNews || wantsLiveFeed) && parsedAsOf.asOfMs == null
         ? Promise.allSettled([
             analyzeCompanyFundamentals(resolvedSymbol, { includePeers: false, includeSec: true }),
@@ -1158,17 +1638,143 @@ async function startServer() {
             }),
           ])
         : Promise.resolve(null),
+      peerFundSymbol
+        ? Promise.allSettled([
+            analyzeCompanyFundamentals(peerFundSymbol, { includePeers: false, includeSec: false }),
+            runPreMarketNewsScreener({
+              sessionFilter: 'all_recent',
+              catalystType: 'ALL',
+              sentiment: 'ALL',
+              sector: 'ALL',
+              keyword: '',
+              customTickers: [peerFundSymbol],
+              minAbsMovePct: null,
+              sortBy: 'latest_time',
+              lookbackHours: 168,
+            }),
+          ])
+        : Promise.resolve(null),
       wantsLiveFeed
         ? fetchLiveMarketPulse({ asOfMs: parsedAsOf.asOfMs })
         : Promise.resolve(null),
       wantsLiveFeed
         ? fetchLiveNewsFeed({ topicQuery, asOfMs: parsedAsOf.asOfMs, maxItems: 12 })
         : Promise.resolve(null),
+      wantsWholeMarketContext
+        ? fetchLiveWholeMarketMovers({
+            asOfMs: parsedAsOf.asOfMs,
+            universeStocks,
+            count: 12,
+          })
+        : Promise.resolve(null),
+      shouldRunTechnicalScreener
+        ? runMarketScreener(
+            {
+              universeScope: 'whole_market',
+              markets: ['stocks'],
+              timeframe: discoveryHorizon.timeframe,
+              holdDays: effectiveDiscoveryHoldDays,
+              tradeStyle: discoveryHorizon.tradeStyle,
+              asOfMs: parsedAsOf.asOfMs ?? null,
+              asOfLabel:
+                parsedAsOf.asOfMs != null
+                  ? formatAsOfTimestamp(parsedAsOf.asOfMs, parsedAsOf.asOfTimezone)
+                  : undefined,
+              priceFilterEnabled: priceFilterActive,
+              minPrice: discoveryIntent.minPrice,
+              maxPrice: Number.isFinite(discoveryIntent.maxPrice)
+                ? discoveryIntent.maxPrice
+                : 1_000_000,
+              sector: screenerSectorOrKeyword,
+              signalChoice: discoveryIntent.signalChoice,
+              minAvgVolume: 0,
+              minConfidence: 0,
+              minWinRate: 0,
+              precisionMode: 'standard',
+              targetProfitPct: discoveryIntent.targetProfitPct,
+              maxRiskPct: 0,
+              maxAnalyze: discoveryIntent.wantsDeeperScan ? 600 : 320,
+              chunkMs: 6000,
+            },
+            (analyzed, total) => {
+              screenerAnalyzedCount = Math.max(screenerAnalyzedCount, analyzed);
+              if (total > 0) screenerPoolCount = total;
+            }
+          )
+        : Promise.resolve([]),
     ]);
+
+    // Enrich top query results lacking live ChangePct with fast Yahoo Spark quotes (~100ms)
+    if (queryResult && queryResult.items.length > 0 && parsedAsOf.asOfMs == null) {
+      const symbolsNeedingLiveQuote = queryResult.items
+        .slice(0, 15)
+        .filter((it) => it.ChangePct === undefined)
+        .map((it) => it.Symbol);
+      if (symbolsNeedingLiveQuote.length > 0) {
+        const sparkMap = await fetchLiveQuotesBatch(symbolsNeedingLiveQuote, parsedAsOf.asOfMs).catch(
+          () => new Map()
+        );
+        if (sparkMap.size > 0) {
+          queryResult.items = queryResult.items.map((it) => {
+            const q = sparkMap.get(it.Symbol.toUpperCase());
+            if (!q) return it;
+            return {
+              ...it,
+              ...(q.price !== null ? { Price: q.price } : {}),
+              ...(q.changePct !== null ? { ChangePct: q.changePct } : {}),
+              ...(q.netChange !== null ? { NetChange: q.netChange } : {}),
+            };
+          });
+        }
+      }
+    }
 
     if (evalResult.status === 'fulfilled' && evalResult.value) {
       contextEvaluation = evalResult.value;
       contextObject = buildCompactEvaluationContext(contextEvaluation, holdDays);
+    }
+
+    let comparisonTelemetryText = '';
+    if (
+      comparisonResults.status === 'fulfilled' &&
+      Array.isArray(comparisonResults.value) &&
+      comparisonResults.value.length > 0
+    ) {
+      const compactPeers = comparisonResults.value
+        .map((r) => (r.status === 'fulfilled' ? r.value : null))
+        .filter((ev): ev is EvaluationResult => Boolean(ev))
+        .map((ev) => ({
+          symbol: ev.symbol,
+          name: ev.name,
+          sector: ev.sector,
+          price: ev.price,
+          signal: ev.signal,
+          score: ev.score,
+          confidence: ev.confidence,
+          grade: ev.grade,
+          regime: ev.detailedRegime || ev.regime,
+          adx: ev.adx,
+          rsi: Number.isFinite(ev.rsi) ? Number(ev.rsi.toFixed(2)) : ev.rsi,
+          projectedPricePct: ev.probabilities?.projectedPricePct ?? null,
+          potentialMaxMovePct: ev.probabilities?.potentialMaxMovePct ?? null,
+          entryZone: ev.entryZone,
+          takeProfit: ev.takeProfit,
+          stopLoss: ev.stopLoss,
+          riskReward: ev.riskReward,
+          winRate: ev.backtest?.winRate ?? null,
+          newsSignal: ev.newsSignal
+            ? {
+                mode: ev.newsSignal.mode,
+                hasNews: ev.newsSignal.hasNews,
+                reactionLabel: ev.newsSignal.reactionLabel,
+                newsBias: ev.newsSignal.newsBias,
+                summary: ev.newsSignal.summary,
+              }
+            : null,
+        }));
+      if (compactPeers.length > 0) {
+        comparisonTelemetryText = JSON.stringify(compactPeers);
+      }
     }
 
     let fundamentalNewsText = '';
@@ -1179,6 +1785,83 @@ async function startServer() {
       fundamentalNewsText = buildCompactFundamentalNewsContext(resolvedSymbol, fundamentals, newsItems);
     }
 
+    let peerFundamentalNewsText = '';
+    if (peerFundSymbol && peerCompanyNewsResult.status === 'fulfilled' && peerCompanyNewsResult.value) {
+      const [peerFundSettled, peerNewsSettled] = peerCompanyNewsResult.value;
+      const peerFund = peerFundSettled.status === 'fulfilled' ? peerFundSettled.value : null;
+      const peerNewsItems = peerNewsSettled.status === 'fulfilled' ? peerNewsSettled.value.items : [];
+      peerFundamentalNewsText = buildCompactFundamentalNewsContext(peerFundSymbol, peerFund, peerNewsItems);
+    }
+
+    const wholeMarketScreenedSetups =
+      wholeMarketScreenerResult.status === 'fulfilled' && Array.isArray(wholeMarketScreenerResult.value)
+        ? wholeMarketScreenerResult.value
+        : [];
+    let nearMissSetups: typeof wholeMarketScreenedSetups = [];
+    if (
+      shouldRunTechnicalScreener &&
+      wholeMarketScreenedSetups.length < 4 &&
+      (discoveryIntent.signalChoice === '1' || discoveryIntent.signalChoice === '4')
+    ) {
+      const widenedChoice = discoveryIntent.signalChoice === '1' ? '2' : '3';
+      const exactSet = new Set(wholeMarketScreenedSetups.map((r) => r.Ticker.toUpperCase()));
+      try {
+        const fallbackRows = await runMarketScreener({
+          universeScope: 'whole_market',
+          markets: ['stocks'],
+          timeframe: discoveryHorizon.timeframe,
+          holdDays: effectiveDiscoveryHoldDays,
+          tradeStyle: discoveryHorizon.tradeStyle,
+          asOfMs: parsedAsOf.asOfMs ?? null,
+          asOfLabel:
+            parsedAsOf.asOfMs != null
+              ? formatAsOfTimestamp(parsedAsOf.asOfMs, parsedAsOf.asOfTimezone)
+              : undefined,
+          priceFilterEnabled: priceFilterActive,
+          minPrice: discoveryIntent.minPrice,
+          maxPrice: Number.isFinite(discoveryIntent.maxPrice)
+            ? discoveryIntent.maxPrice
+            : 1_000_000,
+          sector: screenerSectorOrKeyword,
+          signalChoice: widenedChoice,
+          minAvgVolume: 0,
+          minConfidence: 0,
+          minWinRate: 0,
+          precisionMode: 'standard',
+          targetProfitPct: discoveryIntent.targetProfitPct,
+          maxRiskPct: 0,
+          maxAnalyze: discoveryIntent.wantsDeeperScan ? 600 : 320,
+          chunkMs: 1200,
+        });
+        nearMissSetups = fallbackRows
+          .filter((r) => !exactSet.has(r.Ticker.toUpperCase()))
+          .slice(0, 6);
+      } catch {
+        nearMissSetups = [];
+      }
+    }
+    const liveMovers = liveMoversResult.status === 'fulfilled' ? liveMoversResult.value : null;
+    const wholeMarketText = wantsWholeMarketContext
+      ? buildCompactWholeMarketContext({
+          summary: universeSummary,
+          intent: discoveryIntent,
+          matchingUniverseCount: queryResult?.totalMatches ?? matchingUniverseCandidates.length,
+          topUniverseMatches: queryResult?.items ?? matchingUniverseCandidates,
+          screenedSetups: wholeMarketScreenedSetups,
+          marketStats,
+          liveMovers,
+          queryResult,
+          screenerCoverage: shouldRunTechnicalScreener
+            ? {
+                analyzedCount: screenerAnalyzedCount,
+                candidatePoolCount: screenerPoolCount,
+                totalMatchesReturned: wholeMarketScreenedSetups.length,
+              }
+            : null,
+          nearMissSetups,
+        })
+      : '';
+
     const marketPulse = livePulseResult.status === 'fulfilled' ? livePulseResult.value : null;
     const liveNewsFeed = liveNewsResult.status === 'fulfilled' ? liveNewsResult.value : null;
     const liveFeedText =
@@ -1186,7 +1869,10 @@ async function startServer() {
         ? buildCompactLiveFeedContext({ marketPulse, newsFeed: liveNewsFeed })
         : '';
     const liveFeedActive = Boolean(
-      (marketPulse && marketPulse.indices.length > 0) || (liveNewsFeed && liveNewsFeed.headlines.length > 0)
+      (marketPulse && marketPulse.indices.length > 0) ||
+        (liveNewsFeed && liveNewsFeed.headlines.length > 0) ||
+        (liveMovers && (liveMovers.topGainers.length > 0 || liveMovers.mostActive.length > 0)) ||
+        Boolean(wholeMarketText)
     );
     const liveHeadlinesCount = liveNewsFeed?.headlines.length ?? 0;
 
@@ -1227,22 +1913,32 @@ async function startServer() {
 
     const asOfBlock = buildAsOfPromptBlock(parsedAsOf.asOfMs, parsedAsOf.asOfTimezone);
     const currentEt = getEtClockLabel(parsedAsOf.asOfMs ?? Date.now());
+    const topSectorsLabel = marketStats.sectors
+      .slice(0, 10)
+      .map((s) => `${s.name} (${s.count})`)
+      .join(', ');
     const systemPromptParts = [
       asOfBlock ? asOfBlock.trim() : `Current Live Time: ${currentEt.etLabel} (US Market Session: ${currentEt.marketSession})`,
-      'You are Maqsud AI, a helpful, intelligent, general-purpose AI assistant (like ChatGPT) equipped with live market data and real-time financial/world news feeds.',
-      'You can answer ANY question on ANY topic—coding, math, science, writing, history, current events, breaking news, business, everyday questions, or stocks and trading.',
+      'You are Maqsud AI, a helpful, intelligent, general-purpose AI assistant (like ChatGPT) equipped with live real-time market data, complete US stock market coverage, live gainers/losers/actives, and real-time financial/world news feeds.',
+      `Whole Stock Market Coverage Active: You have direct access to ${marketStats.totalSecurities.toLocaleString()} US exchange-listed securities (${marketStats.stocksCount.toLocaleString()} stocks/ADRs + ${marketStats.etfsCount.toLocaleString()} ETFs) across NASDAQ, NYSE, AMEX, and SEC EDGAR (${marketStats.withLivePrice.toLocaleString()} with live prices, ${marketStats.withMarketCap.toLocaleString()} with market caps; live breadth: ${marketStats.advancers.toLocaleString()} advancers vs ${marketStats.decliners.toLocaleString()} decliners; sectors: ${topSectorsLabel}).`,
+      'You can answer ANY question on ANY topic—coding, math, science, writing, history, current events, breaking news, whole-market gainers/losers/most active, sector breadth, universe filtering/counting, technical screening, multi-stock comparisons (up to 6 tickers), or individual stocks and trading.',
       'Guidelines:',
-      '1. Answer every user question directly, thoroughly, and naturally—never refuse general non-trading topics and never claim you only handle trading.',
+      '1. Answer every user question directly, thoroughly, and naturally—never refuse general non-trading topics and never claim you only handle trading or lack whole-market stock data.',
       '2. Do not ask the user to fill out a ticker box or specify a holding period.',
-      '3. When live Signal Telemetry JSON is attached below, ground any claims about that stock in those exact numbers without inventing prices or stats.',
+      '3. When live Signal Telemetry JSON or Comparison Tickers Telemetry JSON is attached below, ground any claims about those stocks in those exact numbers without inventing prices or stats.',
       '4. Use the attached Maqsud Trading AI technical-analysis telemetry as the source of truth for technical indicators, prices, signals, levels, and setups. Do not substitute outside estimates or invent technical readings.',
       '5. Signal Fusion & News Reaction Rule: Check `newsSignal.mode` inside Attached Signal Telemetry. If `newsSignal.mode === "COMBINED_TECHNICAL_NEWS"` (`hasNews === true`), clearly explain BOTH the technical regime (`newsSignal.technicalSignal`, `newsSignal.technicalScore`) AND the live news reaction (`newsSignal.reactionLabel`, `newsSignal.newsImpactLevel`, `newsSignal.priceReactionPct`, `newsSignal.topHeadlines`, `newsSignal.newsBias`, `newsSignal.alignment`), highlighting when a breaking catalyst confirmed, broke a tie, or overrode (`NEWS_CATALYST_OVERRIDE`) lagging technicals. If `newsSignal.mode === "REGULAR_REGIME"` (`hasNews === false`), state that no qualifying ticker news catalyst was found so the quantitative baseline uses the pure regular technical regime.',
       '6. Live & Breaking News Reaction Rule: Whenever the user asks how the market or a stock reacts to news—OR pastes/describes a fresh breaking-news headline, catalyst, earnings surprise, guidance change, FDA event, macro shock, or "what-if" news scenario—actively react to that news right away! Assess the catalyst direction & severity (HIGH / MODERATE / LOW), explain whether it reinforces, invalidates, or overrides the attached technical setup and levels (`entryZone`, `stopLoss`, `takeProfit`, key support/resistance), warn about headline gap/volatility risk, and never ignore breaking news by rigidly repeating stale pre-news technical posture.',
-      '7. When Live Market & News Feed or Attached Fundamental Analysis and Recent News is provided below, use those real-time index quotes, headlines, and SEC filings directly as your live data feed.',
-      '8. When citing live news or headlines, include the publisher, ET timestamp (or age), and clickable Markdown link `[Headline or Source](url)` when `sourceUrl` or `link` is present. Separate reported facts from your analysis, and never invent headlines or prices that are not in the attached feed or explicitly stated by the user.',
-      '9. Match the length and formatting to the question: crisp and conversational for quick questions, clear Markdown headings/bullets/code blocks for deeper explanations.',
+      '7. Whole Stock Market Coverage, Movers & Screening Rule: When Whole Stock Market Data is attached below, use `universeCoverage` (exact counts across all 15k+ US securities, stocks vs ETFs, market-cap tiers, price buckets, all sectors), `marketLeaders` (top by market cap/volume/dollar volume), `liveMovers` (real-time `topGainers`, `topLosers`, `mostActive`, `trendingTickers`, `sectorMovers`), `universeQueryResults` (exact filtered matches + `appliedFilter.matchingUniverseCount`), and `liveScreenedSetups` directly. When `screenerCoverage` is present, transparently state how many candidate charts were technically scanned (`analyzedChartsCount` out of `candidatePoolCount`), and let the user know they can ask for a "deeper scan" to analyze even more charts. Never fabricate tickers, prices, % changes, or claim a partial technical scan evaluated all 15,600+ charts.',
+      '8. When Live Market & News Feed or Attached Fundamental Analysis and Recent News is provided below, use those real-time index quotes, headlines, and SEC filings directly as your live data feed.',
+      '9. When citing live news or headlines, include the publisher, ET timestamp (or age), and clickable Markdown link `[Headline or Source](url)` when `sourceUrl` or `link` is present. Separate reported facts from your analysis, and never invent headlines or prices that are not in the attached feed or explicitly stated by the user.',
+      '10. Match the length and formatting to the question: crisp and conversational for quick questions, clear Markdown headings/bullets/tables/code blocks for deeper explanations, whole-market tables, or multi-stock comparisons.',
+      '11. Practical & Decisive Tone (Do Not Be Overly Strict): Be direct, actionable, and balanced—never overly cautious, nitpicky, or dismissive of solid setups. Lead with the strongest actionable setups, exact levels, and concise risks without lecturing or hedging needlessly. If a strict filter (e.g., STRONG BUY only) yields few or zero matches, state the exact matches first and then immediately highlight the strongest `nearMissSetups` (clearly labeled as broader BUY/SELL candidates that still meet the quantitative target) or suggest a slightly longer hold period.',
       compactTelemetryText ? `\nAttached Signal Telemetry:\n${compactTelemetryText}` : '',
-      fundamentalNewsText ? `\nAttached Fundamental Analysis and Recent Company News:\n${fundamentalNewsText}` : '',
+      comparisonTelemetryText ? `\nComparison Tickers Telemetry:\n${comparisonTelemetryText}` : '',
+      wholeMarketText ? `\nWhole Stock Market Data (Full 15k+ Universe, Live Movers & Screener):\n${wholeMarketText}` : '',
+      fundamentalNewsText ? `\nAttached Fundamental Analysis and Recent Company News (${resolvedSymbol}):\n${fundamentalNewsText}` : '',
+      peerFundamentalNewsText ? `\nComparison Peer Fundamental Analysis and Recent News (${peerFundSymbol}):\n${peerFundamentalNewsText}` : '',
       liveFeedText ? `\nLive Market Pulse & Real-Time News Feed:\n${liveFeedText}` : '',
     ].filter(Boolean);
 
@@ -1298,8 +1994,8 @@ async function startServer() {
     };
     res.on('close', onClientClose);
 
-    // Immediately inform client & keep reverse proxies alive while live feeds + model load
-    writeChunk({ type: 'thinking', stage: 'Loading live market & news feed...' });
+    // Immediately inform client & keep reverse proxies alive while live feeds + whole-market data load
+    writeChunk({ type: 'thinking', stage: 'Scanning 15,000+ US stocks & live market data...' });
     const heartbeatTimer = setInterval(() => {
       if (!res.writableEnded && Date.now() - lastWriteAt >= 1600) {
         writeChunk({ type: 'thinking' });
@@ -1581,6 +2277,65 @@ async function startServer() {
     } finally {
       clearTimeout(timeoutId);
       res.off('close', onClientClose);
+    }
+  });
+
+  // API Route: Transcribe recorded microphone audio via Gemini for rock-solid voice listening
+  app.post('/api/ai/transcribe', async (req, res) => {
+    try {
+      const ai = getGeminiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error: 'Speech transcription service is not configured.',
+        });
+      }
+      const rawAudio = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+      const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : 'audio/webm';
+      const rawHint = typeof req.body?.hint === 'string' ? req.body.hint.trim().slice(0, 80) : '';
+      if (!rawAudio) {
+        return res.status(400).json({ error: 'No audio data received.' });
+      }
+      if (rawAudio.length > 7_500_000) {
+        return res.status(413).json({ error: 'Audio recording is too long. Please keep clips under 60 seconds.' });
+      }
+      const allowedMime = rawMime.split(';')[0].trim();
+      const safeMime = ['audio/webm', 'audio/mp4', 'audio/mpeg', 'audio/ogg', 'audio/wav', 'audio/x-m4a', 'audio/aac'].includes(allowedMime)
+        ? allowedMime
+        : 'audio/webm';
+
+      const domainHint =
+        'Domain context: US stock market trading, technical analysis, and financial news. Common terms and tickers include AAPL, NVDA, TSLA, MSFT, AMZN, META, GOOGL, AMD, PLTR, CRWV, IONQ, SPY, QQQ, RSI, MACD, EMA, SMA, VWAP, ATR, ADX, P/E, EPS, Fibonacci, Strong Buy, Strong Sell, screener, analyzer, stop loss, take profit, projected gain, min gain, hold days, market cap, earnings.' +
+        (rawHint ? ` Currently open stock context: ${rawHint}.` : '');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text:
+                  `Transcribe the exact spoken words from this audio clip accurately. Pay special attention to stock ticker symbols (format spelled-out tickers in uppercase like NVDA, AAPL, CRWV, QQQ) and numbers/percentages (e.g. 25%, 14 days). ${domainHint} Return ONLY the plain transcript text with no quotes, no commentary, no timestamps, and no preamble. If no intelligible speech is present, return an empty string.`,
+              },
+              {
+                inlineData: {
+                  mimeType: safeMime,
+                  data: rawAudio,
+                },
+              },
+            ],
+          },
+        ],
+      });
+
+      const transcript = (response.text || '')
+        .trim()
+        .replace(/^["'`]+|["'`]+$/g, '')
+        .trim();
+      return res.json({ text: transcript });
+    } catch (err: any) {
+      const msg = err?.message ? String(err.message) : 'Failed to transcribe audio.';
+      return res.status(502).json({ error: msg });
     }
   });
 

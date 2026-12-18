@@ -362,15 +362,17 @@ function entryTiming(trend: number, dist21: number, dist200: number, rsi: number
  * The same function is used for all training, OOS, and production ML rows.
  * Assumes the supplied indicator rows were themselves calculated causally.
  */
-function buildModelFeaturesAt(
+function writeModelFeaturesAt(
+  out: Float64Array,
+  base: number,
   i: number,
   rows: IndicatorRow[],
   hasRealVolume: boolean,
   market: MarketType,
-  candles?: OHLCV[],
-  enable52wAndMomentum12_1: boolean = true,
-  precomputedCostPct?: number
-): Float64Array {
+  candles: OHLCV[] | undefined,
+  enable52wAndMomentum12_1: boolean,
+  precomputedCostPct: number
+): void {
   const r = rows[i];
   const prev = i > 0 ? rows[i - 1] : r;
   const price = finiteOr(r.close, 0);
@@ -394,7 +396,7 @@ function buildModelFeaturesAt(
   const dm = finiteOr(r.diMinus, 20);
   const f1 = tanhClamp((dp + dm > 0 ? (dp - dm) / (dp + dm) : 0) *
     (0.4 + 0.9 * clamp((finiteOr(r.adx, 20) - 10) / 30, 0, 1)) * 1.6);
-  const rsi = finiteOr(rowOrSelf(r).rsi, 50);
+  const rsi = finiteOr(r.rsi, 50);
   const hist = finiteOr(r.macdHist, 0);
   const f2 = tanhClamp(clamp(hist / atr * 3, -1.5, 1.5) * 0.50 +
     contextualRsiSignal(rsi) * 0.25 +
@@ -430,34 +432,31 @@ function buildModelFeaturesAt(
   else if (hist < finiteOr(prev.macdHist, 0) && volOK && r.close < r.open) volRaw -= 0.3;
   const f7 = tanhClamp(volRaw);
   const f8 = entryTiming(f0, (price - e21) / atr, dist200, rsi, finiteOr(r.roc10, 0));
-  const costPct =
-    precomputedCostPct !== undefined
-      ? precomputedCostPct
-      : Math.max(0, finiteOr(getRoundTripTransactionCostPct(market), 0));
   const atrPct = atr / Math.max(Math.abs(price), 1e-8) * 100;
-  const edgeRatio = costPct > 0 ? clamp((atrPct * 1.4 - costPct) / (costPct * 5), 0, 1) : 1;
+  const edgeRatio = precomputedCostPct > 0 ? clamp((atrPct * 1.4 - precomputedCostPct) / (precomputedCostPct * 5), 0, 1) : 1;
   const f9 = tanhClamp(tanhClamp(f0 * 0.4 + f2 * 0.35 + f4 * 0.25) * edgeRatio * 1.3);
-  const longMom =
-    enable52wAndMomentum12_1
-      ? r.distanceFrom52wHigh !== undefined || r.momentum12_1 !== undefined
-        ? { distanceFrom52wHigh: r.distanceFrom52wHigh, momentum12_1: r.momentum12_1 }
-        : candles
-        ? compute52wAndMomentumAt(candles, i)
-        : {}
-      : {};
-  const f10 =
-    longMom.distanceFrom52wHigh !== undefined && Number.isFinite(longMom.distanceFrom52wHigh)
-      ? tanhClamp((longMom.distanceFrom52wHigh + 0.15) * 6.0)
-      : 0;
-  const f11 =
-    longMom.momentum12_1 !== undefined && Number.isFinite(longMom.momentum12_1)
-      ? tanhClamp(longMom.momentum12_1 * 3.0)
-      : 0;
-  return new Float64Array([f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11]);
-}
-
-function rowOrSelf(r: IndicatorRow): IndicatorRow {
-  return r;
+  let f10 = 0;
+  let f11 = 0;
+  if (enable52wAndMomentum12_1) {
+    const hasInline = r.distanceFrom52wHigh !== undefined || r.momentum12_1 !== undefined;
+    const d52 = hasInline ? r.distanceFrom52wHigh : candles ? compute52wAndMomentumAt(candles, i).distanceFrom52wHigh : undefined;
+    const m12 = hasInline ? r.momentum12_1 : candles ? compute52wAndMomentumAt(candles, i).momentum12_1 : undefined;
+    if (d52 !== undefined && Number.isFinite(d52)) f10 = tanhClamp((d52 + 0.15) * 6.0);
+    if (m12 !== undefined && Number.isFinite(m12)) f11 = tanhClamp(m12 * 3.0);
+  }
+  out[base] = f0;
+  out[base + 1] = f1;
+  out[base + 2] = f2;
+  out[base + 3] = f3;
+  out[base + 4] = f4;
+  out[base + 5] = f5;
+  out[base + 6] = f6;
+  out[base + 7] = f7;
+  out[base + 8] = f8;
+  out[base + 9] = f9;
+  out[base + 10] = f10;
+  out[base + 11] = f11;
+  void market;
 }
 
 /**
@@ -480,6 +479,7 @@ function buildCausalSnapshotMatrix(
   const hBars = Math.max(3, Math.min(20, Math.round(horizonBars)));
   const n = endIdx + 1;
   const validFrom = Math.min(35, Math.max(15, Math.floor(n * 0.15)));
+  const xFlat = new Float64Array(n * FEATURE_COUNT);
   const X: Float64Array[] = new Array(n);
   const y = new Int8Array(n);
   const labelValid = new Uint8Array(n);
@@ -487,7 +487,9 @@ function buildCausalSnapshotMatrix(
   const costFraction = baseCostPct / 100;
 
   for (let i = 0; i < n; i++) {
-    X[i] = buildModelFeaturesAt(i, rows, hasRealVolume, market, candles, enable52wAndMomentum12_1, baseCostPct);
+    const base = i * FEATURE_COUNT;
+    writeModelFeaturesAt(xFlat, base, i, rows, hasRealVolume, market, candles, enable52wAndMomentum12_1, baseCostPct);
+    X[i] = xFlat.subarray(base, base + FEATURE_COUNT);
     if (i + hBars >= n) continue; // incomplete labels must not be used for training
     const row = rows[i];
     const price = finiteOr(row.close, 0);
@@ -679,12 +681,30 @@ function fitBinaryHead(X: Float64Array[], indices: number[], targets: number[], 
       for (let k = 0, base = 0; k < n; k++, base += FEATURE_COUNT) {
         const g = gradients[k];
         const h = hessians[k];
-        for (let f = 0; f < FEATURE_COUNT; f++) {
-          const slot = f * 6 + binOfFlat[base + f];
-          gBins[slot] += g;
-          hBins[slot] += h;
-          cBins[slot]++;
-        }
+        let slot = binOfFlat[base];
+        gBins[slot] += g; hBins[slot] += h; cBins[slot]++;
+        slot = 6 + binOfFlat[base + 1];
+        gBins[slot] += g; hBins[slot] += h; cBins[slot]++;
+        slot = 12 + binOfFlat[base + 2];
+        gBins[slot] += g; hBins[slot] += h; cBins[slot]++;
+        slot = 18 + binOfFlat[base + 3];
+        gBins[slot] += g; hBins[slot] += h; cBins[slot]++;
+        slot = 24 + binOfFlat[base + 4];
+        gBins[slot] += g; hBins[slot] += h; cBins[slot]++;
+        slot = 30 + binOfFlat[base + 5];
+        gBins[slot] += g; hBins[slot] += h; cBins[slot]++;
+        slot = 36 + binOfFlat[base + 6];
+        gBins[slot] += g; hBins[slot] += h; cBins[slot]++;
+        slot = 42 + binOfFlat[base + 7];
+        gBins[slot] += g; hBins[slot] += h; cBins[slot]++;
+        slot = 48 + binOfFlat[base + 8];
+        gBins[slot] += g; hBins[slot] += h; cBins[slot]++;
+        slot = 54 + binOfFlat[base + 9];
+        gBins[slot] += g; hBins[slot] += h; cBins[slot]++;
+        slot = 60 + binOfFlat[base + 10];
+        gBins[slot] += g; hBins[slot] += h; cBins[slot]++;
+        slot = 66 + binOfFlat[base + 11];
+        gBins[slot] += g; hBins[slot] += h; cBins[slot]++;
       }
 
       const rootGain = (totalG * totalG) / (totalH + lambda);
@@ -753,14 +773,47 @@ function fitModels(X: Float64Array[], y: Int8Array, labelValid: Uint8Array, star
   };
 }
 
+const _safeXScratch = new Float64Array(FEATURE_COUNT);
+
 function predictHead(head: BinaryHead, x: Float64Array, absMode: boolean): number {
+  const w = head.w;
   let z = head.b;
-  for (let f = 0; f < FEATURE_COUNT; f++) z += head.w[f] * (absMode ? Math.abs(x[f]) : x[f]);
+  if (absMode) {
+    z +=
+      w[0] * (x[0] < 0 ? -x[0] : x[0]) +
+      w[1] * (x[1] < 0 ? -x[1] : x[1]) +
+      w[2] * (x[2] < 0 ? -x[2] : x[2]) +
+      w[3] * (x[3] < 0 ? -x[3] : x[3]) +
+      w[4] * (x[4] < 0 ? -x[4] : x[4]) +
+      w[5] * (x[5] < 0 ? -x[5] : x[5]) +
+      w[6] * (x[6] < 0 ? -x[6] : x[6]) +
+      w[7] * (x[7] < 0 ? -x[7] : x[7]) +
+      w[8] * (x[8] < 0 ? -x[8] : x[8]) +
+      w[9] * (x[9] < 0 ? -x[9] : x[9]) +
+      w[10] * (x[10] < 0 ? -x[10] : x[10]) +
+      w[11] * (x[11] < 0 ? -x[11] : x[11]);
+  } else {
+    z +=
+      w[0] * x[0] +
+      w[1] * x[1] +
+      w[2] * x[2] +
+      w[3] * x[3] +
+      w[4] * x[4] +
+      w[5] * x[5] +
+      w[6] * x[6] +
+      w[7] * x[7] +
+      w[8] * x[8] +
+      w[9] * x[9] +
+      w[10] * x[10] +
+      w[11] * x[11];
+  }
   const logistic = sigmoid(z);
   if (head.stumps.length === 0) return logistic;
   let stumpLogit = logit(head.prior);
-  for (const stump of head.stumps) {
-    const value = absMode ? Math.abs(x[stump.feat]) : x[stump.feat];
+  for (let sIdx = 0; sIdx < head.stumps.length; sIdx++) {
+    const stump = head.stumps[sIdx];
+    const raw = x[stump.feat];
+    const value = absMode ? (raw < 0 ? -raw : raw) : raw;
     stumpLogit += value >= stump.thresh ? stump.aboveWeight : stump.belowWeight;
   }
   return 0.70 * logistic + 0.30 * sigmoid(stumpLogit);
@@ -768,10 +821,12 @@ function predictHead(head: BinaryHead, x: Float64Array, absMode: boolean): numbe
 
 function predictModels(models: Models, x: Float64Array):
   { pEdge: number; pBullCond: number; pBuy: number; pSell: number; pNoTrade: number } {
-  const safeX = new Float64Array(FEATURE_COUNT);
-  for (let f = 0; f < FEATURE_COUNT; f++) safeX[f] = clamp(finiteOr(x[f], 0), -1, 1);
-  const pEdge = clamp(predictHead(models.edgeModel, safeX, true), 0.02, 0.98);
-  const pBullCond = clamp(predictHead(models.dirModel, safeX, false), 0.02, 0.98);
+  for (let f = 0; f < FEATURE_COUNT; f++) {
+    const v = x[f];
+    _safeXScratch[f] = v === v && Number.isFinite(v) ? (v > 1 ? 1 : v < -1 ? -1 : v) : 0;
+  }
+  const pEdge = clamp(predictHead(models.edgeModel, _safeXScratch, true), 0.02, 0.98);
+  const pBullCond = clamp(predictHead(models.dirModel, _safeXScratch, false), 0.02, 0.98);
   return { pEdge, pBullCond, pBuy: pEdge * pBullCond, pSell: pEdge * (1 - pBullCond), pNoTrade: 1 - pEdge };
 }
 

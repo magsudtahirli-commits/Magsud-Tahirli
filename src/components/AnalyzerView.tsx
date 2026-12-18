@@ -438,7 +438,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
   return (
     <div className="w-full min-w-0 flex flex-col gap-3.5 sm:gap-4">
       {/* Search, Market & Holding Duration Bar */}
-      <div className="p-2.5 sm:p-3 bg-[#141720] border border-[#232938] rounded-xl flex flex-col gap-2.5 min-w-0">
+      <div className="p-2.5 sm:p-3 bg-[#1E222D] border border-[#2A2E39] rounded-xl flex flex-col gap-2.5 min-w-0">
         <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5 min-w-0">
           <div className="flex items-center px-2.5 py-1 bg-[#0c0e14] border border-[#1e2330] rounded-lg self-start">
             <span className="text-[10px] font-semibold font-mono text-cyan-300 uppercase tracking-wider">
@@ -455,13 +455,13 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                 value={inputSymbol}
                 onChange={(e) => setInputSymbol(e.target.value.toUpperCase())}
                 placeholder="e.g. AAPL, NVDA, MSFT"
-                className="w-full pl-7 pr-2.5 py-1.5 bg-[#0c0e14] border border-[#232938] rounded-lg text-[11px] leading-tight text-slate-100 placeholder-slate-500 font-mono focus:outline-none focus:border-cyan-500/60"
+                className="w-full pl-7 pr-2.5 py-1.5 bg-[#0c0e14] border border-[#2A2E39] rounded-lg text-[11px] leading-tight text-slate-100 placeholder-slate-500 font-mono focus:outline-none focus:border-cyan-500/60"
               />
             </div>
             <button
               type="submit"
               disabled={loading}
-              className="px-3 py-1.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-[10.5px] font-semibold rounded-lg flex items-center gap-1 transition-all shadow-sm active:scale-95 disabled:opacity-50 cursor-pointer shrink-0"
+              className="px-3.5 py-1.5 bg-[#2962FF] hover:bg-[#1E53E5] text-white text-[11.5px] font-semibold rounded-md flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shrink-0"
             >
               {loading ? <RefreshCw className="w-3 h-3 animate-spin" /> : 'Analyze'}
             </button>
@@ -478,7 +478,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                 value={holdDaysInput}
                 onChange={(e) => setHoldDaysInput(e.target.value.replace(/[^\d]/g, ''))}
                 placeholder="14"
-                className="w-full pl-6 pr-8 py-1 bg-[#0c0e14] border border-[#232938] rounded-lg text-[10.5px] leading-tight font-mono text-cyan-300 placeholder-slate-600 focus:outline-none focus:border-cyan-500/60 tabular-nums"
+                className="w-full pl-6 pr-8 py-1 bg-[#0c0e14] border border-[#2A2E39] rounded-lg text-[10.5px] leading-tight font-mono text-cyan-300 placeholder-slate-600 focus:outline-none focus:border-cyan-500/60 tabular-nums"
               />
               <span className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 text-[9.5px] font-mono">
                 {parsedHoldDays === 1 ? 'day' : 'days'}
@@ -519,7 +519,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
             className={`px-2 py-0.5 rounded text-[10px] font-mono transition-colors cursor-pointer ${
               currentSymbol === sym
                 ? 'bg-[#252c3c] text-cyan-300 border border-cyan-500/40'
-                : 'bg-[#12151e] border border-[#202534] text-slate-400 hover:text-slate-200 hover:border-[#2e374c]'
+                : 'bg-[#12151e] border border-[#2A2E39] text-slate-400 hover:text-slate-200 hover:border-[#2e374c]'
             }`}
           >
             {sym}
@@ -535,7 +535,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
       )}
 
       {loading && !data && (
-        <div className="p-8 flex flex-col items-center justify-center gap-2 bg-[#131620] border border-[#202534] rounded-xl text-slate-400">
+        <div className="p-8 flex flex-col items-center justify-center gap-2 bg-[#131620] border border-[#2A2E39] rounded-xl text-slate-400">
           <RefreshCw className="w-5 h-5 text-cyan-400 animate-spin" />
           <span className="text-xs font-mono">
             Evaluating {inputSymbol} for {holdHorizon.label} across 7 quantitative pillars...
@@ -546,10 +546,10 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
       {data && (
         <>
           {/* Main Hero Card: Signal, Confidence & Grade, Regime, Structural Trade Plan */}
-          <div className="p-3 sm:p-4 bg-gradient-to-br from-[#151924] to-[#10131a] border border-[#232938] rounded-xl flex flex-col gap-3.5 shadow-xl min-w-0">
+          <div className="p-3 sm:p-4 bg-gradient-to-br from-[#151924] to-[#10131a] border border-[#2A2E39] rounded-xl flex flex-col gap-3.5 shadow-xl min-w-0">
             <div className="flex flex-col gap-3.5 min-w-0">
               {/* Top Tier: Ticker Title, Feed Authenticity, Signal Badge, Price */}
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pb-3 border-b border-[#202636] min-w-0">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pb-3 border-b border-[#2A2E39] min-w-0">
                 <div className="flex flex-col gap-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-lg sm:text-xl font-extrabold text-white tracking-tight font-mono">{data.symbol}</h2>
@@ -661,7 +661,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
 
               {/* Calibrated Directional Probability Distribution Strip */}
               {data.probabilities && (
-                <div className="p-2.5 bg-[#0d1017] border border-[#1e2330] rounded-lg flex flex-col gap-1.5 text-[10px] font-mono">
+                <div className="p-2.5 bg-[#131722] border border-[#1e2330] rounded-lg flex flex-col gap-1.5 text-[10px] font-mono">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span className="text-emerald-400 font-bold tabular-nums">
@@ -736,7 +736,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
 
               {/* Second Tier: Score/Confidence Gauge + Structural Trade Plan KPI Strip */}
               <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-2.5 sm:gap-3 items-stretch min-w-0">
-                <div className="flex flex-col items-center justify-center p-3 bg-[#0d1017] border border-[#1e2330] rounded-lg min-w-0 gap-2">
+                <div className="flex flex-col items-center justify-center p-3 bg-[#131722] border border-[#1e2330] rounded-lg min-w-0 gap-2">
                   <div className="w-full flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
                     <span className="whitespace-nowrap">
                       SCORE:{' '}
@@ -756,7 +756,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                         {data.score > 0 ? `+${data.score}` : data.score}
                       </strong>
                     </span>
-                    <span className="px-1.5 py-0.5 rounded bg-[#161b26] border border-[#252d3e] text-cyan-300 font-bold whitespace-nowrap tabular-nums text-[9.5px]">
+                    <span className="px-1.5 py-0.5 rounded bg-[#161b26] border border-[#2A2E39] text-cyan-300 font-bold whitespace-nowrap tabular-nums text-[9.5px]">
                       {data.confidence}% CONF · GRADE {data.grade}
                     </span>
                   </div>
@@ -788,7 +788,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
 
                 {/* Structural Est. High, Entry Zone & Projected Move (%) */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-center min-w-0">
-                  <div className="px-2 py-2 bg-[#0d1017] border border-cyan-500/20 rounded-lg min-w-0 flex flex-col justify-between">
+                  <div className="px-2 py-2 bg-[#131722] border border-cyan-500/20 rounded-lg min-w-0 flex flex-col justify-between">
                     <div className="text-[9px] font-mono text-cyan-400 uppercase whitespace-nowrap">Est. High</div>
                     <div className="text-xs sm:text-sm font-bold font-mono text-cyan-300 mt-0.5 tabular-nums">
                       {formatPrice(data.estHigh)}
@@ -798,7 +798,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="px-2 py-2 bg-[#0d1017] border border-slate-700/60 rounded-lg min-w-0 flex flex-col justify-between">
+                  <div className="px-2 py-2 bg-[#131722] border border-slate-700/60 rounded-lg min-w-0 flex flex-col justify-between">
                     <div className="text-[9px] font-mono text-slate-400 uppercase whitespace-nowrap">Entry Zone</div>
                     <div className="text-[11px] sm:text-xs font-bold font-mono text-slate-200 mt-0.5 tabular-nums">
                       {data.entryZone ? `${formatPrice(data.entryZone.low)}` : '-'}
@@ -810,7 +810,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
 
                   <div
                     data-testid="projected-move-card"
-                    className={`px-2 py-2 bg-[#0d1017] rounded-lg min-w-0 flex flex-col justify-between border ${
+                    className={`px-2 py-2 bg-[#131722] rounded-lg min-w-0 flex flex-col justify-between border ${
                       projectedMove?.direction === 'UP'
                         ? 'border-emerald-500/35'
                         : projectedMove?.direction === 'DOWN'
@@ -881,7 +881,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
 
             {/* AI Quant Desk Verdict */}
             {activeDesk && (
-              <div className="p-3 bg-[#0d1017] border border-[#202636] rounded-lg grid grid-cols-1 md:grid-cols-3 gap-3 text-[10.5px] font-mono">
+              <div className="p-3 bg-[#131722] border border-[#2A2E39] rounded-lg grid grid-cols-1 md:grid-cols-3 gap-3 text-[10.5px] font-mono">
                 <div>
                   <div className="flex items-center gap-1 text-[9.5px] uppercase tracking-wider text-cyan-400 font-bold mb-1">
                     <Brain className="w-3 h-3" />
@@ -915,7 +915,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                     ? 'bg-amber-500/10 border-amber-500/40'
                     : data.newsSignal.mode === 'COMBINED_TECHNICAL_NEWS'
                     ? 'bg-cyan-500/5 border-cyan-500/30'
-                    : 'bg-[#0d1017] border-[#202636]'
+                    : 'bg-[#131722] border-[#2A2E39]'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1015,7 +1015,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       return (
                         <div
                           key={item.id}
-                          className="p-2 rounded bg-[#0c0e14]/90 border border-[#202636] flex flex-col gap-1"
+                          className="p-2 rounded bg-[#0c0e14]/90 border border-[#2A2E39] flex flex-col gap-1"
                         >
                           <div className="flex items-center justify-between gap-2 text-[9px]">
                             <span
@@ -1083,7 +1083,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-                  <div className="p-2 rounded bg-[#0c0f16] border border-[#1f2636]">
+                  <div className="p-2 rounded bg-[#0c0f16] border border-[#2A2E39]">
                     <div className="text-[9px] text-slate-400 uppercase">
                       Peak After Open{' '}
                       <span className="text-[8px] text-cyan-400/90 normal-case">
@@ -1103,7 +1103,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       {data.forwardOutcome.maxGainPct}%
                     </div>
                   </div>
-                  <div className="p-2 rounded bg-[#0c0f16] border border-[#1f2636]">
+                  <div className="p-2 rounded bg-[#0c0f16] border border-[#2A2E39]">
                     <div className="text-[9px] text-slate-400 uppercase">
                       {data.forwardOutcome.signalDirection === 'SELL' ? 'Lowest Price' : 'Highest Price'}
                     </div>
@@ -1115,7 +1115,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       )}
                     </div>
                   </div>
-                  <div className="p-2 rounded bg-[#0c0f16] border border-[#1f2636]">
+                  <div className="p-2 rounded bg-[#0c0f16] border border-[#2A2E39]">
                     <div className="text-[9px] text-slate-400 uppercase">
                       Close Move{' '}
                       {data.forwardOutcome.holdDays === 0 && data.market === 'stocks' && (
@@ -1138,7 +1138,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       </span>
                     </div>
                   </div>
-                  <div className="p-2 rounded bg-[#0c0f16] border border-[#1f2636]">
+                  <div className="p-2 rounded bg-[#0c0f16] border border-[#2A2E39]">
                     <div className="text-[9px] text-slate-400 uppercase">Max Adverse</div>
                     <div className="text-xs sm:text-sm font-bold text-rose-300 tabular-nums mt-0.5">
                       {data.forwardOutcome.maxDrawdownPct > 0 ? '+' : ''}
@@ -1186,8 +1186,8 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
 
           {/* Signal Reasons & Walk-Forward Backtest */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-            <div className="p-3 sm:p-4 bg-[#141720] border border-[#232938] rounded-xl flex flex-col gap-2.5">
-              <div className="flex items-center justify-between pb-1.5 border-b border-[#202534]">
+            <div className="p-3 sm:p-4 bg-[#1E222D] border border-[#2A2E39] rounded-xl flex flex-col gap-2.5">
+              <div className="flex items-center justify-between pb-1.5 border-b border-[#2A2E39]">
                 <h3 className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                   <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400" />
                   Multi-Pillar Signal Breakdown
@@ -1201,7 +1201,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
 
               <div className="flex flex-col gap-1.5 overflow-y-auto max-h-[280px] pr-1">
                 {data.signalTally && (
-                  <div className="p-2 rounded-lg bg-[#0d1017] border border-[#1e2330] flex flex-col gap-1.5 text-[10px] font-mono">
+                  <div className="p-2 rounded-lg bg-[#131722] border border-[#1e2330] flex flex-col gap-1.5 text-[10px] font-mono">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-slate-300 font-semibold uppercase tracking-wider text-[9.5px]">
                         Bullish vs Bearish Comparison
@@ -1337,7 +1337,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                           ? 'bg-emerald-500/5 border-emerald-500/20 text-emerald-300'
                           : isNegative
                           ? 'bg-rose-500/5 border-rose-500/20 text-rose-300'
-                          : 'bg-[#0d1017] border-[#1e2330] text-slate-300'
+                          : 'bg-[#131722] border-[#1e2330] text-slate-300'
                       }`}
                     >
                       <div className="flex items-center gap-1.5">
@@ -1359,9 +1359,9 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
             {/* Indicators, Candlestick/Chart Patterns, Liquidity & Demand/Supply Suite */}
             <div
               data-testid="indicators-patterns-panel"
-              className="p-3 sm:p-4 bg-[#141720] border border-[#232938] rounded-xl flex flex-col gap-2.5"
+              className="p-3 sm:p-4 bg-[#1E222D] border border-[#2A2E39] rounded-xl flex flex-col gap-2.5"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#202534]">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#2A2E39]">
                 <h3 className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                   <Activity className="w-3.5 h-3.5 text-cyan-400" />
                   Indicators, Price Action &amp; Pattern Suite
@@ -1409,7 +1409,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                 return (
                   <div className="flex flex-col gap-2 text-[10px] font-mono">
                     {/* Chart Patterns & Volume-Verified Breakouts */}
-                    <div className="p-2 bg-[#0d1017] border border-[#1e2330] rounded-lg flex flex-col gap-1">
+                    <div className="p-2 bg-[#131722] border border-[#1e2330] rounded-lg flex flex-col gap-1">
                       <div className="flex items-center justify-between text-[9px] text-slate-400 uppercase tracking-wider">
                         <span>Chart Breakouts &amp; Candlestick Patterns</span>
                         <span className="text-slate-500 tabular-nums">RelVol {data.relVol}x</span>
@@ -1463,7 +1463,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
 
                     {/* Liquidity Pools & Supply / Demand Zones */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                      <div className="p-2 bg-[#0d1017] border border-[#1e2330] rounded-lg flex flex-col gap-0.5">
+                      <div className="p-2 bg-[#131722] border border-[#1e2330] rounded-lg flex flex-col gap-0.5">
                         <span className="text-[9px] text-slate-500 uppercase">Liquidity Pools (Buy / Sell Side)</span>
                         <div className="text-emerald-300 truncate tabular-nums">
                           Sell-Side (Below):{' '}
@@ -1479,7 +1479,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="p-2 bg-[#0d1017] border border-[#1e2330] rounded-lg flex flex-col gap-0.5">
+                      <div className="p-2 bg-[#131722] border border-[#1e2330] rounded-lg flex flex-col gap-0.5">
                         <span className="text-[9px] text-slate-500 uppercase">Demand &amp; Supply Order Blocks</span>
                         <div className="text-emerald-300 truncate tabular-nums">
                           Demand:{' '}
@@ -1501,7 +1501,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                     </div>
 
                     {/* Full Technical Indicator Suite Readout */}
-                    <div className="p-2 bg-[#0d1017] border border-[#1e2330] rounded-lg flex flex-col gap-1">
+                    <div className="p-2 bg-[#131722] border border-[#1e2330] rounded-lg flex flex-col gap-1">
                       <span className="text-[9px] text-slate-400 uppercase tracking-wider">
                         All Quantitative Indicators Used by AI
                       </span>
@@ -1587,7 +1587,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
               {data.framework && (
                 <div
                   data-testid="framework-pillars-card"
-                  className="p-2.5 bg-[#0d1017] border border-cyan-500/25 rounded-lg flex flex-col gap-1.5 text-[10px] font-mono"
+                  className="p-2.5 bg-[#131722] border border-cyan-500/25 rounded-lg flex flex-col gap-1.5 text-[10px] font-mono"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span className="font-semibold text-cyan-300">
@@ -1622,7 +1622,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                         ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                         : row.p.alignedBear
                         ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                        : 'bg-[#090b10] border-[#1c2130] text-slate-400';
+                        : 'bg-[#131722] border-[#1c2130] text-slate-400';
                       return (
                         <div key={row.label} className={`px-2 py-1 rounded border min-w-0 ${cls}`}>
                           <div className="font-semibold truncate">{row.label}</div>
@@ -1633,7 +1633,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                   </div>
 
                   {data.reversalDetails && (
-                    <div className="pt-1 border-t border-[#1a202e] flex flex-wrap items-center gap-1.5 text-[9px]">
+                    <div className="pt-1 border-t border-[#2A2E39] flex flex-wrap items-center gap-1.5 text-[9px]">
                       {data.reversalDetails.pocZoneState && (
                         <span
                           className={`px-1.5 py-0.5 rounded border ${
@@ -1679,7 +1679,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                       {data.reversalDetails.activeSignals.map((sigName, idx) => (
                         <span
                           key={`${sigName}-${idx}`}
-                          className="px-1.5 py-0.5 rounded bg-[#141925] border border-[#232b3d] text-slate-300"
+                          className="px-1.5 py-0.5 rounded bg-[#141925] border border-[#2A2E39] text-slate-300"
                         >
                           {sigName}
                         </span>
@@ -1690,7 +1690,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
               )}
 
               {sniperChecklist && (
-                <div className="p-2.5 bg-[#0d1017] border border-[#1e2330] rounded-lg flex flex-col gap-1.5 text-[10px] font-mono">
+                <div className="p-2.5 bg-[#131722] border border-[#1e2330] rounded-lg flex flex-col gap-1.5 text-[10px] font-mono">
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span className="flex items-center gap-1 font-semibold text-slate-200">
                       <Crosshair className="w-3 h-3 text-emerald-400" />
@@ -1734,7 +1734,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                         className={`px-1.5 py-0.5 rounded border truncate ${
                           item.ok
                             ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                            : 'bg-[#090b10] border-[#1c2130] text-slate-500'
+                            : 'bg-[#131722] border-[#1c2130] text-slate-500'
                         }`}
                       >
                         {item.ok ? '✓' : '·'} {item.label}
@@ -1750,8 +1750,8 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
           {(data.marketStructure || data.mtf || data.mlMetrics) && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
               {data.marketStructure && data.mtf && (
-                <div className="p-3 sm:p-4 bg-[#141720] border border-[#232938] rounded-xl flex flex-col gap-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#202534]">
+                <div className="p-3 sm:p-4 bg-[#1E222D] border border-[#2A2E39] rounded-xl flex flex-col gap-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#2A2E39]">
                     <h3 className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                       <GitBranch className="w-3.5 h-3.5 text-emerald-400" />
                       Market Structure &amp; Multi-Timeframe Hierarchy
@@ -1762,7 +1762,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px] font-mono">
-                    <div className="p-1.5 bg-[#0d1017] border border-[#1e2330] rounded min-w-0">
+                    <div className="p-1.5 bg-[#131722] border border-[#1e2330] rounded min-w-0">
                       <span className="text-[8.5px] text-slate-500 block">SWING</span>
                       <strong className="text-slate-200 block truncate">
                         {data.marketStructure.swingTrend === 'BULLISH_HH_HL'
@@ -1772,7 +1772,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                           : 'Mixed Range'}
                       </strong>
                     </div>
-                    <div className="p-1.5 bg-[#0d1017] border border-[#1e2330] rounded min-w-0">
+                    <div className="p-1.5 bg-[#131722] border border-[#1e2330] rounded min-w-0">
                       <span className="text-[8.5px] text-slate-500 block">BOS / ChoCH</span>
                       <strong className="text-cyan-300 block truncate">
                         {data.marketStructure.bos !== 'NONE'
@@ -1782,7 +1782,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                           : 'NONE'}
                       </strong>
                     </div>
-                    <div className="p-1.5 bg-[#0d1017] border border-[#1e2330] rounded min-w-0">
+                    <div className="p-1.5 bg-[#131722] border border-[#1e2330] rounded min-w-0">
                       <span className="text-[8.5px] text-slate-500 block">SWEEP / FAKEOUT</span>
                       <strong className="text-slate-200 block truncate">
                         {data.marketStructure.falseBreakout === 'FAILED_BULL_BREAKOUT'
@@ -1796,7 +1796,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                           : 'NONE'}
                       </strong>
                     </div>
-                    <div className="p-1.5 bg-[#0d1017] border border-[#1e2330] rounded min-w-0">
+                    <div className="p-1.5 bg-[#131722] border border-[#1e2330] rounded min-w-0">
                       <span className="text-[8.5px] text-slate-500 block">S / R LEVELS</span>
                       <strong className="text-slate-200 tabular-nums block truncate">
                         {data.marketStructure.nearestSupport
@@ -1819,7 +1819,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                             ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                             : s.bias === 'BEARISH'
                             ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                            : 'bg-[#0d1017] border-[#1e2330] text-slate-400'
+                            : 'bg-[#131722] border-[#1e2330] text-slate-400'
                         }`}
                       >
                         {s.timeframe}: {s.bias} ({s.trendStrength}%)
@@ -1830,8 +1830,8 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
               )}
 
               {data.mlMetrics && (
-                <div className="p-3 sm:p-4 bg-[#141720] border border-[#232938] rounded-xl flex flex-col gap-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#202534]">
+                <div className="p-3 sm:p-4 bg-[#1E222D] border border-[#2A2E39] rounded-xl flex flex-col gap-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#2A2E39]">
                     <h3 className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                       <Cpu className="w-3.5 h-3.5 text-cyan-400" />
                       Walk-Forward ML Validation &amp; Feature Importance
@@ -1850,21 +1850,21 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px] font-mono text-center">
-                    <div className="p-1.5 bg-[#0d1017] border border-[#1e2330] rounded">
+                    <div className="p-1.5 bg-[#131722] border border-[#1e2330] rounded">
                       <span className="text-[8.5px] text-slate-500 block">OOS ACC</span>
                       <strong className="text-cyan-300 tabular-nums">
                         {data.mlMetrics.enabled ? `${data.mlMetrics.oosAccuracy}%` : 'Warmup'}
                       </strong>
                     </div>
-                    <div className="p-1.5 bg-[#0d1017] border border-[#1e2330] rounded">
+                    <div className="p-1.5 bg-[#131722] border border-[#1e2330] rounded">
                       <span className="text-[8.5px] text-slate-500 block">IS - OOS GAP</span>
                       <strong className="text-slate-200 tabular-nums">{data.mlMetrics.overfittingGap}%</strong>
                     </div>
-                    <div className="p-1.5 bg-[#0d1017] border border-[#1e2330] rounded">
+                    <div className="p-1.5 bg-[#131722] border border-[#1e2330] rounded">
                       <span className="text-[8.5px] text-slate-500 block">BRIER SCORE</span>
                       <strong className="text-slate-200 tabular-nums">{data.mlMetrics.brierScore}</strong>
                     </div>
-                    <div className="p-1.5 bg-[#0d1017] border border-[#1e2330] rounded">
+                    <div className="p-1.5 bg-[#131722] border border-[#1e2330] rounded">
                       <span className="text-[8.5px] text-slate-500 block">OOS SAMPLES</span>
                       <strong className="text-slate-200 tabular-nums">{data.mlMetrics.oosSamples}</strong>
                     </div>
@@ -1874,7 +1874,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                     {data.mlMetrics.topFeatures.slice(0, 4).map((feat) => (
                       <div key={feat.name} className="flex items-center gap-2">
                         <span className="w-40 truncate text-slate-400">{feat.name}</span>
-                        <div className="flex-1 h-1.5 bg-[#0d1017] rounded overflow-hidden">
+                        <div className="flex-1 h-1.5 bg-[#131722] rounded overflow-hidden">
                           <div
                             className={
                               feat.direction === 'bullish'
@@ -1897,8 +1897,8 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
 
           {/* Lower Grid: Fibonacci Retracement & Volume Profile */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-            <div className="p-3 sm:p-4 bg-[#141720] border border-[#232938] rounded-xl flex flex-col gap-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#202534]">
+            <div className="p-3 sm:p-4 bg-[#1E222D] border border-[#2A2E39] rounded-xl flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#2A2E39]">
                 <h3 className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5 text-purple-400" />
                   Fibonacci Retracement (60-Bar Lookback)
@@ -1920,7 +1920,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
                         className={`p-2 rounded-lg border flex flex-col ${
                           isZone
                             ? 'bg-purple-500/10 border-purple-500/30 text-purple-300'
-                            : 'bg-[#0d1017] border-[#1e2330] text-slate-400'
+                            : 'bg-[#131722] border-[#1e2330] text-slate-400'
                         }`}
                       >
                         <span className="text-[9px] text-slate-500">{ratio}%</span>
@@ -1934,8 +1934,8 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
               )}
             </div>
 
-            <div className="p-3 sm:p-4 bg-[#141720] border border-[#232938] rounded-xl flex flex-col gap-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#202534]">
+            <div className="p-3 sm:p-4 bg-[#1E222D] border border-[#2A2E39] rounded-xl flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#2A2E39]">
                 <h3 className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                   <Compass className="w-3.5 h-3.5 text-cyan-400" />
                   Volume Profile (90-Bar, 24 Bins, 70% Value Area)
@@ -1949,19 +1949,19 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = ({
 
               {data.vp ? (
                 <div className="grid grid-cols-3 gap-2">
-                  <div className="p-2 bg-[#0d1017] border border-amber-500/30 rounded text-center">
+                  <div className="p-2 bg-[#131722] border border-amber-500/30 rounded text-center">
                     <span className="text-[9px] font-mono text-amber-400 uppercase">POC</span>
                     <div className="text-xs sm:text-sm font-bold font-mono text-amber-300 mt-0.5 tabular-nums">{formatPrice(data.vp.POC)}</div>
                     <span className="text-[8.5px] text-slate-500 font-mono">Point of Control</span>
                   </div>
 
-                  <div className="p-2 bg-[#0d1017] border border-cyan-500/30 rounded text-center">
+                  <div className="p-2 bg-[#131722] border border-cyan-500/30 rounded text-center">
                     <span className="text-[9px] font-mono text-cyan-400 uppercase">VAH</span>
                     <div className="text-xs sm:text-sm font-bold font-mono text-cyan-300 mt-0.5 tabular-nums">{formatPrice(data.vp.VAH)}</div>
                     <span className="text-[8.5px] text-slate-500 font-mono">Value Area High</span>
                   </div>
 
-                  <div className="p-2 bg-[#0d1017] border border-cyan-500/30 rounded text-center">
+                  <div className="p-2 bg-[#131722] border border-cyan-500/30 rounded text-center">
                     <span className="text-[9px] font-mono text-cyan-400 uppercase">VAL</span>
                     <div className="text-xs sm:text-sm font-bold font-mono text-cyan-300 mt-0.5 tabular-nums">{formatPrice(data.vp.VAL)}</div>
                     <span className="text-[8.5px] text-slate-500 font-mono">Value Area Low</span>

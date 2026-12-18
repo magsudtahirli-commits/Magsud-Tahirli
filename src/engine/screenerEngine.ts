@@ -461,7 +461,7 @@ export async function runMarketScreener(
   const wantedCalls = choiceConfig.calls;
   const minAbsScore =
     signalChoice === '1' || signalChoice === '4' || signalChoice === '7' ? 3 : 1;
-  const minBars = timeframe === '1d' ? 60 : 40;
+  const minBars = timeframe === '1d' ? 40 : 35;
   const barsPerDay = timeframe === '1d' ? 1 : timeframe === '4h' ? 2 : timeframe === '1h' ? 6.5 : 26;
   const remainingCount = Math.max(0, total - initialOffset);
 
@@ -470,17 +470,18 @@ export async function runMarketScreener(
     return results;
   }
 
-  // Fetch SPY & ^VIX benchmarks ONCE per screener run when scanning stocks (cached & reused for all symbols)
-  const benchmarkContext: MarketBenchmarkData = markets.includes('stocks')
-    ? await fetchWithHardCap(
-        fetchMarketBenchmarkData({ asOfMs, abortSignal, timeoutMs: 3200 }),
-        3500,
+  // Launch SPY & ^VIX benchmarks in parallel with stock candle fetching so cold runs don't stall worker startup
+  const benchmarkPromise: Promise<MarketBenchmarkData> = markets.includes('stocks')
+    ? fetchWithHardCap(
+        fetchMarketBenchmarkData({ asOfMs, abortSignal, timeoutMs: 2800 }),
+        3100,
         {}
       )
-    : {};
+    : Promise.resolve({});
+  let benchmarkResolved: MarketBenchmarkData | null = markets.includes('stocks') ? null : {};
 
-  // High-throughput sliding worker pool across query1/query2 hosts with batched spark pre-probing
-  const CONCURRENCY = Math.min(88, Math.max(1, remainingCount));
+  // High-throughput sliding worker pool across query1/query2 hosts with non-blocking spark pre-probing
+  const CONCURRENCY = Math.min(128, Math.max(1, remainingCount));
   const useSparkPreProbe = asOfMs == null && remainingCount >= 20;
   const SPARK_BLOCK_SIZE = 160;
   const blockProbeMap = new Map<number, Promise<void>>();
@@ -525,7 +526,7 @@ export async function runMarketScreener(
   const flushProgress = (force = false) => {
     if (!onProgress) return;
     const now = Date.now();
-    if (force || pendingBatchRows.length > 0 || now - lastEmitAt >= 120) {
+    if (force || pendingBatchRows.length > 0 || now - lastEmitAt >= 90) {
       const batch = pendingBatchRows;
       pendingBatchRows = [];
       lastEmitAt = now;
@@ -541,12 +542,17 @@ export async function runMarketScreener(
       const symbol = item.Symbol;
       const market: MarketType = 'stocks';
 
-      if (useSparkPreProbe) {
+      const peeked = peekMarketCandlesCache(symbol, market, timeframe, minBars, { asOfMs });
+      if (useSparkPreProbe && peeked === 'miss') {
         const blockIdx = Math.floor((candidateIndex - initialOffset) / SPARK_BLOCK_SIZE);
-        await ensureBlockProbed(blockIdx);
+        const blockProbe = ensureBlockProbed(blockIdx);
         // Overlap-prefetch the next block in the background while workers analyze the current block
         if (initialOffset + (blockIdx + 1) * SPARK_BLOCK_SIZE < selectedCandidates.length) {
           void ensureBlockProbed(blockIdx + 1);
+        }
+        const alreadyKnownPrice = !priceFilterEnabled && item.Price !== undefined && item.Price > 0;
+        if (!alreadyKnownPrice) {
+          await blockProbe;
         }
         const sparkDecision = peekYahooSparkDecision(
           symbol,
@@ -557,13 +563,12 @@ export async function runMarketScreener(
         }
       }
 
-      const peeked = peekMarketCandlesCache(symbol, market, timeframe, minBars, { asOfMs });
       const wasSync = peeked !== 'miss';
       const fullCandles = wasSync
         ? peeked
         : await fetchWithHardCap(
-            getMarketCandlesStrict(symbol, market, timeframe, minBars, abortSignal, 2400, { asOfMs }),
-            2700,
+            getMarketCandlesStrict(symbol, market, timeframe, minBars, abortSignal, 2200, { asOfMs }),
+            2500,
             null
           );
       if (!fullCandles || fullCandles.length < minBars - 1) return { row: null, wasSync };
@@ -608,6 +613,11 @@ export async function runMarketScreener(
           return { row: null, wasSync };
         }
       }
+
+      if (benchmarkResolved === null) {
+        benchmarkResolved = await benchmarkPromise;
+      }
+      const benchmarkContext = benchmarkResolved;
 
       const ev: EvaluationResult | null = evaluateForScreener(
         candles,
@@ -689,7 +699,7 @@ export async function runMarketScreener(
         pendingBatchRows.push(row);
       }
 
-      if (pendingBatchRows.length >= 4 || completed % 32 === 0 || Date.now() - lastEmitAt >= 120) {
+      if (pendingBatchRows.length >= 4 || completed % 24 === 0 || Date.now() - lastEmitAt >= 90) {
         flushProgress(false);
       }
 

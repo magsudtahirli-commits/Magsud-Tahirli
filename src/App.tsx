@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
 import { Header } from './components/Header';
 import { ScreenerView } from './components/ScreenerView';
 import { AnalyzerView } from './components/AnalyzerView';
 import { FundamentalScreenerView } from './components/FundamentalScreenerView';
 import { FundamentalAnalyzerView } from './components/FundamentalAnalyzerView';
-import { PreMarketNewsView } from './components/PreMarketNewsView';
 import { AiExplainerView } from './components/AiExplainerView';
 import { SpecsModal } from './components/SpecsModal';
+import { AuthModal, syncUserProfileToFirestore } from './components/AuthModal';
 import { TimeTravelBanner } from './components/TimeTravelPanel';
+import { auth } from './lib/firebase';
+import { AppUser, fromFirebaseUser } from './types/auth';
 import {
   AiLaunchRequest,
   EvaluationResult,
@@ -27,8 +30,26 @@ export default function App() {
   ]);
   const [activeTabId, setActiveTabId] = useState<string>('screener-1');
   const [isSpecsOpen, setIsSpecsOpen] = useState(false);
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [serverUser, setServerUser] = useState<AppUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [, setAuthRefreshCount] = useState(0);
   const [availableEvaluations, setAvailableEvaluations] = useState<EvaluationResult[]>([]);
   const [aiLaunchRequest, setAiLaunchRequest] = useState<AiLaunchRequest | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setFirebaseUser(currentUser);
+      setAuthReady(true);
+      if (currentUser && currentUser.emailVerified) {
+        void syncUserProfileToFirestore(currentUser).catch(() => {});
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const user: AppUser | null = firebaseUser ? fromFirebaseUser(firebaseUser) : serverUser;
 
   useEffect(() => {
     const currentUrl = window.location.origin + window.location.pathname;
@@ -47,17 +68,12 @@ export default function App() {
   }, [activeTabId]);
 
   const registerEvaluation = (ev: EvaluationResult) => {
-    setAvailableEvaluations((prev) => [ev, ...prev.filter((item) => item.symbol !== ev.symbol)].slice(0, 12));
+    setAvailableEvaluations((prev) =>
+      [ev, ...prev.filter((item) => item.symbol !== ev.symbol)].slice(0, 12)
+    );
   };
 
   const handleAddTab = (kind: WorkspaceTabKind) => {
-    if (kind === 'premarket_news') {
-      const existing = tabs.find((t) => t.kind === 'premarket_news');
-      if (existing) {
-        setActiveTabId(existing.id);
-        return;
-      }
-    }
     const num = nextIdRef.current++;
     if (kind === 'screener') {
       const screenerNum = tabs.filter((t) => t.kind === 'screener').length + 1;
@@ -83,14 +99,6 @@ export default function App() {
         kind: 'fundamental_analyzer',
         title: 'AAPL · Fund',
         symbol: 'AAPL',
-      };
-      setTabs((prev) => [...prev, newTab]);
-      setActiveTabId(newTab.id);
-    } else if (kind === 'premarket_news') {
-      const newTab: WorkspaceTab = {
-        id: `premarket-news-${num}`,
-        kind: 'premarket_news',
-        title: 'Pre-Market News',
       };
       setTabs((prev) => [...prev, newTab]);
       setActiveTabId(newTab.id);
@@ -233,15 +241,45 @@ export default function App() {
     );
   };
 
-  return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#090b10] text-slate-100 flex flex-col font-sans selection:bg-cyan-500/30 selection:text-cyan-200">
-      {/* Carbon Ambient Top Glow */}
-      <div className="fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-[1000px] h-[280px] bg-gradient-to-b from-cyan-600/5 via-blue-700/5 to-transparent pointer-events-none blur-3xl -z-10" />
+  if (!authReady) {
+    return (
+      <div className="min-h-screen w-full bg-[#131722] text-[#D1D4DC] flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-7 h-7 rounded-full border-2 border-[#2A2E39] border-t-[#2962FF] animate-spin" />
+          <span className="text-xs text-[#868993]">Loading Maqsud Trading...</span>
+        </div>
+      </div>
+    );
+  }
 
+  if (!user) {
+    return (
+      <AuthModal
+        isOpen
+        fullScreen
+        onClose={() => {}}
+        user={null}
+        onSignupComplete={() => {
+          setAuthRefreshCount((c) => c + 1);
+          const current = auth.currentUser;
+          if (current) {
+            void current.reload().then(() => {
+              setAuthRefreshCount((c) => c + 1);
+            }).catch(() => {});
+          }
+        }}
+        onServerAuthSuccess={(appUser) => setServerUser(appUser)}
+        onServerSignOut={() => setServerUser(null)}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#131722] text-[#D1D4DC] flex flex-col font-sans selection:bg-[#2962FF]/35 selection:text-white">
       {/* Global Backtest Time Travel Status Banner */}
       <TimeTravelBanner />
 
-      {/* Header with Google/Chrome-style Workspace Tabs */}
+      {/* TradingView-style Header & Workspace Tabs */}
       <Header
         tabs={tabs}
         activeTabId={activeTabId}
@@ -249,12 +287,14 @@ export default function App() {
         onCloseTab={handleCloseTab}
         onAddTab={handleAddTab}
         onOpenSpecs={() => setIsSpecsOpen(true)}
+        user={user}
+        onOpenAuth={() => setIsAuthOpen(true)}
       />
 
-      {/* Main Content Area: Keep all open tabs mounted so switching preserves scans & charts with 0ms delay */}
-      <main className="flex-1 max-w-6xl w-full min-w-0 mx-auto px-3 sm:px-5 py-3 sm:py-4">
+      {/* Full-width TradingView-style Workspace */}
+      <main className="flex-1 w-full max-w-[1600px] min-w-0 mx-auto px-3 sm:px-4 py-3 sm:py-4">
         {tabs.map((tab) => (
-          <div key={tab.id} className={tab.id === activeTabId ? 'block' : 'hidden'}>
+          <div key={tab.id} className={tab.id === activeTabId ? 'block animate-tab-enter' : 'hidden'}>
             {tab.kind === 'screener' ? (
               <ScreenerView
                 defaultTitle={tab.title.split(' · ')[0].split(' (')[0]}
@@ -278,11 +318,6 @@ export default function App() {
                   )
                 }
               />
-            ) : tab.kind === 'premarket_news' ? (
-              <PreMarketNewsView
-                onOpenTechnicalAnalyzer={(sym) => handleAnalyzeTickerInNewTab(sym, 'stocks', 0)}
-                onOpenFundamentalAnalyzer={handleOpenFundamentalAnalyzerInNewTab}
-              />
             ) : tab.kind === 'ai' ? (
               <AiExplainerView
                 initialSymbol={tab.symbol}
@@ -293,7 +328,7 @@ export default function App() {
                 onEvaluationLoaded={(ev) => registerEvaluation(ev)}
                 onUpdateTabMeta={(title, sym, days) =>
                   setTabs((prev) =>
-                    prev.map((t) => (t.id === tab.id ? { ...t, title, symbol: sym, holdDays: days } : t))
+                    prev.map((t) => (t.id === tabIdOrSelf(t.id, tab.id) ? { ...t, title, symbol: sym, holdDays: days } : t))
                   )
                 }
               />
@@ -313,20 +348,29 @@ export default function App() {
         ))}
       </main>
 
-      {/* Footer */}
-      <footer className="w-full border-t border-[#181d28] py-2.5 px-3 sm:px-5 text-center text-[10px] font-mono text-slate-500 bg-[#080a0f]">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-1">
-          <span>Maqsud Trading AI · Whole-Market Screener &amp; Precision Signal Engine</span>
-          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[9.5px] text-slate-600">
-            <span>US Stocks &amp; Equities</span>
-            <span className="hidden sm:inline">·</span>
-            <span>Technical Signals · Fundamental Analysis · AI Signal Explainer</span>
-          </div>
+      {/* Quiet Footer */}
+      <footer className="w-full border-t border-[#2A2E39] py-2.5 px-3 sm:px-4 text-[11px] text-[#868993] bg-[#131722]">
+        <div className="w-full max-w-[1600px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-1">
+          <span>Maqsud Trading · US Stocks Screener, Charting &amp; AI Research</span>
+          <span className="text-[#5D606B]">
+            Technical Signals · Fundamentals · Voice AI Chat
+          </span>
         </div>
       </footer>
 
-      {/* Engine Specs Modal */}
+      {/* Modals */}
       <SpecsModal isOpen={isSpecsOpen} onClose={() => setIsSpecsOpen(false)} />
+      <AuthModal
+        isOpen={isAuthOpen}
+        onClose={() => setIsAuthOpen(false)}
+        user={user}
+        onServerAuthSuccess={(appUser) => setServerUser(appUser)}
+        onServerSignOut={() => setServerUser(null)}
+      />
     </div>
   );
+}
+
+function tabIdOrSelf(id: string, target: string): string {
+  return id === target ? target : '';
 }

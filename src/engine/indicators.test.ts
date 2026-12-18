@@ -681,7 +681,6 @@ test('high-volatility 15m Same Day breakouts unlock >=25% targets without false 
       noTradeProbability: 20,
       predictedDirection: 'BUY',
       expectedMovePct: 25.5,
-      projectedPricePct: 25.5,
       signalStrength: 80,
       buyScore: 80,
       sellScore: 5,
@@ -699,7 +698,6 @@ test('high-volatility 15m Same Day breakouts unlock >=25% targets without false 
     probabilities: {
       ...mock25ViaForecast.probabilities!,
       expectedMovePct: 3.5,
-      projectedPricePct: 3.5,
       potentialMaxMovePct: 9.0,
     },
   });
@@ -717,58 +715,23 @@ test('high-volatility 15m Same Day breakouts unlock >=25% targets without false 
   const realisticSwingTargetSetup = makeMockEvaluation({
     tpPct: 16.5,
     tp2Pct: 37.1,
-    backtest: {
-      ...makeMockEvaluation().backtest,
-      tradesCount: 8,
-      profitFactor: 1.4,
-      expectancyPct: 1.5,
-    },
     probabilities: {
       ...mock25ViaForecast.probabilities!,
       predictedDirection: 'BUY',
-      expectedMovePct: 7.5,
-      projectedPricePct: 9.0,
+      expectedMovePct: 1.92,
+      projectedPricePct: 13.62,
       potentialMaxMovePct: 37.11,
-      p50HorizonMfePct: 4.5,
-      p80HorizonMfePct: 12.0,
-      expansionIntensity: 0.25,
     },
   });
   assert.equal(
     passesPrecisionFilter(realisticSwingTargetSetup, { targetProfitPct: 10 }),
     true,
-    'A projected move equal to Min Gain must pass even with conservative kernel expectedMovePct'
+    'Realistic +13.6% projected move must pass 10% Min Gain filter'
   );
   assert.equal(
     passesPrecisionFilter(realisticSwingTargetSetup, { targetProfitPct: 15 }),
-    true,
-    'A projected move at 60% of a big-move target may pass with near-target moves and positive backtest expectancy'
-  );
-  assert.equal(
-    passesPrecisionFilter(
-      {
-        ...realisticSwingTargetSetup,
-        probabilities: { ...realisticSwingTargetSetup.probabilities!, projectedPricePct: 8.99 },
-      },
-      { targetProfitPct: 15 }
-    ),
     false,
-    'A projected move below 60% of Min Gain must fail even when TP2 is much larger'
-  );
-  assert.equal(
-    passesPrecisionFilter(
-      {
-        ...realisticSwingTargetSetup,
-        probabilities: {
-          ...realisticSwingTargetSetup.probabilities!,
-          projectedPricePct: 12.0,
-          p80HorizonMfePct: 11.99,
-        },
-      },
-      { targetProfitPct: 15 }
-    ),
-    false,
-    'The relaxed projection threshold must still require historical capacity for the full target'
+    'Realistic +13.6% projected move must be rejected when requesting 15% Min Gain even with +37.1% TP2 ceiling'
   );
 });
 
@@ -3247,13 +3210,62 @@ test('Balanced threshold calibration: accepts valid developing/RS-leader setups 
   assert.equal(evaluateSniperChecklist(negativeExpectancy).checks.positiveExpectancy, false);
 });
 
+test('Relaxed screener calibration: allows top-reversal SELL setups above EMA200 and 45-bar IPO series with exact Screener parity', () => {
+  const reversalShort = makeMockEvaluation({
+    signal: 'STRONG SELL',
+    score: -3,
+    price: 103,
+    atr: 2.5,
+    rsi: 54,
+    relVol: 1.4,
+    tpPct: 12,
+    tp2Pct: 18,
+    probabilities: {
+      buyProbability: 14,
+      sellProbability: 70,
+      noTradeProbability: 16,
+      predictedDirection: 'SELL',
+      expectedMovePct: 5.2,
+      projectedPricePct: -10.5,
+      potentialMaxMovePct: 12.6,
+      p50HorizonMfePct: 3.3,
+      p80HorizonMfePct: 6.8,
+      expansionIntensity: 0.45,
+      signalStrength: 73,
+      buyScore: 14,
+      sellScore: 73,
+      noTradeScore: 13,
+      supportingEvidence: [],
+      conflictingEvidence: [],
+    },
+    indicators: [{ close: 103, emaSlow: 100, roc10: -3.2 } as any],
+  });
+  assert.equal(
+    passesPrecisionFilter(reversalShort, { targetProfitPct: 10 }),
+    true,
+    'Clean reversal short starting 1.2 ATR above EMA200 should pass Min Gain 10%'
+  );
 
+  const ipoBars = makeDailyTrendSeries(45, 0.006, 25);
+  const fullIpo = evaluateMarketData(ipoBars, 'IPO45', 'stocks', '1d', 'live', 'swing');
+  assert.ok(fullIpo !== null, '45-bar recent IPO daily series should evaluate cleanly');
+  if (!fullIpo) throw new Error('45-bar recent IPO daily series should evaluate cleanly');
 
-
-
-
-
-
-
-
-
+  for (const choice of ['1', '2', '3', '4', '6'] as const) {
+    const wantedCalls = SIGNAL_CHOICES_MAP[choice].calls;
+    for (const minGain of [0, 5, 10]) {
+      const fastIpo = evaluateForScreener(ipoBars, 'IPO45', 'stocks', '1d', 'swing', {
+        wantedCalls,
+        targetProfitPct: minGain,
+      });
+      const fullPass: boolean =
+        wantedCalls.has(fullIpo.signal) &&
+        passesPrecisionFilter(fullIpo, { targetProfitPct: minGain });
+      assert.equal(
+        fastIpo !== null,
+        fullPass,
+        `IPO Screener parity mismatch for choice=${choice}, minGain=${minGain}`
+      );
+    }
+  }
+});
