@@ -1,6 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chunkTextForSpeech, stripMarkdownForSpeech } from './voiceUtils.ts';
+import {
+  chunkTextForSpeech,
+  pickPreferredSpeechVoice,
+  stripMarkdownForSpeech,
+} from './voiceUtils.ts';
+
+test('pickPreferredSpeechVoice prefers a professional male English voice when available', () => {
+  const voices = [
+    { name: 'Samantha', lang: 'en-US' },
+    { name: 'Microsoft Guy Online', lang: 'en-US' },
+    { name: 'Microsoft David', lang: 'en-US' },
+  ];
+  assert.equal(pickPreferredSpeechVoice(voices), voices[1]);
+});
+
+test('pickPreferredSpeechVoice falls back to an English voice when no preferred voice exists', () => {
+  const voices = [
+    { name: 'French Voice', lang: 'fr-FR' },
+    { name: 'English Voice', lang: 'en-GB' },
+  ];
+  assert.equal(pickPreferredSpeechVoice(voices), voices[1]);
+  assert.equal(pickPreferredSpeechVoice([]), null);
+});
 
 test('stripMarkdownForSpeech removes markdown syntax, links, tables, code blocks, and emojis cleanly', () => {
   const input = [
